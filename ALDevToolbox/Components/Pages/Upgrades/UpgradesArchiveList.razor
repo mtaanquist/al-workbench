@@ -30,6 +30,10 @@
                 <td>
                     <span class="cell-stack">
                         <span class="cell-stack__main">@EnvironmentCount(a)</span>
+                        @if (UpgradesListWording.ProductionCount(a) is { } prod)
+                        {
+                            <span class="cell-stack__sub">@prod</span>
+                        }
                         @if (Failed(a) > 0)
                         {
                             <span class="cell-stack__sub upa-failed">@Failed(a) failed</span>
@@ -60,7 +64,7 @@
         <li class="upa-card" @key="a.Id">
             <span class="cell-stack upa-card__head">
                 <a class="cell-stack__main upa-card__name" href="@Href(a)">@a.Name</a>
-                <span class="cell-stack__sub">to @a.TargetVersion - @EnvironmentCount(a)@if (Failed(a) > 0) { <text>, </text><span class="upa-failed">@Failed(a) failed</span> }</span>
+                <span class="cell-stack__sub">to @a.TargetVersion - @EnvironmentCount(a)@if (UpgradesListWording.ProductionCount(a) is { } prod) { <text>, @prod</text> }@if (Failed(a) > 0) { <text>, </text><span class="upa-failed">@Failed(a) failed</span> }</span>
                 <span class="cell-stack__sub">Closed <Timestamp Value="@a.ClosedAt" Format="ddd d MMM" /> by @PersonName(a.ClosedBy)</span>
             </span>
             <span class="upa-card__menu">@Menu(a)</span>

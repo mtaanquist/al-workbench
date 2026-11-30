@@ -148,6 +148,9 @@ public sealed class DeliverToolsTests : IDisposable
         var production = rows.Single(r => r.EnvironmentId == _seed.DenmarkProduction);
         production.Version.Should().Be("25.3.1.0");
         production.TenantStorageUse.Should().Be(0.95);
+        production.TenantStorageQuotaSources.Should().Be(new TenantStorageSources(800, 200, 0));
+        rows.Single(r => r.SolutionName == "CRONUS Sweden").TenantStorageQuotaSources
+            .Should().Be(new TenantStorageSources(null, null, null), "the quota was read but not its parts");
         production.UpdateWindow.Should().Be(new TimeWindow("22:00", "06:00", "Europe/Copenhagen"));
         production.NextUpdate!.Version.Should().Be("26.0");
         production.EnvironmentReadAt.Should().NotBeNull();
@@ -213,6 +216,8 @@ public sealed class DeliverToolsTests : IDisposable
         var env = await NewTools(ctx).GetEnvironmentAsync(_seed.DenmarkProduction);
 
         env.Environment.Name.Should().Be("Production");
+        env.Environment.TenantStorageQuotaSources.Should().Be(new TenantStorageSources(800, 200, 0),
+            "an agent drafting a mail about storage needs where the allowance comes from");
         env.CountryCode.Should().Be("DK");
         env.InstalledApps.Should().HaveCount(2);
         env.InstalledApps.Single(a => a.AppId == OurAppId).DeliveredFromWorkbench.Should().BeTrue();
@@ -378,6 +383,7 @@ public sealed class DeliverToolsTests : IDisposable
         upgrade.Upgrade.CreatedBy.Should().Be("Viewer", "the email is dropped from the stored actor");
         upgrade.Upgrade.Status.Should().Be("InProgress");
         upgrade.Upgrade.EnvironmentCount.Should().Be(2, "the Private solution's environment is left out");
+        upgrade.Upgrade.ProductionCount.Should().Be(2, "the Private solution's Production environment is left out too");
         upgrade.Upgrade.Counts.Should().Be(new UpgradeStateCounts(0, 0, 1, 1, 0, 0, 0));
 
         upgrade.Environments.Select(e => e.SolutionName).Should().Equal("CRONUS Denmark", "CRONUS Sweden");
@@ -451,6 +457,8 @@ public sealed class DeliverToolsTests : IDisposable
         all[1].Status.Should().Be("Done");
         all[1].ClosedBy.Should().Be("Viewer");
         all[0].EnvironmentCount.Should().Be(1, "the Private solution's line is not counted");
+        all[0].ProductionCount.Should().Be(1, "nor is it counted as Production");
+        all[1].ProductionCount.Should().Be(0, "a sandbox-only upgrade has none");
         all[0].Counts.Should().Be(new UpgradeStateCounts(1, 0, 0, 0, 0, 0, 0));
 
         (await tools.ListPlannedUpgradesAsync(search: "OCTOBER")).Rows.Select(u => u.UpgradeId)
@@ -725,6 +733,9 @@ public sealed class DeliverToolsTests : IDisposable
         denmark.AccessDescription = "VPN, then ask for the support account.";
         denmark.HostingNotes = "Hosted by Microsoft.";
         denmark.KnowledgeNotes = "Month-end is busy.";
+        denmark.BcStorageDefaultKb = 800 * 1024;
+        denmark.BcStorageUserLicensesKb = 200 * 1024;
+        denmark.BcStorageAdditionalKb = 0;
         var sweden = NewProject("CRONUS Sweden", ProjectVisibility.Public, null, 1_000_000);
         var secret = NewProject("CRONUS Secret", ProjectVisibility.Private, SecretOwnerId, 1_000_000);
         ctx.OeProjects.AddRange(denmark, sweden, secret);

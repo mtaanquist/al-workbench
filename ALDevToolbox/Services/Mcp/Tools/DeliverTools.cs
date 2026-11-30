@@ -142,7 +142,7 @@ public sealed class DeliverTools
     // ── Environments ────────────────────────────────────────────────────
 
     [McpServerTool(Name = "list_environments", ReadOnly = true)]
-    [Description("Lists the Business Central environments of every solution you can see, with filters. Each row gives the solution, the environment's name, type (Production/Sandbox), status, version, database size and the customer tenant's storage use against its quota (tenantStorageUse is a fraction: 0.8 = 80%, above 1 = over the quota), Microsoft's update window, and the next platform update (target version, date, the latest date it can be moved to, and its status). Everything is the workbench's mirror as of the nightly sweep or the last Refresh, not a live read: each row says when its facts were read (environmentReadAt, nextUpdateReadAt, updateWindowReadAt). Deleted environments are left out unless includeDeleted is true. Returns at most 25 by default, ordered by solution with Production first; Truncated and Note say whether more were left out, so pass a filter to narrow it. Use an environmentId with get_environment.")]
+    [Description("Lists the Business Central environments of every solution you can see, with filters. Each row gives the solution, the environment's name, type (Production/Sandbox), status, version, database size and the customer tenant's storage use against its quota (tenantStorageUse is a fraction: 0.8 = 80%, above 1 = over the quota) and where that quota comes from (tenant default, user licences, additional capacity), Microsoft's update window, and the next platform update (target version, date, the latest date it can be moved to, and its status). Everything is the workbench's mirror as of the nightly sweep or the last Refresh, not a live read: each row says when its facts were read (environmentReadAt, nextUpdateReadAt, updateWindowReadAt). Deleted environments are left out unless includeDeleted is true. Returns at most 25 by default, ordered by solution with Production first; Truncated and Note say whether more were left out, so pass a filter to narrow it. Use an environmentId with get_environment.")]
     public async Task<CappedRows<EnvironmentSummary>> ListEnvironmentsAsync(
         [Description("Optional solution name or numeric id, to list only that solution's environments.")] string? solution = null,
         [Description("Optional environment type, e.g. 'Production' or 'Sandbox'.")] string? type = null,
@@ -395,6 +395,7 @@ public sealed class DeliverTools
         u.ClosedAt,
         u.Status.ToString(),
         u.LineCount,
+        u.ProductionCount,
         new UpgradeStateCounts(
             u.Count(UpgradeLineState.Planned),
             u.Count(UpgradeLineState.DateMoved),
@@ -618,7 +619,9 @@ public sealed class DeliverTools
             r.EnvironmentFetchedAt,
             r.FetchedAt,
             row.BcUpdateWindowFetchedAt,
-            r.BusinessCentralUrl);
+            r.BusinessCentralUrl,
+            r.TenantQuotaKb is null ? null : new TenantStorageSources(
+                Mb(r.TenantQuotaDefaultKb), Mb(r.TenantQuotaUserLicensesKb), Mb(r.TenantQuotaAdditionalKb)));
     }
 
     private static NextPlatformUpdate? ToNextUpdate(UpgradeFleetRow r) => r.HasUpdate
@@ -747,6 +750,7 @@ public sealed record NextPlatformUpdate(
 /// <param name="EnvironmentReadAt">When the environment's status, type and version were last read.</param>
 /// <param name="NextUpdateReadAt">When the next-update facts were last read.</param>
 /// <param name="UpdateWindowReadAt">When the update window was last read.</param>
+/// <param name="TenantStorageQuotaSources">Where the tenant's storage quota comes from; null until the quota has been read.</param>
 public sealed record EnvironmentSummary(
     int SolutionId,
     string SolutionName,
@@ -767,7 +771,14 @@ public sealed record EnvironmentSummary(
     DateTime? EnvironmentReadAt,
     DateTime? NextUpdateReadAt,
     DateTime? UpdateWindowReadAt,
-    string? BusinessCentralUrl);
+    string? BusinessCentralUrl,
+    TenantStorageSources? TenantStorageQuotaSources = null);
+
+/// <summary>
+/// Where a customer tenant's storage quota comes from, as the admin center lists it under
+/// "Storage capacity, by source". The three add up to the quota; each is null when not read.
+/// </summary>
+public sealed record TenantStorageSources(double? DefaultMb, double? UserLicensesMb, double? AdditionalCapacityMb);
 
 /// <summary>One environment in full, for <c>get_environment</c>.</summary>
 /// <param name="DeliveryWindow">The window our own deliveries prefer, in the solution's time zone, with the weekdays it opens on; null for "any time".</param>
@@ -834,6 +845,7 @@ public sealed record PendingUpgradeAction(string Action, DateTime RunsAt, string
 /// <param name="PlannedAt">The slot the team has in mind; advisory, nothing fires from it.</param>
 /// <param name="Status">'Planned', 'InProgress', 'Updated' or 'Done'.</param>
 /// <param name="EnvironmentCount">How many of its environments you can see.</param>
+/// <param name="ProductionCount">How many of those are Production environments; the rest are sandboxes.</param>
 public sealed record PlannedUpgradeSummary(
     int UpgradeId,
     string Name,
@@ -846,6 +858,7 @@ public sealed record PlannedUpgradeSummary(
     DateTime? ClosedAt,
     string Status,
     int EnvironmentCount,
+    int ProductionCount,
     UpgradeStateCounts Counts);
 
 /// <summary>How many of an upgrade's visible environments are in each state.</summary>

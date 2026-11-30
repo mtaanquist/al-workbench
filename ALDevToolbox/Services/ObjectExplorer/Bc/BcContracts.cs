@@ -597,5 +597,13 @@ public static class BcSessionDisplay
 /// <summary>
 /// How much database each of a tenant's environments uses, and what the tenant is allowed
 /// in total. Business Central can go over its allowance, so used may exceed the total.
+/// The allowance comes from three sources the admin center lists under "Storage capacity,
+/// by source": the tenant default, what the user licences add, and capacity bought on top.
+/// Each is null when Business Central left it out.
 /// </summary>
-public sealed record BcTenantStorage(IReadOnlyDictionary<string, long> DatabaseKilobytesByEnvironment, long? AllowedKilobytes);
+public sealed record BcTenantStorage(
+    IReadOnlyDictionary<string, long> DatabaseKilobytesByEnvironment,
+    long? AllowedKilobytes,
+    long? DefaultKilobytes = null,
+    long? UserLicensesKilobytes = null,
+    long? AdditionalCapacityKilobytes = null);

@@ -41,6 +41,10 @@
                 <td>
                     <span class="cell-stack">
                         <span class="cell-stack__main">@EnvironmentCount(u)</span>
+                        @if (UpgradesListWording.ProductionCount(u) is { } prod)
+                        {
+                            <span class="cell-stack__sub">@prod</span>
+                        }
                         @if (u.LineCount > 0)
                         {
                             <span class="cell-stack__sub upl-parts">@Breakdown(u)</span>
@@ -84,7 +88,7 @@
             <span class="upl-card__menu">@Menu(u)</span>
             <span class="upl-card__line">
                 <StatusPill Tone="@StatusTone(u.Status)">@StatusWord(u.Status)</StatusPill>
-                <span class="upl-card__count">@EnvironmentCount(u)</span>
+                <span class="upl-card__count">@EnvironmentCount(u)@if (UpgradesListWording.ProductionCount(u) is { } prod) { <text>, @prod</text> }</span>
                 @Breakdown(u)
             </span>
             @if (u.LineCount > 0)
