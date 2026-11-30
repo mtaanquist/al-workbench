@@ -64,6 +64,13 @@ internal static class UpgradesListWording
     /// that need somebody. Checked lines count as updated here: the Checked column shows
     /// them, so no line is counted twice.
     /// </summary>
+    /// <summary>
+    /// How many of the upgrade's environments are Production, said even when none are, so a
+    /// sandbox-only upgrade reads as such at a glance. Null while the upgrade has no environments.
+    /// </summary>
+    public static string? ProductionCount(EnvironmentUpgradeSummary u) =>
+        u.LineCount == 0 ? null : $"{u.ProductionCount} production";
+
     public static List<Part> Breakdown(EnvironmentUpgradeSummary u)
     {
         var parts = new List<Part>();
