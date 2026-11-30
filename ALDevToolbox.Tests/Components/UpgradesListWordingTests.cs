@@ -52,6 +52,18 @@ public sealed class UpgradesListWordingTests
     }
 
     [Fact]
+    public void The_production_count_is_said_even_when_none_are_and_left_out_with_no_environments()
+    {
+        var planned = new Dictionary<UpgradeLineState, int> { [UpgradeLineState.Planned] = 7 };
+
+        UpgradesListWording.ProductionCount(Upgrade("x", counts: planned) with { ProductionCount = 3 })
+            .Should().Be("3 production");
+        UpgradesListWording.ProductionCount(Upgrade("x", counts: planned))
+            .Should().Be("0 production");
+        UpgradesListWording.ProductionCount(Upgrade("x")).Should().BeNull();
+    }
+
+    [Fact]
     public void A_state_with_no_lines_is_left_out_of_the_breakdown()
     {
         UpgradesListWording.Breakdown(Upgrade("x", counts: new() { [UpgradeLineState.Booked] = 11 }))
