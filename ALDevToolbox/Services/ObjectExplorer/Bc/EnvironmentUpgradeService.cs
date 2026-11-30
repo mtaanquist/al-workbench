@@ -199,6 +199,7 @@ public sealed class EnvironmentUpgradeService
         {
             AnythingStarted = anythingStarted,
             MoveDateAfterUpdate = h.MoveDateAfterUpdate,
+            ProductionCount = lines.Count(l => l.Environment.IsProduction),
         };
     }
 
@@ -1187,6 +1188,9 @@ public sealed record EnvironmentUpgradeSummary(
 
     /// <summary>Whether a finished update from this upgrade has the next update's date moved out to the latest allowed.</summary>
     public bool MoveDateAfterUpdate { get; init; } = true;
+
+    /// <summary>How many of the visible lines are Production environments; the rest are sandboxes.</summary>
+    public int ProductionCount { get; init; }
 }
 
 /// <summary>The open upgrade an environment is on, for the picker's lock.</summary>

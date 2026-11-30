@@ -395,6 +395,7 @@ public sealed class DeliverTools
         u.ClosedAt,
         u.Status.ToString(),
         u.LineCount,
+        u.ProductionCount,
         new UpgradeStateCounts(
             u.Count(UpgradeLineState.Planned),
             u.Count(UpgradeLineState.DateMoved),
@@ -844,6 +845,7 @@ public sealed record PendingUpgradeAction(string Action, DateTime RunsAt, string
 /// <param name="PlannedAt">The slot the team has in mind; advisory, nothing fires from it.</param>
 /// <param name="Status">'Planned', 'InProgress', 'Updated' or 'Done'.</param>
 /// <param name="EnvironmentCount">How many of its environments you can see.</param>
+/// <param name="ProductionCount">How many of those are Production environments; the rest are sandboxes.</param>
 public sealed record PlannedUpgradeSummary(
     int UpgradeId,
     string Name,
@@ -856,6 +858,7 @@ public sealed record PlannedUpgradeSummary(
     DateTime? ClosedAt,
     string Status,
     int EnvironmentCount,
+    int ProductionCount,
     UpgradeStateCounts Counts);
 
 /// <summary>How many of an upgrade's visible environments are in each state.</summary>

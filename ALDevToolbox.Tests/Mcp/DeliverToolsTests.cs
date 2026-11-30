@@ -383,6 +383,7 @@ public sealed class DeliverToolsTests : IDisposable
         upgrade.Upgrade.CreatedBy.Should().Be("Viewer", "the email is dropped from the stored actor");
         upgrade.Upgrade.Status.Should().Be("InProgress");
         upgrade.Upgrade.EnvironmentCount.Should().Be(2, "the Private solution's environment is left out");
+        upgrade.Upgrade.ProductionCount.Should().Be(2, "the Private solution's Production environment is left out too");
         upgrade.Upgrade.Counts.Should().Be(new UpgradeStateCounts(0, 0, 1, 1, 0, 0, 0));
 
         upgrade.Environments.Select(e => e.SolutionName).Should().Equal("CRONUS Denmark", "CRONUS Sweden");
@@ -456,6 +457,8 @@ public sealed class DeliverToolsTests : IDisposable
         all[1].Status.Should().Be("Done");
         all[1].ClosedBy.Should().Be("Viewer");
         all[0].EnvironmentCount.Should().Be(1, "the Private solution's line is not counted");
+        all[0].ProductionCount.Should().Be(1, "nor is it counted as Production");
+        all[1].ProductionCount.Should().Be(0, "a sandbox-only upgrade has none");
         all[0].Counts.Should().Be(new UpgradeStateCounts(1, 0, 0, 0, 0, 0, 0));
 
         (await tools.ListPlannedUpgradesAsync(search: "OCTOBER")).Rows.Select(u => u.UpgradeId)
