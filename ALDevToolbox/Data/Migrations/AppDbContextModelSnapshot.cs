@@ -19,7 +19,7 @@ namespace ALDevToolbox.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
@@ -2784,6 +2784,14 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("bc_environments_fetched_at");
 
+                    b.Property<long?>("BcStorageAdditionalKb")
+                        .HasColumnType("bigint")
+                        .HasColumnName("bc_storage_additional_kb");
+
+                    b.Property<long?>("BcStorageDefaultKb")
+                        .HasColumnType("bigint")
+                        .HasColumnName("bc_storage_default_kb");
+
                     b.Property<DateTime?>("BcStorageFetchedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("bc_storage_fetched_at");
@@ -2791,6 +2799,10 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<long?>("BcStorageQuotaKb")
                         .HasColumnType("bigint")
                         .HasColumnName("bc_storage_quota_kb");
+
+                    b.Property<long?>("BcStorageUserLicensesKb")
+                        .HasColumnType("bigint")
+                        .HasColumnName("bc_storage_user_licenses_kb");
 
                     b.Property<Guid?>("BcTenantId")
                         .HasColumnType("uuid")

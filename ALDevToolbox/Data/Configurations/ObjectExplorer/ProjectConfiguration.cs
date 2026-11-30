@@ -52,6 +52,9 @@ internal sealed class ProjectConfiguration : IEntityTypeConfiguration<OeProject>
         entity.Property(e => e.HostingNotes).HasColumnName("hosting_notes").HasMaxLength(4000);
         entity.Property(e => e.KnowledgeNotes).HasColumnName("knowledge_notes").HasMaxLength(4000);
         entity.Property(e => e.BcStorageQuotaKb).HasColumnName("bc_storage_quota_kb");
+        entity.Property(e => e.BcStorageDefaultKb).HasColumnName("bc_storage_default_kb");
+        entity.Property(e => e.BcStorageUserLicensesKb).HasColumnName("bc_storage_user_licenses_kb");
+        entity.Property(e => e.BcStorageAdditionalKb).HasColumnName("bc_storage_additional_kb");
         entity.Property(e => e.BcStorageFetchedAt).HasColumnName("bc_storage_fetched_at");
         entity.Ignore(e => e.IsOnPremises);
 

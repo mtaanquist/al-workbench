@@ -2003,7 +2003,9 @@ public sealed class ProjectConnectionServiceTests : IDisposable
         var admin = new FakeAdminClient
         {
             OnList = () => new[] { new BcEnvironment("Production", "Production") },
-            OnStorage = () => new BcTenantStorage(new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase) { ["production"] = 52428800 }, 83886080),
+            OnStorage = () => new BcTenantStorage(
+                new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase) { ["production"] = 52428800 },
+                137363456, DefaultKilobytes: 83886080, UserLicensesKilobytes: 53477376, AdditionalCapacityKilobytes: 0),
         };
 
         var row = await RefreshAndReadRowAsync(id, admin);
@@ -2011,7 +2013,10 @@ public sealed class ProjectConnectionServiceTests : IDisposable
         row.BcDatabaseKb.Should().Be(52428800);
         await using var verify = _db.NewContext();
         var project = await verify.OeProjects.AsNoTracking().SingleAsync(p => p.Id == id);
-        project.BcStorageQuotaKb.Should().Be(83886080);
+        project.BcStorageQuotaKb.Should().Be(137363456);
+        project.BcStorageDefaultKb.Should().Be(83886080);
+        project.BcStorageUserLicensesKb.Should().Be(53477376);
+        project.BcStorageAdditionalKb.Should().Be(0);
         project.BcStorageFetchedAt.Should().NotBeNull();
     }
 

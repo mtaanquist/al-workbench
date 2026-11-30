@@ -3205,6 +3205,9 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
                 row.BcDatabaseKb = storage.DatabaseKilobytesByEnvironment.TryGetValue(row.Name, out var kb) ? kb : null;
             }
             project.BcStorageQuotaKb = storage.AllowedKilobytes;
+            project.BcStorageDefaultKb = storage.DefaultKilobytes;
+            project.BcStorageUserLicensesKb = storage.UserLicensesKilobytes;
+            project.BcStorageAdditionalKb = storage.AdditionalCapacityKilobytes;
             project.BcStorageFetchedAt = _clock.GetUtcNow().UtcDateTime;
         }
         catch (BcApiException ex)
