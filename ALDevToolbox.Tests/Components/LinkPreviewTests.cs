@@ -66,6 +66,23 @@ public sealed class LinkPreviewTests
         preview.Title.Should().Be("A secure link from AL Workbench");
         preview.Description.Should().NotContainEquivalentOf("organisation");
     }
+
+    [Theory]
+    [InlineData("/diff", "Diff - AL Workbench", "Paste two texts side by side and see what changed.")]
+    [InlineData("/piper", "Piper - AL Workbench", "Turn a list of values into a pipe-separated filter, an SQL IN list, or another format.")]
+    [InlineData("/Piper/", "Piper - AL Workbench", "Turn a list of values into a pipe-separated filter, an SQL IN list, or another format.")]
+    public void A_public_tool_gets_a_card_of_its_own(string path, string title, string description)
+    {
+        var preview = LinkPreview.Describe(path, null);
+        preview.Title.Should().Be(title);
+        preview.Description.Should().Be(description);
+    }
+
+    [Fact]
+    public void A_path_that_only_starts_like_a_public_tool_gets_the_site_card()
+    {
+        LinkPreview.Describe("/diffs", null).Title.Should().Be("AL Workbench");
+    }
 }
 
 /// <summary>The same card through the real pipeline, as a chat app fetches it.</summary>
