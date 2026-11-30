@@ -1088,11 +1088,11 @@
                             </div>
                         </div>
                         <div class="card__body env-detail__facts">
-                            <span class="meta-item"><span class="meta-item__label">Used</span><span class="meta-item__value">@(Row.TenantUsedKb is { } usedKb ? StorageDisplay.Capacity(usedKb) : "—")</span></span>
                             <span class="meta-item"><span class="meta-item__label">Tenant default</span><span class="meta-item__value">@CapacityText(Row.TenantQuotaDefaultKb)</span></span>
                             <span class="meta-item"><span class="meta-item__label">User licences</span><span class="meta-item__value">@CapacityText(Row.TenantQuotaUserLicensesKb)</span></span>
                             <span class="meta-item"><span class="meta-item__label">Additional capacity</span><span class="meta-item__value">@CapacityText(Row.TenantQuotaAdditionalKb)</span></span>
                             <span class="meta-item"><span class="meta-item__label">Total allowed</span><span class="meta-item__value">@StorageDisplay.Capacity(quotaKb)</span></span>
+                            <span class="meta-item"><span class="meta-item__label">Used</span><span class="meta-item__value">@(Row.TenantUsedKb is { } usedKb ? StorageDisplay.Capacity(usedKb) : "—")</span></span>
                         </div>
                     </section>
                 }

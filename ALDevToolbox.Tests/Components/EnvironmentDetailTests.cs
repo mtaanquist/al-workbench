@@ -325,11 +325,11 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
             .Select(i => (i.QuerySelector(".meta-item__label")!.TextContent, i.QuerySelector(".meta-item__value")!.TextContent))
             .ToList();
         items.Should().Equal(
-            ("Used", "140.00 GB"),
             ("Tenant default", "80.00 GB"),
             ("User licences", "51.00 GB"),
             ("Additional capacity", "0.00 GB"),
-            ("Total allowed", "131.00 GB"));
+            ("Total allowed", "131.00 GB"),
+            ("Used", "140.00 GB"));
     }
 
     [Fact]
