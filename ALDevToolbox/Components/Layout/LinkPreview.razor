@@ -40,6 +40,17 @@
         "Someone has shared something with you securely. Open the link to see it.");
 
     /// <summary>
+    /// The tools that open without an account get a card of their own, since
+    /// their links go to people outside the organisation. The text matches the
+    /// tool's tile on the home page.
+    /// </summary>
+    private static readonly (string Path, Preview Card)[] PublicTools =
+    [
+        ("/diff", new("Diff - AL Workbench", "Paste two texts side by side and see what changed.")),
+        ("/piper", new("Piper - AL Workbench", "Turn a list of values into a pipe-separated filter, an SQL IN list, or another format.")),
+    ];
+
+    /// <summary>
     /// First segment(s) to the singular and plural noun the card names. Longest
     /// prefix first, so /pipelines/deployments is not read as a pipeline.
     /// </summary>
@@ -83,6 +94,10 @@
         }
 
         if (IsPath(path, "/s")) return Sealed;
+        foreach (var (toolPath, card) in PublicTools)
+        {
+            if (IsPath(path, toolPath)) return card;
+        }
 
         foreach (var (prefix, one, many) in Kinds)
         {
