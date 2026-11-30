@@ -33,13 +33,15 @@ public sealed class PersonRolesMigrationTests : IDisposable
                 Id = 900, OrganizationId = TestDb.DefaultOrgId, Email = "anne@cronus.example", PasswordHash = "x",
                 DisplayName = "Anne", Role = UserRole.User, Status = UserStatus.Active, CreatedAt = DateTime.UtcNow,
             });
-            var project = new OeProject
-            {
-                OrganizationId = TestDb.DefaultOrgId, Name = "CRONUS", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
-            };
-            ctx.OeProjects.Add(project);
             await ctx.SaveChangesAsync();
-            projectId = project.Id;
+
+            // Raw SQL, not the entity: the schema is the one before Target, and the
+            // entity carries every column added since, which this schema does not have.
+            projectId = (await ctx.Database.SqlQuery<int>($"""
+                INSERT INTO oe_projects (organization_id, name, created_at, updated_at)
+                VALUES ({TestDb.DefaultOrgId}, 'CRONUS', now(), now())
+                RETURNING id AS "Value"
+                """).ToListAsync()).Single();
 
             await ctx.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO oe_project_people (organization_id, project_id, user_id, role, created_at)

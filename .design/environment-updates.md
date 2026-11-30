@@ -171,10 +171,16 @@ rows - because the tenant is what runs out. The bar is amber from 80% and red at
 bar stops at full and the words carry the rest ("Customer at 115% of 80 GB - over its
 allowance"). A customer at or over their allowance counts under **Needs attention**; one
 that is merely filling up does not. The environment page shows the size in its meta row and
-the same sentence as an alert, which also says that deleting a sandbox frees room. A size
+the same sentence as an alert, which also says that deleting a sandbox frees room. Its rail
+also has a **Customer storage** card with the allowance split the way the admin center's
+"Storage capacity, by source" splits it - tenant default, user licences, additional
+capacity, total - next to what the tenant uses, in the admin center's own "80.00 GB" form,
+so a mail to a customer over their storage can say where their room comes from. The
+quotas call already returns the three parts; they are stored beside the total. A size
 Business Central could not work out (it reports -1) is left blank, and an allowance of zero
 or none is "not read", never "full". Stored as `oe_project_environments.bc_database_kb`
-and `oe_projects.bc_storage_quota_kb` / `bc_storage_fetched_at`; a failed read keeps the
+and `oe_projects.bc_storage_quota_kb` (with its parts in `bc_storage_default_kb`,
+`bc_storage_user_licenses_kb`, `bc_storage_additional_kb`) / `bc_storage_fetched_at`; a failed read keeps the
 last figures. That makes the sweep four requests per solution plus three per environment.
 
 The queue holds 256 solutions and **waits** when full rather than dropping, so nothing is

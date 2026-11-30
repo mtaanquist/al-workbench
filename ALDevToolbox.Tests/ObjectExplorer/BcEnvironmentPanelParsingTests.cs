@@ -152,11 +152,30 @@ public sealed class BcEnvironmentPanelParsingTests
     }
 
     [Fact]
+    public void ParseTenantStorage_reads_where_the_allowance_comes_from()
+    {
+        const string quotas = """
+            { "environmentsCount": { "production": 1, "sandbox": 3 },
+              "storageInKilobytes": { "default": 83886080, "userLicenses": 53477376, "additionalCapacity": 0, "total": 137363456 } }
+            """;
+
+        var storage = BcAdminClient.ParseTenantStorage("{}", quotas);
+
+        storage.AllowedKilobytes.Should().Be(137363456);
+        storage.DefaultKilobytes.Should().Be(83886080);
+        storage.UserLicensesKilobytes.Should().Be(53477376);
+        storage.AdditionalCapacityKilobytes.Should().Be(0, "no capacity bought is a real zero, not a gap");
+    }
+
+    [Fact]
     public void ParseTenantStorage_reads_nothing_useful_as_nothing_rather_than_as_zero()
     {
         var storage = BcAdminClient.ParseTenantStorage("{}", "{}");
 
         storage.AllowedKilobytes.Should().BeNull("an allowance of zero would paint every customer red");
+        storage.DefaultKilobytes.Should().BeNull();
+        storage.UserLicensesKilobytes.Should().BeNull();
+        storage.AdditionalCapacityKilobytes.Should().BeNull();
         storage.DatabaseKilobytesByEnvironment.Should().BeEmpty();
     }
 
