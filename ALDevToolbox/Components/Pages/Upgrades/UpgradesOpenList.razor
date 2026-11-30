@@ -41,9 +41,12 @@
                 <td>
                     <span class="cell-stack">
                         <span class="cell-stack__main">@EnvironmentCount(u)</span>
+                        @if (UpgradesListWording.ProductionCount(u) is { } prod)
+                        {
+                            <span class="cell-stack__sub">@prod</span>
+                        }
                         @if (u.LineCount > 0)
                         {
-                            <span class="cell-stack__sub">@UpgradesListWording.ProductionCount(u)</span>
                             <span class="cell-stack__sub upl-parts">@Breakdown(u)</span>
                         }
                     </span>
