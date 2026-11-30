@@ -148,6 +148,9 @@ public sealed class DeliverToolsTests : IDisposable
         var production = rows.Single(r => r.EnvironmentId == _seed.DenmarkProduction);
         production.Version.Should().Be("25.3.1.0");
         production.TenantStorageUse.Should().Be(0.95);
+        production.TenantStorageQuotaSources.Should().Be(new TenantStorageSources(800, 200, 0));
+        rows.Single(r => r.SolutionName == "CRONUS Sweden").TenantStorageQuotaSources
+            .Should().Be(new TenantStorageSources(null, null, null), "the quota was read but not its parts");
         production.UpdateWindow.Should().Be(new TimeWindow("22:00", "06:00", "Europe/Copenhagen"));
         production.NextUpdate!.Version.Should().Be("26.0");
         production.EnvironmentReadAt.Should().NotBeNull();
@@ -213,6 +216,8 @@ public sealed class DeliverToolsTests : IDisposable
         var env = await NewTools(ctx).GetEnvironmentAsync(_seed.DenmarkProduction);
 
         env.Environment.Name.Should().Be("Production");
+        env.Environment.TenantStorageQuotaSources.Should().Be(new TenantStorageSources(800, 200, 0),
+            "an agent drafting a mail about storage needs where the allowance comes from");
         env.CountryCode.Should().Be("DK");
         env.InstalledApps.Should().HaveCount(2);
         env.InstalledApps.Single(a => a.AppId == OurAppId).DeliveredFromWorkbench.Should().BeTrue();
@@ -728,6 +733,9 @@ public sealed class DeliverToolsTests : IDisposable
         denmark.AccessDescription = "VPN, then ask for the support account.";
         denmark.HostingNotes = "Hosted by Microsoft.";
         denmark.KnowledgeNotes = "Month-end is busy.";
+        denmark.BcStorageDefaultKb = 800 * 1024;
+        denmark.BcStorageUserLicensesKb = 200 * 1024;
+        denmark.BcStorageAdditionalKb = 0;
         var sweden = NewProject("CRONUS Sweden", ProjectVisibility.Public, null, 1_000_000);
         var secret = NewProject("CRONUS Secret", ProjectVisibility.Private, SecretOwnerId, 1_000_000);
         ctx.OeProjects.AddRange(denmark, sweden, secret);

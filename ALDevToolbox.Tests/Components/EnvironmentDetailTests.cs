@@ -302,6 +302,37 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task The_customers_storage_is_shown_by_source_once_the_allowance_has_been_read()
+    {
+        var (projectId, envId) = await SeedAsync();
+        _panels.Set(projectId, envId, Panel());
+
+        Render(envId).FindAll("#env-storage-title").Should().BeEmpty("nothing to show before the allowance is read");
+
+        await using (var ctx = _db.NewContext())
+        {
+            var project = await ctx.OeProjects.SingleAsync(p => p.Id == projectId);
+            project.BcStorageQuotaKb = 131L * 1024 * 1024;
+            project.BcStorageDefaultKb = 80L * 1024 * 1024;
+            project.BcStorageUserLicensesKb = 51L * 1024 * 1024;
+            project.BcStorageAdditionalKb = 0;
+            (await ctx.OeProjectEnvironments.SingleAsync(e => e.Id == envId)).BcDatabaseKb = 140L * 1024 * 1024;
+            await ctx.SaveChangesAsync();
+        }
+
+        var cut = Render(envId);
+        var items = cut.FindAll("section[aria-labelledby=env-storage-title] .meta-item")
+            .Select(i => (i.QuerySelector(".meta-item__label")!.TextContent, i.QuerySelector(".meta-item__value")!.TextContent))
+            .ToList();
+        items.Should().Equal(
+            ("Tenant default", "80.00 GB"),
+            ("User licences", "51.00 GB"),
+            ("Additional capacity", "0.00 GB"),
+            ("Total allowed", "131.00 GB"),
+            ("Used", "140.00 GB"));
+    }
+
+    [Fact]
     public async Task The_head_meta_row_and_updates_card_come_from_our_own_mirror()
     {
         var (projectId, envId) = await SeedAsync();

@@ -1076,6 +1076,26 @@
                         <span class="meta-item"><span class="meta-item__label">Apps installed</span><span class="meta-item__value">@(_panel is { InstalledAppsError: null } p ? p.InstalledApps.Count.ToString() : _panel is null && _panelError is null ? "—" : "Not read")</span></span>
                     </div>
                 </section>
+                @* The tenant's allowance split the way the admin center splits it, so a mail
+                   to a customer over their storage can say where the room comes from. *@
+                @if (Row.TenantQuotaKb is { } quotaKb)
+                {
+                    <section class="card" aria-labelledby="env-storage-title">
+                        <div class="card__head">
+                            <div>
+                                <h2 class="card__title" id="env-storage-title">Customer storage</h2>
+                                <p class="card__sub">Shared by all of @Row.ProjectName's environments.</p>
+                            </div>
+                        </div>
+                        <div class="card__body env-detail__facts">
+                            <span class="meta-item"><span class="meta-item__label">Tenant default</span><span class="meta-item__value">@CapacityText(Row.TenantQuotaDefaultKb)</span></span>
+                            <span class="meta-item"><span class="meta-item__label">User licences</span><span class="meta-item__value">@CapacityText(Row.TenantQuotaUserLicensesKb)</span></span>
+                            <span class="meta-item"><span class="meta-item__label">Additional capacity</span><span class="meta-item__value">@CapacityText(Row.TenantQuotaAdditionalKb)</span></span>
+                            <span class="meta-item"><span class="meta-item__label">Total allowed</span><span class="meta-item__value">@StorageDisplay.Capacity(quotaKb)</span></span>
+                            <span class="meta-item"><span class="meta-item__label">Used</span><span class="meta-item__value">@(Row.TenantUsedKb is { } usedKb ? StorageDisplay.Capacity(usedKb) : "—")</span></span>
+                        </div>
+                    </section>
+                }
             </aside>
         </div>
     </ChildContent>
@@ -1869,6 +1889,9 @@
         var parts = Row.Version.Split('.');
         return parts.Length >= 2 ? $"{parts[0]}.{parts[1]}" : Row.Version;
     }
+
+    private static string CapacityText(long? kilobytes) =>
+        kilobytes is { } kb ? StorageDisplay.Capacity(kb) : "—";
 
     private string CountryText()
     {

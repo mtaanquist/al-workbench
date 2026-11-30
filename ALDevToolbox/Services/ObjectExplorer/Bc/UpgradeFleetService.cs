@@ -316,7 +316,10 @@ public sealed class UpgradeFleetService
             _db.OeProjects.Where(manageable).Any(p => p.Id == e.ProjectId),
             e.BcOfferedVersions,
             e.Project!.ShortName,
-            e.Project!.Slug);
+            e.Project!.Slug,
+            e.Project!.BcStorageDefaultKb,
+            e.Project!.BcStorageUserLicensesKb,
+            e.Project!.BcStorageAdditionalKb);
 
     // ── Change the next version (issue #960) ────────────────────────────
 
@@ -649,7 +652,13 @@ public sealed record UpgradeFleetRow(
     /// </summary>
     string? ProjectShortName = null,
     /// <summary>The solution's key in its web address; see <see cref="SolutionSlug"/>.</summary>
-    string? ProjectSlug = null)
+    string? ProjectSlug = null,
+    /// <summary>The part of <see cref="TenantQuotaKb"/> every tenant gets by default, in kilobytes.</summary>
+    long? TenantQuotaDefaultKb = null,
+    /// <summary>The part of <see cref="TenantQuotaKb"/> the customer's user licences add, in kilobytes.</summary>
+    long? TenantQuotaUserLicensesKb = null,
+    /// <summary>The part of <see cref="TenantQuotaKb"/> bought as additional capacity, in kilobytes.</summary>
+    long? TenantQuotaAdditionalKb = null)
 {
     /// <summary>
     /// This environment's own page, on <paramref name="tab"/> when given - the readable

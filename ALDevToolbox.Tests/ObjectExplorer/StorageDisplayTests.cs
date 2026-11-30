@@ -15,6 +15,14 @@ public sealed class StorageDisplayTests
         StorageDisplay.Size(kilobytes).Should().Be(expected);
 
     [Theory]
+    [InlineData(0L, "0.00 GB")]
+    [InlineData(80L * 1024 * 1024, "80.00 GB")]
+    [InlineData(53477376L, "51.00 GB")]
+    [InlineData(1536L * 1024, "1.50 GB")]
+    public void Capacity_reads_as_the_admin_center_prints_it(long kilobytes, string expected) =>
+        StorageDisplay.Capacity(kilobytes).Should().Be(expected);
+
+    [Theory]
     [InlineData(0.5, "")]
     [InlineData(0.79, "")]
     [InlineData(0.8, "warn")]
