@@ -1,6 +1,7 @@
 @using ALDevToolbox.Services.GitHub
 @using ALDevToolbox.Services.Migration
 @using ALDevToolbox.Services.ObjectExplorer.Projects
+@inject RepositoryMigrationService Migration
 
 @*
     Step 5 of Migrate repositories (#1701): name the new repository and create it
@@ -46,6 +47,25 @@
             <Switch Name="mig-pipelines" Label="Set up build pipelines" Checked="_addPipelines" CheckedChanged="v => _addPipelines = v" />
             <span class="field__hint">Adds build pipelines to the solution in AL Workbench, so it builds straight away.</span>
         </div>
+        <div class="field">
+            <Switch Name="mig-lock" Label="Lock the Azure DevOps repositories" Checked="_lock" CheckedChanged="LockChangedAsync" />
+            <span class="field__hint">Once the code is on GitHub, nobody can push to them any more. They can still be read and cloned.</span>
+        </div>
+        @if (_lock)
+        {
+            <div class="field">
+                <Switch Name="mig-rename" Label="Also rename them to end in -ARCHIVED" Checked="_rename" CheckedChanged="RenameChangedAsync" />
+            </div>
+            @if (_checkingLock)
+            {
+                <span class="field__hint">Checking your access in Azure DevOps...</span>
+            }
+            else if (_lockBlocker is { } lockBlocker)
+            {
+                <Alert Tone="AlertTone.Warn"><span>@lockBlocker</span></Alert>
+            }
+        }
+        <FieldError Field="@RepositoryMigrationService.LockField" Errors="Errors" />
         @if (Clash is { CanReplace: true } replaceable)
         {
             <div class="field">
@@ -76,13 +96,13 @@
         }
         <FieldError Field="@RepositoryMigrationService.SolutionField" Errors="Errors" />
         <FieldError Field="@RepositoryMigrationService.RepositoryField" Errors="Errors" />
-        @foreach (var (_, message) in Errors.Where(e => e.Key is not (RepositoryMigrationService.SolutionField or RepositoryMigrationService.RepositoryField or RepositoryMigrationService.RepositoryNameField)))
+        @foreach (var (_, message) in Errors.Where(e => e.Key is not (RepositoryMigrationService.SolutionField or RepositoryMigrationService.RepositoryField or RepositoryMigrationService.RepositoryNameField or RepositoryMigrationService.LockField)))
         {
             <FieldError Message="@message" />
         }
         <div class="u-row mig__go">
             <button type="button" class="btn btn--primary" @onclick="CreateAsync"
-                    disabled="@(Starting || string.IsNullOrWhiteSpace(_repositoryName) || Clash is { CanJoin: false, CanReplace: false } || GitHub?.Blocker is not null)">
+                    disabled="@(Starting || string.IsNullOrWhiteSpace(_repositoryName) || Clash is { CanJoin: false, CanReplace: false } || GitHub?.Blocker is not null || (_lock && (_checkingLock || _lockBlocker is not null)))">
                 <Icon Name="folder-git-2" Width="16" Height="16" />
                 <span>@(Starting ? "Starting..." : "Create repository")</span>
             </button>
@@ -116,6 +136,11 @@
     private bool _isPrivate = true;
     private bool _addPipelines = true;
     private bool _replace;
+    private bool _lock;
+    private bool _rename;
+    private bool _checkingLock;
+    private string? _lockBlocker;
+    private int _lockCheck;
     private ConfirmDialog? _confirmReplace;
 
     // Once per preview: suggest the repository name from the customer's, and
@@ -126,6 +151,44 @@
         _preparedFor = Preview.Id;
         _repositoryName = GitHubWorkspaceRepositoryService.SuggestName(Preview.CustomerName);
         _replace = false;
+        _lock = false;
+        _rename = false;
+        _lockBlocker = null;
+    }
+
+    private Task LockChangedAsync(bool on)
+    {
+        _lock = on;
+        return CheckLockAsync();
+    }
+
+    private Task RenameChangedAsync(bool on)
+    {
+        _rename = on;
+        return CheckLockAsync();
+    }
+
+    // Asked as soon as locking is turned on, so a missing scope or permission
+    // shows before Create rather than after the repository exists (#1829).
+    private async Task CheckLockAsync()
+    {
+        _lockBlocker = null;
+        if (!_lock) return;
+        var check = ++_lockCheck;
+        _checkingLock = true;
+        try
+        {
+            var blocker = await Migration.CheckLockAsync(Preview.Id, _rename);
+            if (check == _lockCheck) _lockBlocker = blocker;
+        }
+        catch (AzureDevOpsApiException ex)
+        {
+            if (check == _lockCheck) _lockBlocker = ex.Message;
+        }
+        finally
+        {
+            if (check == _lockCheck) _checkingLock = false;
+        }
     }
 
     private async Task CreateAsync()
@@ -139,6 +202,6 @@
         {
             return;
         }
-        await OnCreate.InvokeAsync(new MigrationCreateInput(_repositoryName, _isPrivate, _addPipelines, _replace));
+        await OnCreate.InvokeAsync(new MigrationCreateInput(_repositoryName, _isPrivate, _addPipelines, _replace, _lock, _lock && _rename));
     }
 }

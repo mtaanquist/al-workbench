@@ -72,4 +72,13 @@ public class RepositoryMigration
 
     /// <summary>Why it failed, or the warnings beside a success, in the words the page showed.</summary>
     public string? Message { get; set; }
+
+    /// <summary>
+    /// True when every moved Azure DevOps repository was made read-only after the
+    /// run (#1829). False when the Admin did not ask for it, or when any could not be locked.
+    /// </summary>
+    public bool SourcesLocked { get; set; }
+
+    /// <summary>True when moved Azure DevOps repositories were renamed to their archived name.</summary>
+    public bool SourcesRenamed { get; set; }
 }

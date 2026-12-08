@@ -340,7 +340,94 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
         readiness.Should().Be(new MigrationGitHubReadiness(OrgLogin, null));
     }
 
+    [Fact]
+    public async Task Asked_to_lock_the_sources_it_locks_and_renames_them_after_the_push_and_records_it()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        await SaveAzureDevOpsTokenAsync();
+        var (workspace, bare) = Workspace();
+        const string web = "https://dev.azure.com/cronus/Sales/_git/cronus-base";
+        File.WriteAllText(Path.Combine(workspace, MigrationWorkspaceBuilder.ArchiveFile),
+            $"| [cronus-base]({web}) | [abc1234]({web}/commit/abc1234) |\n");
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+        var job = Job() with { Repositories = [Job().Repositories[0] with { ProjectId = "p1" }] };
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(job, Request() with { LockSources = true, RenameSources = true }, workspace, Commits, CancellationToken.None);
+        }
+
+        outcome.LockedSources.Should().Equal("cronus-base");
+        outcome.RenamedSources.Should().Equal("cronus-base");
+        outcome.Warnings.Should().BeEmpty();
+        ado.Requests.Should().Contain(r => r.Method == HttpMethod.Patch);
+        Git(bare, "show", "main:ARCHIVE.md").Should()
+            .Contain($"({web}-ARCHIVED)").And.Contain($"({web}-ARCHIVED/commit/abc1234)", "the old names stop resolving once renamed");
+
+        await using var check = _db.NewContext();
+        var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
+        row.SourcesLocked.Should().BeTrue();
+        row.SourcesRenamed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Not_asked_to_lock_it_never_calls_azure_devops()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+
+        await using (var ctx = _db.NewContext())
+        {
+            await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(Job(), Request(), workspace, Commits, CancellationToken.None);
+        }
+
+        ado.Requests.Should().BeEmpty();
+        await using var check = _db.NewContext();
+        (await check.RepositoryMigrations.AsNoTracking().SingleAsync()).SourcesLocked.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_lock_azure_devops_refuses_after_the_push_is_a_warning_not_a_failure()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        await SaveAzureDevOpsTokenAsync();
+        var (workspace, bare) = Workspace();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { RefuseDenyFor = "r1" };
+        var job = Job() with { Repositories = [Job().Repositories[0] with { ProjectId = "p1" }] };
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(job, Request() with { LockSources = true }, workspace, Commits, CancellationToken.None);
+        }
+
+        outcome.LockedSources.Should().BeEmpty();
+        outcome.Warnings.Should().ContainSingle().Which.Should().Contain("not locked");
+        await using var check = _db.NewContext();
+        var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
+        row.Succeeded.Should().BeTrue("the repository on GitHub exists either way");
+        row.SourcesLocked.Should().BeFalse();
+        row.Message.Should().Contain("not locked");
+    }
+
     // --- helpers ------------------------------------------------------------
+
+    private async Task SaveAzureDevOpsTokenAsync()
+    {
+        await using var ctx = _db.NewContext();
+        await new ALDevToolbox.Services.Account.UserRepositoryTokenService(ctx, _db.OrgContext,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<ALDevToolbox.Services.Account.UserRepositoryTokenService>.Instance,
+                _db.DataProtectionProvider)
+            .SaveTokenAsync(RepositoryProvider.AzureDevOps, "ado-pat", clear: false);
+    }
 
     private static readonly IReadOnlyDictionary<string, string> Commits = new Dictionary<string, string> { ["cronus-base"] = "abc1234" };
 
@@ -367,10 +454,10 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
         return (workspace, bare);
     }
 
-    private RepositoryMigrationPublisher NewPublisher(AppDbContext ctx, FakeGitHubApi api, string pushTo)
+    private RepositoryMigrationPublisher NewPublisher(AppDbContext ctx, FakeGitHubApi api, string pushTo, AzureDevOpsRepositoryLocker? locker = null)
     {
         var client = _db.NewGitHubAppClient(ctx, api);
-        var publisher = _db.NewRepositoryMigrationPublisher(ctx, client, _db.NewGitHubAccessService(ctx, client));
+        var publisher = _db.NewRepositoryMigrationPublisher(ctx, client, _db.NewGitHubAccessService(ctx, client), locker);
         publisher.PushUrl = _ => pushTo;
         return publisher;
     }

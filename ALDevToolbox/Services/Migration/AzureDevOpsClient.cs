@@ -18,6 +18,10 @@ namespace ALDevToolbox.Services.Migration;
 /// <param name="DefaultBranch">The default branch without <c>refs/heads/</c>, or null for an empty repository.</param>
 /// <param name="Size">Size in bytes as Azure DevOps reports it, history included.</param>
 /// <param name="IsDisabled">True when the repository is switched off in Azure DevOps and cannot be cloned.</param>
+/// <param name="ProjectId">
+/// Azure DevOps's id for the project the repository is in, which its security
+/// token names when the repository is locked after a migration (#1829).
+/// </param>
 public sealed record AzureDevOpsRepository(
     string Id,
     string Name,
@@ -25,7 +29,11 @@ public sealed record AzureDevOpsRepository(
     string WebUrl,
     string? DefaultBranch,
     long Size,
-    bool IsDisabled);
+    bool IsDisabled,
+    string? ProjectId = null);
+
+/// <summary>A group or service identity in Azure DevOps, by its graph descriptor.</summary>
+public sealed record AzureDevOpsSubject(string Descriptor, string Name);
 
 /// <summary>Why Azure DevOps refused a call, in the terms the page answers with.</summary>
 public enum AzureDevOpsFailure
@@ -60,7 +68,7 @@ public sealed class AzureDevOpsApiException : Exception
 /// (or a 203 with that page as the body), and following it would turn "your token
 /// was refused" into "the answer was not JSON".
 /// </summary>
-public sealed class AzureDevOpsClient
+public sealed partial class AzureDevOpsClient
 {
     /// <summary>The REST API version every call pins.</summary>
     public const string ApiVersion = "7.1";
@@ -164,7 +172,7 @@ public sealed class AzureDevOpsClient
         var branch = item.DefaultBranch is { } b && b.StartsWith(headsPrefix, StringComparison.Ordinal)
             ? b[headsPrefix.Length..]
             : null;
-        return new AzureDevOpsRepository(item.Id!, item.Name!, url, url, branch, item.Size ?? 0, item.IsDisabled ?? false);
+        return new AzureDevOpsRepository(item.Id!, item.Name!, url, url, branch, item.Size ?? 0, item.IsDisabled ?? false, item.Project?.Id);
     }
 
     private sealed class RepositoryList
@@ -179,5 +187,11 @@ public sealed class AzureDevOpsClient
         [JsonPropertyName("defaultBranch")] public string? DefaultBranch { get; set; }
         [JsonPropertyName("size")] public long? Size { get; set; }
         [JsonPropertyName("isDisabled")] public bool? IsDisabled { get; set; }
+        [JsonPropertyName("project")] public ProjectItem? Project { get; set; }
+    }
+
+    private sealed class ProjectItem
+    {
+        [JsonPropertyName("id")] public string? Id { get; set; }
     }
 }

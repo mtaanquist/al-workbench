@@ -13,7 +13,8 @@ pipelines, and keep a history).
   workspaces holding several extensions can be chosen. Repositories that depend on each other
   move together.
 - Only `main` is copied, as one new commit with no history. Nothing in Azure DevOps is
-  changed. Pipelines, variable groups and secrets stay behind. No Git LFS.
+  changed, unless the Admin turns on locking the moved repositories afterwards (#1829, Mads
+  2026-12-08, below). Pipelines, variable groups and secrets stay behind. No Git LFS.
 - The template's workspace files win (`.code-workspace`, `.gitignore`, README, ruleset,
   `workspace.aldt.toml`). Files that the new `.gitignore` ignores are left behind.
 - Each extension keeps its source folder name. An extension at a repository's root takes the
@@ -37,7 +38,7 @@ pipelines, and keep a history).
   `dev.azure.com`, whatever was pasted, so the address picks a path, never a host.
 - `AzureDevOpsClient` lists a project's repositories with the Admin's token. The clone address
   is built from the project and the repository name, never taken from the answer, so the token
-  only ever goes to `dev.azure.com`. Redirects are off: a refused token comes back as a redirect
+  only ever goes to `dev.azure.com` (and, for locking, to its identity host `vssps.dev.azure.com`). Redirects are off: a refused token comes back as a redirect
   to the sign-in page (or a 203), which the client reports as a refused token.
 - `RepositoryMigrationService.StartPreviewAsync` lists the project again and keeps only the ids
   the page sent that Azure DevOps really lists there, so a page cannot ask for an arbitrary
@@ -170,6 +171,32 @@ workspace again and hands it to `RepositoryMigrationPublisher`, which:
 A push that fails leaves an empty repository behind; the refusal says so and says to delete it
 and run again. A push the organisation's branch rules refuse says which setting an owner has to
 change first. Nothing else is undone automatically.
+
+**Locking the Azure DevOps repositories (#1829).** Step 5 offers "Lock the Azure DevOps
+repositories" (off) and, under it, "Also rename them to end in -ARCHIVED" (off): what Admins
+did by hand with a PowerShell script after each move. `AzureDevOpsRepositoryLocker` denies
+49404 (Contribute, Force push, Create branch, Create tag, Manage notes, both Bypass policies,
+Contribute to pull requests) on the Git Repositories namespace, token
+`repoV2/{projectId}/{repoId}`, to every group in the project (from the graph API, teams
+included) and every service identity whose name contains "Build Service", merged with what
+they already have. Read is untouched, and Manage permissions is deliberately not denied, so the
+lock can be undone in Azure DevOps by anyone who can manage the repository's security.
+
+- **Checked up front, changing nothing:** when the switch is turned on (and when rename is
+  toggled), and again in `StartMigrationAsync`. It asks for the Admin's Manage permissions (and
+  Rename repository) on each repository with the permissions API, lists the groups and build
+  service identities and resolves them to identity descriptors, and when renaming checks that no
+  other repository already has the archived name. A refusal names the scope the token lacks
+  (Security (Manage), Graph (Read), Identity (Read), Code (Read, write & manage)) or the
+  repositories the Admin may not manage, and Create stays disabled while it stands.
+- **Runs only after the code is on GitHub,** inside `PublishAsync` after `CreateAndFillAsync`
+  and before the run is recorded. Anything Azure DevOps refuses then is a warning beside the
+  success, never a failure; a repository that could not be locked is not renamed.
+- **Renaming rewrites `ARCHIVE.md`** before the push to link the archived names, since the old
+  ones stop resolving.
+- The history row records `sources_locked` (every moved repository was locked) and
+  `sources_renamed`. `RepositoryMigrationPublisher.SourcesToLock` is the one place that decides
+  which repositories a run locks: every one whose code was moved.
 
 **Running again.** Deleting the GitHub repository and the solution's pipelines is enough to run a
 customer again, except that the solution keeps its name. So when a solution of the customer's

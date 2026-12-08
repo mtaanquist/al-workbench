@@ -19,7 +19,7 @@ namespace ALDevToolbox.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
@@ -5792,6 +5792,14 @@ namespace ALDevToolbox.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("sources");
+
+                    b.Property<bool>("SourcesLocked")
+                        .HasColumnType("boolean")
+                        .HasColumnName("sources_locked");
+
+                    b.Property<bool>("SourcesRenamed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("sources_renamed");
 
                     b.Property<bool>("Succeeded")
                         .HasColumnType("boolean")

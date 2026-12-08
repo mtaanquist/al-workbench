@@ -309,10 +309,20 @@
                             {
                                 <Alert Tone="AlertTone.Warn"><span>@warning</span></Alert>
                             }
-                            <p class="field__hint">
-                                The repositories in Azure DevOps are unchanged. Once the team works in the new repository,
-                                you can archive or remove them there.
-                            </p>
+                            @if (outcome.LockedSources is { Count: > 0 } lockedSources)
+                            {
+                                <p class="field__hint">
+                                    Locked in Azure DevOps: @string.Join(", ", lockedSources.Select(n => outcome.RenamedSources?.Contains(n) == true ? $"{n} (now {AzureDevOpsRepositoryLocker.ArchivedName(n)})" : n)).
+                                    They can still be read and cloned.
+                                </p>
+                            }
+                            else if (_preview.Create is not { LockSources: true })
+                            {
+                                <p class="field__hint">
+                                    The repositories in Azure DevOps are unchanged. Once the team works in the new repository,
+                                    you can archive or remove them there.
+                                </p>
+                            }
                         }
 
                         <div class="mig__scroll">

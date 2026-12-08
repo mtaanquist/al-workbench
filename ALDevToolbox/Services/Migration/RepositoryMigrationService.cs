@@ -42,6 +42,9 @@ public sealed class RepositoryMigrationService
     /// <summary>Field key for errors about the new repository's name.</summary>
     public const string RepositoryNameField = GitHubWorkspaceRepositoryService.NameField;
 
+    /// <summary>Field key for errors about locking the Azure DevOps repositories afterwards.</summary>
+    public const string LockField = "LockSources";
+
     /// <summary>Field key for errors about GitHub, and about starting the migration.</summary>
     public const string RepositoryField = GitHubWorkspaceRepositoryService.RepositoryField;
 
@@ -53,6 +56,7 @@ public sealed class RepositoryMigrationService
     private readonly ApplicationVersionService _versions;
     private readonly GenerationService _generation;
     private readonly RepositoryMigrationPublisher _publisher;
+    private readonly AzureDevOpsRepositoryLocker _locker;
     private readonly AppDbContext _db;
     private readonly ILogger<RepositoryMigrationService> _logger;
 
@@ -65,9 +69,11 @@ public sealed class RepositoryMigrationService
         ApplicationVersionService versions,
         GenerationService generation,
         RepositoryMigrationPublisher publisher,
+        AzureDevOpsRepositoryLocker locker,
         AppDbContext db,
         ILogger<RepositoryMigrationService> logger)
     {
+        _locker = locker;
         _azureDevOps = azureDevOps;
         _tokens = tokens;
         _queue = queue;
@@ -185,11 +191,19 @@ public sealed class RepositoryMigrationService
             input.ReplaceExistingSolution && clash is { CanReplace: true } ? clash.Id : null,
             preview.Repositories
                 .Where(r => r.Commit is not null)
-                .ToDictionary(r => r.Id, r => r.Commit!, StringComparer.OrdinalIgnoreCase));
+                .ToDictionary(r => r.Id, r => r.Commit!, StringComparer.OrdinalIgnoreCase),
+            input.LockSources,
+            input.LockSources && input.RenameSources);
         await _publisher.CheckAsync(target.CustomerName, request, ct);
 
         var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
             RepositoryField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
+        // Said before anything is created, never discovered halfway (#1829).
+        if (request.LockSources
+            && await _locker.CheckAsync(project, repositories, request.RenameSources, ct) is { } lockBlocker)
+        {
+            throw Refuse(LockField, lockBlocker);
+        }
         var identity = RequireIdentity("starting a migration");
 
         var job = new MigrationPreviewJob(Guid.NewGuid(), identity, project, repositories, target, request);
@@ -209,6 +223,29 @@ public sealed class RepositoryMigrationService
             "Queued migration {RunId} of {RepositoryCount} repositories from {Project} into {RepositoryName} for user {UserId}.",
             run.Id, repositories.Count, project.DisplayName, request.RepositoryName, identity.UserId);
         return run;
+    }
+
+    /// <summary>
+    /// Why the repositories the preview <paramref name="previewId"/> read could not
+    /// be locked (and renamed, when <paramref name="rename"/>) after the migration,
+    /// or null when they can. Asked as soon as the Admin turns locking on, so a
+    /// missing scope or permission shows before they press Create (#1829).
+    /// </summary>
+    public async Task<string?> CheckLockAsync(Guid previewId, bool rename, CancellationToken ct = default)
+    {
+        var preview = GetPreview(previewId);
+        if (preview is null) return "This preview is gone. Preview again.";
+        try
+        {
+            var project = ParseProject(preview.ProjectUrl);
+            var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                LockField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
+            return await _locker.CheckAsync(project, repositories, rename, ct);
+        }
+        catch (PlanValidationException ex)
+        {
+            return string.Join(" ", ex.Errors.Values);
+        }
     }
 
     /// <summary>How many earlier migrations the page lists at first, and adds on each Show more.</summary>
@@ -244,7 +281,7 @@ public sealed class RepositoryMigrationService
                 SolutionId = m.Project != null && m.Project.DeletedAt == null ? m.ProjectId : null,
                 SolutionSlug = m.Project != null && m.Project.DeletedAt == null ? m.Project.Slug : null,
                 StartedBy = m.CreatedByUser != null ? (m.CreatedByUser.DisplayName != "" ? m.CreatedByUser.DisplayName : m.CreatedByUser.Email) : null,
-                m.Succeeded, m.Message,
+                m.Succeeded, m.Message, m.SourcesLocked, m.SourcesRenamed,
             })
             .ToListAsync(ct);
 
@@ -253,7 +290,7 @@ public sealed class RepositoryMigrationService
                 m.Id, m.CreatedAt, m.CustomerName, m.SourceProject, m.SourceProjectUrl,
                 m.RepositoryFullName, m.RepositoryUrl, m.SolutionId, m.SolutionSlug, m.StartedBy, m.Succeeded, m.Message,
                 m.SourceRepositoryIds.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                m.ShortName, m.TemplateKey, m.AddTemplateExtensions))
+                m.ShortName, m.TemplateKey, m.AddTemplateExtensions, m.SourcesLocked, m.SourcesRenamed))
                 .ToList(),
             total);
     }
@@ -444,11 +481,15 @@ public sealed record SourceProjectListing(AzureDevOpsProject Project, IReadOnlyL
 /// Delete the solution that already has the customer's name first. Honoured only
 /// when that solution came from an earlier migration whose repository is gone.
 /// </param>
+/// <param name="LockSources">Make the moved Azure DevOps repositories read-only once the GitHub repository holds the code (#1829).</param>
+/// <param name="RenameSources">Also rename them to <c>&lt;name&gt;-ARCHIVED</c>; only with <paramref name="LockSources"/>.</param>
 public sealed record MigrationCreateInput(
     string? RepositoryName,
     bool IsPrivate = true,
     bool AddPipelines = true,
-    bool ReplaceExistingSolution = false);
+    bool ReplaceExistingSolution = false,
+    bool LockSources = false,
+    bool RenameSources = false);
 
 /// <summary>One earlier migration, as the page lists it.</summary>
 /// <param name="SolutionId">The solution it created, while that solution still exists.</param>
@@ -472,7 +513,9 @@ public sealed record RepositoryMigrationHistoryRow(
     IReadOnlyList<string> SourceRepositoryIds,
     string? ShortName,
     string TemplateKey,
-    bool AddTemplateExtensions);
+    bool AddTemplateExtensions,
+    bool SourcesLocked = false,
+    bool SourcesRenamed = false);
 
 /// <summary>A page of earlier migrations, and how many match in all.</summary>
 public sealed record RepositoryMigrationHistoryPage(IReadOnlyList<RepositoryMigrationHistoryRow> Rows, int Total);

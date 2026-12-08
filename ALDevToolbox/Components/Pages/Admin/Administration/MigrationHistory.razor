@@ -73,7 +73,13 @@
                                             <div class="field__hint">by @by</div>
                                         }
                                     </td>
-                                    <td><a href="@row.SourceProjectUrl" target="_blank" rel="noopener">@row.SourceProject</a></td>
+                                    <td>
+                                        <a href="@row.SourceProjectUrl" target="_blank" rel="noopener">@row.SourceProject</a>
+                                        @if (row.SourcesLocked)
+                                        {
+                                            <div class="field__hint">@(row.SourcesRenamed ? "Locked and renamed" : "Locked")</div>
+                                        }
+                                    </td>
                                     <td>
                                         @if (row.RepositoryUrl is { } url)
                                         {
