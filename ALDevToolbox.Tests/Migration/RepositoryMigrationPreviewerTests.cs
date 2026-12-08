@@ -125,6 +125,39 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_repository_without_extensions_is_kept_out_of_the_templated_workspace_and_offered_on_its_own()
+    {
+        if (!GitAvailable()) return;
+        var userId = await SeedUserWithTokenAsync();
+        await MigrationTestServices.SeedTemplateAsync(_db);
+        var app = _temp.Sub("origin-base");
+        WriteApp(app, BaseId, "CRONUS Base");
+        CommitAll(app, "main");
+        var service = _temp.Sub("origin-sync");
+        WriteFile(Path.Combine(service, "src", "Worker.cs"), "class Worker { }");
+        WriteFile(Path.Combine(service, "azure-pipelines.yml"), "trigger: none");
+        CommitAll(service, "main");
+
+        var job = Job(userId, Repo("r1", "cronus-base", app), Repo("r2", "RidderSync", service));
+        _queue.TryStart(job, "cronus/Sales", "https://dev.azure.com/cronus/Sales", out _).Should().NotBeNull();
+        await using (var ctx = _db.NewContext())
+        {
+            var previewer = NewPreviewer(ctx);
+            previewer.WorkRoot = _temp.Sub("work-sync");
+            using (AmbientOrganizationScope.Enter(job.Identity))
+            {
+                await previewer.RunAsync(job, CancellationToken.None);
+            }
+        }
+
+        var preview = _queue.Get(job.Id, TestDb.DefaultOrgId, userId)!;
+        preview.CanMigrate.Should().BeTrue();
+        preview.CompanionRepositories.Should().ContainSingle().Which.Should().BeEquivalentTo(new { RepositoryId = "r2", RepositoryName = "RidderSync", FileCount = 2 });
+        preview.CompanionRepositories[0].LeftBehind.Select(l => l.Path).Should().Equal("azure-pipelines.yml");
+        preview.Workspace!.LeftBehind.Should().NotContain(l => l.RepositoryName == "RidderSync", "it is not part of the templated repository");
+    }
+
+    [Fact]
     public async Task A_migration_stops_before_creating_anything_when_main_moved_since_the_preview()
     {
         if (!GitAvailable()) return;

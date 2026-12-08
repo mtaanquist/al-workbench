@@ -46,6 +46,34 @@
             <Switch Name="mig-pipelines" Label="Set up build pipelines" Checked="_addPipelines" CheckedChanged="v => _addPipelines = v" />
             <span class="field__hint">Adds build pipelines to the solution in AL Workbench, so it builds straight away.</span>
         </div>
+        @foreach (var companion in Preview.CompanionRepositories)
+        {
+            var choice = Choice(companion);
+            var inputId = $"mig-companion-{companion.RepositoryId}";
+            <div class="field">
+                <Switch Name="@($"mig-companion-on-{companion.RepositoryId}")" Label="@($"Move {companion.RepositoryName} to its own repository")"
+                        Checked="choice.On" CheckedChanged="v => choice.On = v" />
+                @if (choice.On)
+                {
+                    <label class="field__label" for="@inputId">Repository name for @companion.RepositoryName</label>
+                    <input class="input" id="@inputId" type="text" required maxlength="@GitHubWorkspaceRepositoryService.MaxNameLength"
+                           pattern="@GitHubWorkspaceRepositoryService.NamePattern"
+                           value="@NameOf(companion, choice)" @oninput="e => { choice.Name = e.Value?.ToString() ?? string.Empty; choice.Edited = true; }" />
+                    <span class="field__hint">
+                        @if (GitHub?.OrgLogin is { } companionOrg)
+                        {
+                            <text>Created as @companionOrg/@NameOf(companion, choice). </text>
+                        }
+                        Its files as they are, plus an ARCHIVE.md. No template, solution or pipelines.
+                    </span>
+                }
+                else
+                {
+                    <span class="field__hint">It stays in Azure DevOps.</span>
+                }
+                <FieldError Field="@RepositoryMigrationService.CompanionField(companion.RepositoryId)" Errors="Errors" />
+            </div>
+        }
         @if (Clash is { CanReplace: true } replaceable)
         {
             <div class="field">
@@ -76,7 +104,8 @@
         }
         <FieldError Field="@RepositoryMigrationService.SolutionField" Errors="Errors" />
         <FieldError Field="@RepositoryMigrationService.RepositoryField" Errors="Errors" />
-        @foreach (var (_, message) in Errors.Where(e => e.Key is not (RepositoryMigrationService.SolutionField or RepositoryMigrationService.RepositoryField or RepositoryMigrationService.RepositoryNameField)))
+        @foreach (var (_, message) in Errors.Where(e => e.Key is not (RepositoryMigrationService.SolutionField or RepositoryMigrationService.RepositoryField or RepositoryMigrationService.RepositoryNameField)
+                                                    && !e.Key.StartsWith(RepositoryMigrationService.CompanionField(string.Empty), StringComparison.Ordinal)))
         {
             <FieldError Message="@message" />
         }
@@ -117,6 +146,29 @@
     private bool _addPipelines = true;
     private bool _replace;
     private ConfirmDialog? _confirmReplace;
+    private readonly Dictionary<string, CompanionChoice> _companions = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>What the Admin chose for one repository with no extension. On by default: they ticked it to move it.</summary>
+    private sealed class CompanionChoice
+    {
+        public bool On { get; set; } = true;
+        public string Name { get; set; } = string.Empty;
+        public bool Edited { get; set; }
+    }
+
+    private CompanionChoice Choice(MigrationCompanion companion)
+    {
+        if (!_companions.TryGetValue(companion.RepositoryId, out var choice))
+        {
+            choice = new CompanionChoice();
+            _companions[companion.RepositoryId] = choice;
+        }
+        return choice;
+    }
+
+    // Follows the main repository's name until the Admin types one of their own.
+    private string NameOf(MigrationCompanion companion, CompanionChoice choice) =>
+        choice.Edited ? choice.Name : MigrationCompanions.SuggestName(_repositoryName, companion.RepositoryName);
 
     // Once per preview: suggest the repository name from the customer's, and
     // forget a replace chosen for another one.
@@ -126,6 +178,7 @@
         _preparedFor = Preview.Id;
         _repositoryName = GitHubWorkspaceRepositoryService.SuggestName(Preview.CustomerName);
         _replace = false;
+        _companions.Clear();
     }
 
     private async Task CreateAsync()
@@ -139,6 +192,11 @@
         {
             return;
         }
-        await OnCreate.InvokeAsync(new MigrationCreateInput(_repositoryName, _isPrivate, _addPipelines, _replace));
+        var companions = Preview.CompanionRepositories
+            .Select(c => (Companion: c, Choice: Choice(c)))
+            .Where(c => c.Choice.On)
+            .Select(c => new MigrationCompanionRequest(c.Companion.RepositoryId, NameOf(c.Companion, c.Choice)))
+            .ToList();
+        await OnCreate.InvokeAsync(new MigrationCreateInput(_repositoryName, _isPrivate, _addPipelines, _replace, companions));
     }
 }

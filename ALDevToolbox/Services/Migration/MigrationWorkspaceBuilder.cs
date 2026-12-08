@@ -45,6 +45,12 @@ public enum MigrationLeftBehindReason
 
     /// <summary>The template's <c>.gitignore</c> ignores it.</summary>
     IgnoredByGitignore,
+
+    /// <summary>An Azure DevOps pipeline file of a repository that moves on its own (#1827).</summary>
+    AzureDevOpsPipeline,
+
+    /// <summary>A link in a repository that moves on its own; links are never followed (#1827).</summary>
+    Link,
 }
 
 /// <summary>A file, or a folder of files, that a migration leaves behind.</summary>
@@ -118,7 +124,7 @@ public sealed class MigrationWorkspaceBuilder
     /// </summary>
     public const string ArchiveFile = "ARCHIVE.md";
 
-    private static string ArchiveText(
+    internal static string ArchiveText(
         DateTime movedOn, AzureDevOpsProject? project, IReadOnlyList<ClonedSource> sources, IReadOnlyDictionary<string, string> commits)
     {
         var text = new StringBuilder();

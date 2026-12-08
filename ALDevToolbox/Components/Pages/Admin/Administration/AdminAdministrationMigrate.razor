@@ -86,7 +86,7 @@
                             <h2 class="card__title">2. Repositories to move</h2>
                             <p class="card__sub">
                                 Tick every repository of this customer, including the ones the others depend on.
-                                They all end up in the same GitHub repository.
+                                Their extensions all end up in the same GitHub repository. A repository without extensions, such as a C# service, can get one of its own.
                             </p>
                         </div>
                     </div>
@@ -302,6 +302,10 @@
                                     @if (outcome.PipelineNames.Count > 0)
                                     {
                                         <text> Build pipelines: @string.Join(", ", outcome.PipelineNames).</text>
+                                    }
+                                    @foreach (var companion in outcome.CompanionRepositories)
+                                    {
+                                        <text> @companion.SourceRepositoryName moved to </text><a href="@companion.RepositoryUrl" target="_blank" rel="noopener">@companion.RepositoryFullName</a><text>.</text>
                                     }
                                 </span>
                             </Alert>
