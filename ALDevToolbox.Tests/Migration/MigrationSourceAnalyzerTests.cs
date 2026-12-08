@@ -104,7 +104,7 @@ public sealed class MigrationSourceAnalyzerTests : IDisposable
     }
 
     [Fact]
-    public void A_repository_without_an_extension_is_a_warning()
+    public void A_repository_without_an_extension_is_a_companion()
     {
         var empty = _temp.Sub("docs");
         WriteFile(Path.Combine(empty, "README.md"));
@@ -113,9 +113,24 @@ public sealed class MigrationSourceAnalyzerTests : IDisposable
 
         var result = MigrationSourceAnalyzer.Analyze([new("docs", empty), new("app", app)]);
 
-        result.Findings.Should().ContainSingle()
-            .Which.Should().BeEquivalentTo(new { Severity = MigrationFindingSeverity.Warning, RepositoryName = "docs" });
+        result.Findings.Should().BeEmpty();
+        result.CompanionRepositories.Should().Equal("docs");
+        result.Extensions.Select(e => e.RepositoryName).Should().Equal("app");
         result.CanMigrate.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_repository_whose_app_json_cannot_be_read_is_not_a_companion()
+    {
+        var broken = _temp.Sub("broken");
+        WriteFile(Path.Combine(broken, "app.json"), "{ not json");
+        var app = _temp.Sub("app");
+        WriteApp(app, BaseId, "CRONUS Base");
+
+        var result = MigrationSourceAnalyzer.Analyze([new("broken", broken), new("app", app)]);
+
+        result.CompanionRepositories.Should().BeEmpty();
+        result.CanMigrate.Should().BeFalse();
     }
 
     [Fact]

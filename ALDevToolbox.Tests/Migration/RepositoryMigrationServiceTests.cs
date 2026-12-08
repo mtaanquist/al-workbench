@@ -245,6 +245,59 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_companion_repository_named_like_another_in_the_run_is_refused_before_anything_starts()
+    {
+        await SeedUserWithTokenAsync();
+        var svc = NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing));
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        var act = () => svc.StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as",
+            Companions: [new MigrationCompanionRequest("r2", "Cronus-AS")]));
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryMigrationService.CompanionField("r2")].Should().Contain("already has that name");
+        _queue.Reader.TryRead(out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not a name")]
+    public async Task A_companion_repository_needs_a_name_github_accepts(string name)
+    {
+        await SeedUserWithTokenAsync();
+        var svc = NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing));
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        var act = () => svc.StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as",
+            Companions: [new MigrationCompanionRequest("r2", name)]));
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors.Should().ContainKey(RepositoryMigrationService.CompanionField("r2"));
+    }
+
+    [Fact]
+    public async Task Only_a_repository_without_extensions_can_be_moved_on_its_own()
+    {
+        await SeedUserWithTokenAsync();
+        var svc = NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing));
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        // r1 holds the extension: asking for it on its own is ignored, even with a name that would clash.
+        var act = () => svc.StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as",
+            Companions: [new MigrationCompanionRequest("r1", "cronus-as")]));
+
+        var errors = (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors;
+        errors.Should().NotContainKey(RepositoryMigrationService.CompanionField("r1"));
+        errors[RepositoryMigrationService.RepositoryField].Should().Contain("GitHub is not set up");
+    }
+
+    [Fact]
     public async Task A_ready_preview_without_its_target_is_refused_rather_than_read_again()
     {
         await SeedUserWithTokenAsync();
@@ -336,6 +389,11 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         new([new MigrationExtension("cronus-base", "", "cronus-base", "id", "CRONUS Base", "CRONUS", "1.0.0.0")], []);
 
     private static readonly MigrationWorkspace ReadyWorkspace = new("Test Runtime", [], [], [], [], [], 3);
+
+    /// <summary>As <see cref="MarkReady"/>, with cronus-payroll (r2) holding no extension.</summary>
+    private void MarkReadyWithCompanion(Guid previewId) =>
+        _queue.MarkDone(previewId, ReadyAnalysis with { Companions = ["cronus-payroll"] }, ReadyWorkspace, MigrationTestServices.Target(),
+            [new MigrationCompanion("r2", "cronus-payroll", 4, [])]);
 
     /// <summary>A preview that read one extension cleanly, with the target it laid out.</summary>
     private void MarkReady(Guid previewId) =>

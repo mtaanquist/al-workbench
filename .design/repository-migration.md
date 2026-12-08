@@ -207,3 +207,38 @@ like a preview's. A restart in the middle of a run loses it without a history ro
 leave a half-made repository on GitHub; the run's failure message says to check for one.
 The page serialises its own database reads, because the poll that follows a run and a button
 press can otherwise reach the shared context at the same time.
+
+## Companion repositories (#1827)
+
+Some customers keep non-AL code in the same Azure DevOps project, such as a small C# service
+that moves data from an on-premises environment to the cloud. That code does not belong in the
+templated AL repository: its build, releases and access have nothing in common with the
+extensions'. So it moves into a plain repository of its own that sorts next to the customer's
+(Mads, 2026-12-08).
+
+- **Which repositories.** A chosen repository with no `app.json` anywhere (outside tooling
+  folders) is a companion. One whose `app.json` cannot be read is a broken extension and still
+  blocks. A non-AL folder inside an AL repository stays behind, as before.
+- **The preview** lists the companions with their file count instead of listing their files as
+  left behind, and they stay out of the main repository's `ARCHIVE.md` and commit message. Their
+  Azure DevOps pipeline files are listed as left behind. The 100 MB rule and the "main has not
+  moved since the preview" rule apply to them like to any source.
+- **Step 5** offers each companion as "Move ... to its own repository", on by default (the Admin
+  ticked it), with a name that follows the main repository's name plus the source's in kebab
+  case (`abj-core` and `abj-core-ridder-sync-service`) until the Admin types one. Turned off, it
+  stays in Azure DevOps. Each name must be valid, differ from the main repository's and the
+  other companions', and not already exist in the GitHub organisation; all of that is checked on
+  the request, before anything is created.
+- **What a companion gets.** Created after the main repository, its solution and pipelines, with
+  the same visibility: `main` as it was, less `azure-pipelines*.yml`, `.azuredevops/` and
+  `.pipelines/`, plus an `ARCHIVE.md` linking the source repository and commit, in one commit by
+  the same person. It keeps its own `.gitignore` and anything else: no template rules apply.
+  No solution, pipelines or `test` branch, and none of the organisation's repository standards:
+  the standard ruleset can require AL Workbench's build check, which never runs on a repository
+  without AL, so every pull request there would be blocked.
+- **When it fails.** The main repository exists by then, so a companion that cannot be created or
+  pushed is a warning beside the success, saying what to do by hand; the run still succeeds.
+- **History.** The run's row keeps the companions it created (`companion_repositories`), and
+  Earlier migrations lists them under the main repository.
+- **Left out:** GitHub topics or custom properties to group a customer's repositories. The shared
+  name prefix groups them on the organisation's page.

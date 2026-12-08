@@ -36,10 +36,19 @@ public enum MigrationFindingSeverity
 public sealed record MigrationFinding(MigrationFindingSeverity Severity, string? RepositoryName, string Message);
 
 /// <summary>What a preview found across every source repository.</summary>
+/// <param name="Companions">
+/// The repositories with no extension in them at all, such as a C# service kept
+/// next to a customer's extensions. They do not go into the templated
+/// repository; each can get a plain repository of its own (#1827).
+/// </param>
 public sealed record MigrationSourceAnalysis(
     IReadOnlyList<MigrationExtension> Extensions,
-    IReadOnlyList<MigrationFinding> Findings)
+    IReadOnlyList<MigrationFinding> Findings,
+    IReadOnlyList<string>? Companions = null)
 {
+    /// <summary>The repositories with no extension, by name; never null.</summary>
+    public IReadOnlyList<string> CompanionRepositories => Companions ?? [];
+
     /// <summary>True when nothing stands in the way of migrating.</summary>
     public bool CanMigrate => Extensions.Count > 0 && Findings.All(f => f.Severity != MigrationFindingSeverity.Blocking);
 }
@@ -77,6 +86,7 @@ public static class MigrationSourceAnalyzer
     {
         var extensions = new List<MigrationExtension>();
         var findings = new List<MigrationFinding>();
+        var companions = new List<string>();
         // Dependencies are checked once every extension is known, so each entry keeps its manifest's.
         var dependencies = new List<(MigrationExtension Extension, IReadOnlyList<(string Id, string Name, string Publisher)> On)>();
 
@@ -110,10 +120,12 @@ public static class MigrationSourceAnalyzer
                 found++;
             }
 
+            // No app.json anywhere: not AL code, so it can move into a repository
+            // of its own rather than into the templated one (#1827). One whose
+            // app.json could not be read is a broken extension, not a companion.
             if (found == 0 && !findings.Any(f => f.RepositoryName == source.RepositoryName))
             {
-                findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, source.RepositoryName,
-                    "No extension was found in this repository, so nothing from it would be moved."));
+                companions.Add(source.RepositoryName);
             }
 
             foreach (var big in FindLargeFiles(source.Directory))
@@ -162,7 +174,8 @@ public static class MigrationSourceAnalyzer
                 .ToList(),
             findings
                 .OrderByDescending(f => f.Severity)
-                .ToList());
+                .ToList(),
+            companions);
     }
 
     /// <summary>Canonical form of an app id for comparison: no braces, lower case.</summary>

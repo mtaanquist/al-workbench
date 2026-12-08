@@ -79,6 +79,10 @@
                                         {
                                             <a class="u-nowrap" href="@url" target="_blank" rel="noopener">@row.RepositoryFullName</a>
                                         }
+                                        @foreach (var companion in row.CompanionRepositories ?? [])
+                                        {
+                                            <div><a class="u-nowrap" href="@($"https://github.com/{companion}")" target="_blank" rel="noopener">@companion</a></div>
+                                        }
                                         else
                                         {
                                             <span class="u-muted">-</span>

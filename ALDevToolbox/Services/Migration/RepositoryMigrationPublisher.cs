@@ -20,12 +20,21 @@ namespace ALDevToolbox.Services.Migration;
 /// <c>main</c> has moved since, or a repository the preview did not read, stops,
 /// so what is pushed is what was previewed.
 /// </param>
+/// <param name="Companions">
+/// The repositories with no extension that get a repository of their own (#1827),
+/// by Azure DevOps id; a companion left out of the list stays behind.
+/// </param>
 public sealed record MigrationCreateRequest(
     string RepositoryName,
     bool IsPrivate,
     bool AddPipelines,
     int? ReplaceSolutionId,
-    IReadOnlyDictionary<string, string> PinnedCommits);
+    IReadOnlyDictionary<string, string> PinnedCommits,
+    IReadOnlyList<MigrationCompanionRequest>? Companions = null)
+{
+    /// <summary>The companion repositories asked for; never null.</summary>
+    public IReadOnlyList<MigrationCompanionRequest> CompanionRepositories => Companions ?? [];
+}
 
 /// <summary>What a migration created, for the page's success state.</summary>
 /// <param name="Warnings">What GitHub or the solution refused beside the success, in words the Admin can act on.</param>
@@ -38,7 +47,12 @@ public sealed record MigrationOutcome(
     int FileCount,
     IReadOnlyList<string> Branches,
     IReadOnlyList<string> PipelineNames,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<MigrationCompanionOutcome>? Companions = null)
+{
+    /// <summary>The companion repositories created beside it (#1827); never null.</summary>
+    public IReadOnlyList<MigrationCompanionOutcome> CompanionRepositories => Companions ?? [];
+}
 
 /// <summary>The GitHub organisation a migration would create the repository in, or why it can't.</summary>
 public sealed record MigrationGitHubReadiness(string? OrgLogin, string? Blocker);
@@ -116,6 +130,33 @@ public sealed class RepositoryMigrationPublisher
     {
         var solution = await CheckSolutionAsync(customerName, request.ReplaceSolutionId, ct);
         await _repositories.CheckCanCreateAsync(request.RepositoryName, solution.JoinId, ct);
+        await CheckCompanionNamesAsync(request, ct);
+    }
+
+    /// <summary>
+    /// Refuses a companion repository name that is already taken in the GitHub
+    /// organisation, before anything is created: once the main repository exists,
+    /// a companion that cannot be made is only a warning, and the Admin would have
+    /// to move that repository by hand. The names themselves are checked by
+    /// <see cref="RepositoryMigrationService"/>. A repository the installation
+    /// cannot see is not caught here; the creation then reports it.
+    /// </summary>
+    private async Task CheckCompanionNamesAsync(MigrationCreateRequest request, CancellationToken ct)
+    {
+        if (request.CompanionRepositories.Count == 0) return;
+        var connection = await _connection.GetStatusAsync(ct);
+        if (connection.InstallationId is not { } installationId || connection.OrgLogin is not { } org) return;
+        var token = await _github.GetInstallationTokenAsync(installationId, ct);
+        var errors = new Dictionary<string, string>();
+        foreach (var companion in request.CompanionRepositories)
+        {
+            if (await _github.GetRepositoryAsync(token, org, companion.RepositoryName, ct) is not null)
+            {
+                errors[RepositoryMigrationService.CompanionField(companion.SourceRepositoryId)] =
+                    $"{org} already has a repository called {companion.RepositoryName}. Pick a different name.";
+            }
+        }
+        if (errors.Count > 0) throw new PlanValidationException(errors);
     }
 
     /// <summary>
@@ -176,24 +217,34 @@ public sealed class RepositoryMigrationPublisher
     /// </summary>
     /// <param name="commits">The commit read in each source repository, by name, for the commit message and the history.</param>
     /// <exception cref="PlanValidationException">A refusal, before or after the repository was created; the message says which.</exception>
+    /// <param name="companionSources">
+    /// The clones of the repositories with no extension; those the request names
+    /// get a repository of their own once the main one is done (#1827).
+    /// </param>
     public async Task<MigrationOutcome> PublishAsync(
         MigrationPreviewJob job, MigrationCreateRequest request, string workspace,
-        IReadOnlyDictionary<string, string> commits, CancellationToken ct)
+        IReadOnlyDictionary<string, string> commits, CancellationToken ct,
+        IReadOnlyList<ClonedSource>? companionSources = null)
     {
         var plan = job.Target.Plan;
         var sources = Sources(job, commits);
         GitHubRepositorySummary? made = null;
         GitHubWorkspaceRepository created;
+        RepositoryCreationGate gate;
+        GitHubCommitAuthor? commitAuthor = null;
         try
         {
             var (joinId, replace) = await CheckSolutionAsync(job.Target.CustomerName, request.ReplaceSolutionId, ct);
-            var gate = await _repositories.CheckCanCreateAsync(request.RepositoryName, joinId, ct);
+            gate = await _repositories.CheckCanCreateAsync(request.RepositoryName, joinId, ct);
+            await CheckCompanionNamesAsync(request, ct);
             created = await _repositories.CreateAndFillAsync(
                 gate, plan, request.IsPrivate, joinId, request.AddPipelines,
                 async (token, repository, standards, author, fillCt) =>
                 {
                     made = repository;
-                    var filled = await PushAsync(job, workspace, commits, token, repository, standards, author, fillCt);
+                    commitAuthor = author;
+                    var filled = await PushAsync(job, workspace, commits, token, repository, standards, author, fillCt,
+                        (companionSources ?? []).Select(c => c.RepositoryName).ToHashSet(StringComparer.Ordinal));
                     // Only once the new repository holds the code: a refusal before
                     // this point (the name is taken, the push failed) leaves the old
                     // solution where it was.
@@ -216,8 +267,10 @@ public sealed class RepositoryMigrationPublisher
         var warnings = new[] { created.StandardsWarning, created.BranchesWarning, created.SolutionWarning, created.PipelinesWarning }
             .OfType<string>()
             .ToList();
+        var companions = await CreateCompanionsAsync(
+            job, request, gate, commitAuthor, created.Repository, companionSources ?? [], Path.GetDirectoryName(Path.GetFullPath(workspace))!, commits, warnings, ct);
         await RecordAsync(job, sources, created.Repository, created.SolutionId, true,
-            warnings.Count == 0 ? null : string.Join(" ", warnings), ct);
+            warnings.Count == 0 ? null : string.Join(" ", warnings), ct, companions);
 
         _logger.LogInformation(
             "Migration {RunId} moved {RepositoryCount} repositories from {Project} into {RepoFullName} ({FileCount} files, solution {SolutionId}).",
@@ -227,7 +280,93 @@ public sealed class RepositoryMigrationPublisher
             : null;
         return new MigrationOutcome(
             created.Repository.FullName, created.Repository.HtmlUrl, created.SolutionId, created.SolutionName, slug,
-            created.FileCount, created.Branches ?? [], created.PipelineNames ?? [], warnings);
+            created.FileCount, created.Branches ?? [], created.PipelineNames ?? [], warnings, companions);
+    }
+
+    /// <summary>
+    /// Gives each repository with no extension that the Admin kept a plain
+    /// repository of its own (#1827): created beside the main one with the same
+    /// visibility, holding <c>main</c> as it was plus an <c>ARCHIVE.md</c>, in one
+    /// commit by the same person.
+    ///
+    /// <para>Nothing else a new repository gets here: no template, solution,
+    /// pipelines or working branches, and none of the organisation's standards.
+    /// The standard ruleset can require AL Workbench's build check, which never
+    /// runs on a repository that holds no AL, so it would block every pull
+    /// request there.</para>
+    ///
+    /// <para><strong>Nothing here may throw.</strong> The main repository and its
+    /// solution exist by now, so a companion that cannot be made is a warning,
+    /// added to <paramref name="warnings"/>, that says what to do by hand.</para>
+    /// </summary>
+    private async Task<List<MigrationCompanionOutcome>> CreateCompanionsAsync(
+        MigrationPreviewJob job, MigrationCreateRequest request, RepositoryCreationGate gate, GitHubCommitAuthor? author,
+        GitHubRepositorySummary main, IReadOnlyList<ClonedSource> sources, string workRoot,
+        IReadOnlyDictionary<string, string> commits, List<string> warnings, CancellationToken ct)
+    {
+        var outcomes = new List<MigrationCompanionOutcome>();
+        var index = 0;
+        foreach (var asked in request.CompanionRepositories)
+        {
+            var sourceName = job.Repositories.FirstOrDefault(r => string.Equals(r.Id, asked.SourceRepositoryId, StringComparison.OrdinalIgnoreCase))?.Name;
+            var source = sources.FirstOrDefault(s => s.RepositoryName == sourceName);
+            if (source is null)
+            {
+                // The service only asks for companions the preview found; a clone
+                // missing here means the run read something else.
+                warnings.Add($"{sourceName ?? asked.SourceRepositoryId} was not moved: it could not be read again. Move it to GitHub by hand.");
+                continue;
+            }
+
+            GitHubRepositorySummary? repository = null;
+            try
+            {
+                var token = await _github.GetInstallationTokenAsync(gate.InstallationId, ct);
+                var created = await _github.CreateOrganizationRepositoryAsync(
+                    token, gate.OrgLogin, asked.RepositoryName, request.IsPrivate, description: null, ct);
+                if (created.Outcome != GitHubRepositoryCreationOutcome.Created)
+                {
+                    warnings.Add(created.Outcome == GitHubRepositoryCreationOutcome.NameTaken
+                        ? $"{source.RepositoryName} was not moved: {gate.OrgLogin} already has a repository called {asked.RepositoryName}. Move it to GitHub by hand."
+                        : $"{source.RepositoryName} was not moved: GitHub would not let AL Workbench create {asked.RepositoryName}. Move it to GitHub by hand.");
+                    continue;
+                }
+                repository = created.Repository!;
+
+                var folder = Path.Combine(workRoot, $"companion-{index++}");
+                MigrationCompanions.Copy(source, folder, _clock.GetUtcNow().UtcDateTime, job.Project, commits);
+                var (fileCount, _) = await CommitAndPushAsync(folder, CompanionCommitMessage(job, source, main, commits), author, token, repository, ct);
+                outcomes.Add(new MigrationCompanionOutcome(source.RepositoryName, repository.FullName, repository.HtmlUrl));
+                _logger.LogInformation(
+                    "Migration {RunId} moved {Repository} into its own repository {RepoFullName} ({FileCount} files).",
+                    job.Id, source.RepositoryName, repository.FullName, fileCount);
+            }
+            catch (Exception ex) when (ex is GitStepFailedException or GitHubApiException or IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Migration {RunId} could not move {Repository} into its own repository.", job.Id, source.RepositoryName);
+                warnings.Add(repository is null
+                    ? $"{source.RepositoryName} was not moved: GitHub refused to create {asked.RepositoryName}. Move it to GitHub by hand."
+                    : $"{repository.FullName} was created, but the files of {source.RepositoryName} could not be pushed to it"
+                      + (ex is GitStepFailedException { Detail.Length: > 0 } git ? $" ({git.Detail})" : string.Empty)
+                      + ". Push them by hand, or delete the repository and move it again by hand.");
+            }
+        }
+        return outcomes;
+    }
+
+    /// <summary>The commit names where a companion came from, and the repository it belongs beside.</summary>
+    private static string CompanionCommitMessage(
+        MigrationPreviewJob job, ClonedSource source, GitHubRepositorySummary main, IReadOnlyDictionary<string, string> commits)
+    {
+        var message = new StringBuilder();
+        message.Append("Move ").Append(source.RepositoryName).AppendLine(" from Azure DevOps");
+        message.AppendLine();
+        message.Append("From ").Append(job.Project.WebUrl).Append(", main of ").Append(source.RepositoryName);
+        if (commits.TryGetValue(source.RepositoryName, out var commit)) message.Append(" at ").Append(commit);
+        message.AppendLine(".");
+        message.AppendLine();
+        message.Append("Moved by AL Workbench with ").Append(main.FullName).Append(", for ").Append(job.Target.CustomerName).AppendLine(".");
+        return message.ToString();
     }
 
     /// <summary>
@@ -280,7 +419,7 @@ public sealed class RepositoryMigrationPublisher
     private async Task<RepositoryFillResult> PushAsync(
         MigrationPreviewJob job, string workspace, IReadOnlyDictionary<string, string> commits,
         string token, GitHubRepositorySummary repository, IReadOnlyList<GitHubRepositoryStandardFile> standards,
-        GitHubCommitAuthor? author, CancellationToken ct)
+        GitHubCommitAuthor? author, CancellationToken ct, IReadOnlySet<string> notHere)
     {
         foreach (var standard in standards)
         {
@@ -294,22 +433,43 @@ public sealed class RepositoryMigrationPublisher
         // .gitignore leaves out of the moved extensions, and whatever is left is
         // what the preview listed - including template files and standard files
         // that a .gitignore (perhaps a standard one) would otherwise skip.
+        (int FileCount, string Head) pushed;
+        try
+        {
+            pushed = await CommitAndPushAsync(workspace, CommitMessage(job, commits, notHere), author, token, repository, ct);
+        }
+        catch (GitStepFailedException failed)
+        {
+            throw Refused(failed.Detail, repository);
+        }
+        return new RepositoryFillResult(pushed.FileCount, standards.Count, pushed.Head);
+    }
+
+    /// <summary>
+    /// Commits everything in <paramref name="folder"/> as one commit by
+    /// <paramref name="author"/> and pushes it to the default branch of
+    /// <paramref name="repository"/> on the installation token.
+    /// </summary>
+    /// <exception cref="GitStepFailedException">A git step failed; carries what git said, without the token.</exception>
+    private async Task<(int FileCount, string Head)> CommitAndPushAsync(
+        string folder, string message, GitHubCommitAuthor? author, string token, GitHubRepositorySummary repository, CancellationToken ct)
+    {
         var git = RepositoryMigrationPreviewer.GitPath();
         var name = author?.Name ?? "AL Workbench";
         var email = author?.Email ?? "noreply@users.noreply.github.com";
         string[] identity = ["-c", $"user.name={name}", "-c", $"user.email={email}", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
 
-        await RunAsync(git, ["init", "--quiet", "--initial-branch", repository.DefaultBranch, workspace], workspace, null, token, repository, ct);
-        await RunAsync(git, [.. identity, "-C", workspace, "add", "--all", "--force"], workspace, null, token, repository, ct);
-        await RunAsync(git, [.. identity, "-C", workspace, "commit", "--quiet", "--no-verify", "-m", CommitMessage(job, commits)], workspace, null, token, repository, ct);
-        var listed = await RunAsync(git, ["-C", workspace, "ls-files", "-z"], workspace, null, token, repository, ct);
+        await RunAsync(git, ["init", "--quiet", "--initial-branch", repository.DefaultBranch, folder], folder, null, token, repository, ct);
+        await RunAsync(git, [.. identity, "-C", folder, "add", "--all", "--force"], folder, null, token, repository, ct);
+        await RunAsync(git, [.. identity, "-C", folder, "commit", "--quiet", "--no-verify", "--allow-empty", "-m", message], folder, null, token, repository, ct);
+        var listed = await RunAsync(git, ["-C", folder, "ls-files", "-z"], folder, null, token, repository, ct);
         var fileCount = listed.Split('\0', StringSplitOptions.RemoveEmptyEntries).Length;
-        await RunAsync(git, ["-C", workspace, "push", "--quiet", PushUrl(repository), $"HEAD:refs/heads/{repository.DefaultBranch}"],
-            workspace, ProjectBuildService.GitAuthEnv(RepositoryProvider.GitHub, token), token, repository, ct);
-        var head = (await RunAsync(git, ["-C", workspace, "rev-parse", "HEAD"], workspace, null, token, repository, ct)).Trim();
+        await RunAsync(git, ["-C", folder, "push", "--quiet", PushUrl(repository), $"HEAD:refs/heads/{repository.DefaultBranch}"],
+            folder, ProjectBuildService.GitAuthEnv(RepositoryProvider.GitHub, token), token, repository, ct);
+        var head = (await RunAsync(git, ["-C", folder, "rev-parse", "HEAD"], folder, null, token, repository, ct)).Trim();
 
         _logger.LogInformation("Pushed {FileCount} files to {RepoFullName} at {Commit}.", fileCount, repository.FullName, head);
-        return new RepositoryFillResult(fileCount, standards.Count, head);
+        return (fileCount, head);
     }
 
     private async Task<string> RunAsync(
@@ -321,11 +481,28 @@ public sealed class RepositoryMigrationPublisher
 
         var detail = RepositoryMigrationPreviewer.GitDetail(result, token);
         _logger.LogWarning("git {Step} for {RepoFullName} failed (exit {Exit}): {Detail}", args.FirstOrDefault(a => !a.StartsWith('-') && !a.Contains('=') && a != workDir), repository.FullName, result.ExitCode, detail);
+        throw new GitStepFailedException(detail);
+    }
+
+    /// <summary>A git step of a push that failed, with what git said (token removed).</summary>
+    private sealed class GitStepFailedException : Exception
+    {
+        public GitStepFailedException(string detail) : base("A git step of the migration push failed.")
+        {
+            Detail = detail;
+        }
+
+        public string Detail { get; }
+    }
+
+    /// <summary>The refusal a failed push of the main repository gives, in words the Admin can act on.</summary>
+    private static PlanValidationException Refused(string detail, GitHubRepositorySummary repository)
+    {
         if (detail.Contains("GH013", StringComparison.Ordinal) || detail.Contains("protected branch", StringComparison.OrdinalIgnoreCase))
         {
             // The organisation's branch rules refused the push; running again
             // fails the same way until an owner lets the app past them.
-            throw new PlanValidationException(new Dictionary<string, string>
+            return new PlanValidationException(new Dictionary<string, string>
             {
                 [GitHubWorkspaceRepositoryService.RepositoryField] =
                     $"The branch rules in your GitHub organisation would not let AL Workbench push to {repository.DefaultBranch}. "
@@ -333,7 +510,7 @@ public sealed class RepositoryMigrationPublisher
                     + $"{repository.DefaultBranch} and add AL Workbench to its bypass list. Then delete {repository.FullName} on GitHub and migrate again.",
             });
         }
-        throw new PlanValidationException(new Dictionary<string, string>
+        return new PlanValidationException(new Dictionary<string, string>
         {
             [GitHubWorkspaceRepositoryService.RepositoryField] =
                 $"{repository.FullName} was created, but the files could not be pushed to it"
@@ -343,13 +520,14 @@ public sealed class RepositoryMigrationPublisher
     }
 
     /// <summary>The commit names where everything came from, so the repository records it.</summary>
-    private static string CommitMessage(MigrationPreviewJob job, IReadOnlyDictionary<string, string> commits)
+    /// <param name="notHere">Repositories with no extension, which did not go into this one (#1827).</param>
+    private static string CommitMessage(MigrationPreviewJob job, IReadOnlyDictionary<string, string> commits, IReadOnlySet<string> notHere)
     {
         var message = new StringBuilder();
         message.Append("Move ").Append(job.Target.CustomerName).AppendLine(" from Azure DevOps");
         message.AppendLine();
         message.Append("From ").Append(job.Project.WebUrl).AppendLine(", main of:");
-        foreach (var repository in job.Repositories)
+        foreach (var repository in job.Repositories.Where(r => !notHere.Contains(r.Name)))
         {
             message.Append("- ").Append(repository.Name);
             if (commits.TryGetValue(repository.Name, out var commit)) message.Append(" at ").Append(commit);
@@ -393,7 +571,7 @@ public sealed class RepositoryMigrationPublisher
 
     private async Task RecordAsync(
         MigrationPreviewJob job, string sources, GitHubRepositorySummary? repository, int? solutionId, bool succeeded,
-        string? message, CancellationToken ct)
+        string? message, CancellationToken ct, IReadOnlyList<MigrationCompanionOutcome>? companions = null)
     {
         try
         {
@@ -416,6 +594,9 @@ public sealed class RepositoryMigrationPublisher
                 RepositoryFullName = repository?.FullName,
                 RepositoryUrl = repository?.HtmlUrl,
                 RepositoryGitHubId = repository?.Id,
+                CompanionRepositories = companions is { Count: > 0 }
+                    ? string.Join("\n", companions.Select(c => c.RepositoryFullName))
+                    : null,
                 ProjectId = solutionId,
                 Succeeded = succeeded,
                 Message = message,

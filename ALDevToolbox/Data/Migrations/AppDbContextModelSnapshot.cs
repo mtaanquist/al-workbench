@@ -19,7 +19,7 @@ namespace ALDevToolbox.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
@@ -5725,6 +5725,10 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<bool>("AddTemplateExtensions")
                         .HasColumnType("boolean")
                         .HasColumnName("add_template_extensions");
+
+                    b.Property<string>("CompanionRepositories")
+                        .HasColumnType("text")
+                        .HasColumnName("companion_repositories");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")

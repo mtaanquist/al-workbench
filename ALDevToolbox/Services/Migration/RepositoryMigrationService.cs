@@ -42,6 +42,12 @@ public sealed class RepositoryMigrationService
     /// <summary>Field key for errors about the new repository's name.</summary>
     public const string RepositoryNameField = GitHubWorkspaceRepositoryService.NameField;
 
+    /// <summary>
+    /// Field key for errors about the name of the companion repository for the
+    /// source repository with Azure DevOps id <paramref name="sourceRepositoryId"/> (#1827).
+    /// </summary>
+    public static string CompanionField(string sourceRepositoryId) => "Companion:" + sourceRepositoryId;
+
     /// <summary>Field key for errors about GitHub, and about starting the migration.</summary>
     public const string RepositoryField = GitHubWorkspaceRepositoryService.RepositoryField;
 
@@ -178,14 +184,16 @@ public sealed class RepositoryMigrationService
             ?? throw Refuse(RepositoryField, "This preview can't be migrated any more. Preview again, then create the repository from the new preview.");
 
         var clash = await _publisher.FindSolutionClashAsync(target.CustomerName, ct);
+        var repositoryName = (input.RepositoryName ?? string.Empty).Trim();
         var request = new MigrationCreateRequest(
-            (input.RepositoryName ?? string.Empty).Trim(),
+            repositoryName,
             input.IsPrivate,
             input.AddPipelines,
             input.ReplaceExistingSolution && clash is { CanReplace: true } ? clash.Id : null,
             preview.Repositories
                 .Where(r => r.Commit is not null)
-                .ToDictionary(r => r.Id, r => r.Commit!, StringComparer.OrdinalIgnoreCase));
+                .ToDictionary(r => r.Id, r => r.Commit!, StringComparer.OrdinalIgnoreCase),
+            CompanionsFor(preview, repositoryName, input.CompanionRepositories));
         await _publisher.CheckAsync(target.CustomerName, request, ct);
 
         var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
@@ -210,6 +218,44 @@ public sealed class RepositoryMigrationService
             run.Id, repositories.Count, project.DisplayName, request.RepositoryName, identity.UserId);
         return run;
     }
+
+    /// <summary>
+    /// The companion repositories asked for, kept only for repositories the
+    /// preview found with no extension in them: a page cannot have any other
+    /// repository moved on its own. Each name must be one GitHub accepts, and
+    /// differ from the main repository's and every other companion's.
+    /// </summary>
+    private static List<MigrationCompanionRequest> CompanionsFor(
+        MigrationPreview preview, string repositoryName, IReadOnlyList<MigrationCompanionRequest> asked)
+    {
+        var found = preview.CompanionRepositories.Select(c => c.RepositoryId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var errors = new Dictionary<string, string>();
+        var companions = new List<MigrationCompanionRequest>();
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { repositoryName };
+        foreach (var companion in asked.Where(c => found.Contains(c.SourceRepositoryId)).DistinctBy(c => c.SourceRepositoryId, StringComparer.OrdinalIgnoreCase))
+        {
+            var field = CompanionField(companion.SourceRepositoryId);
+            var name = (companion.RepositoryName ?? string.Empty).Trim();
+            if (name.Length == 0)
+            {
+                errors[field] = "Give the repository a name, or turn this off to leave the repository behind.";
+            }
+            else if (!CompanionNameRegex.IsMatch(name))
+            {
+                errors[field] = "GitHub repository names can only contain letters, digits, hyphens, underscores and full stops, "
+                    + "and can be at most 100 characters long.";
+            }
+            else if (!taken.Add(name))
+            {
+                errors[field] = "Another repository in this migration already has that name. Pick a different one.";
+            }
+            companions.Add(companion with { RepositoryName = name });
+        }
+        if (errors.Count > 0) throw new PlanValidationException(errors);
+        return companions;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex CompanionNameRegex = new(GitHubWorkspaceRepositoryService.NamePattern);
 
     /// <summary>How many earlier migrations the page lists at first, and adds on each Show more.</summary>
     public const int HistoryPageSize = 25;
@@ -240,7 +286,7 @@ public sealed class RepositoryMigrationService
             .Select(m => new
             {
                 m.Id, m.CreatedAt, m.CustomerName, m.ShortName, m.SourceProject, m.SourceProjectUrl, m.SourceRepositoryIds,
-                m.TemplateKey, m.AddTemplateExtensions, m.RepositoryFullName, m.RepositoryUrl,
+                m.TemplateKey, m.AddTemplateExtensions, m.RepositoryFullName, m.RepositoryUrl, m.CompanionRepositories,
                 SolutionId = m.Project != null && m.Project.DeletedAt == null ? m.ProjectId : null,
                 SolutionSlug = m.Project != null && m.Project.DeletedAt == null ? m.Project.Slug : null,
                 StartedBy = m.CreatedByUser != null ? (m.CreatedByUser.DisplayName != "" ? m.CreatedByUser.DisplayName : m.CreatedByUser.Email) : null,
@@ -253,7 +299,8 @@ public sealed class RepositoryMigrationService
                 m.Id, m.CreatedAt, m.CustomerName, m.SourceProject, m.SourceProjectUrl,
                 m.RepositoryFullName, m.RepositoryUrl, m.SolutionId, m.SolutionSlug, m.StartedBy, m.Succeeded, m.Message,
                 m.SourceRepositoryIds.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                m.ShortName, m.TemplateKey, m.AddTemplateExtensions))
+                m.ShortName, m.TemplateKey, m.AddTemplateExtensions,
+                (m.CompanionRepositories ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)))
                 .ToList(),
             total);
     }
@@ -444,11 +491,20 @@ public sealed record SourceProjectListing(AzureDevOpsProject Project, IReadOnlyL
 /// Delete the solution that already has the customer's name first. Honoured only
 /// when that solution came from an earlier migration whose repository is gone.
 /// </param>
+/// <param name="Companions">
+/// A repository of its own for each listed repository with no extension (#1827),
+/// by Azure DevOps id; one left out stays behind.
+/// </param>
 public sealed record MigrationCreateInput(
     string? RepositoryName,
     bool IsPrivate = true,
     bool AddPipelines = true,
-    bool ReplaceExistingSolution = false);
+    bool ReplaceExistingSolution = false,
+    IReadOnlyList<MigrationCompanionRequest>? Companions = null)
+{
+    /// <summary>The companions asked for; never null.</summary>
+    public IReadOnlyList<MigrationCompanionRequest> CompanionRepositories => Companions ?? [];
+}
 
 /// <summary>One earlier migration, as the page lists it.</summary>
 /// <param name="SolutionId">The solution it created, while that solution still exists.</param>
@@ -472,7 +528,8 @@ public sealed record RepositoryMigrationHistoryRow(
     IReadOnlyList<string> SourceRepositoryIds,
     string? ShortName,
     string TemplateKey,
-    bool AddTemplateExtensions);
+    bool AddTemplateExtensions,
+    IReadOnlyList<string>? CompanionRepositories = null);
 
 /// <summary>A page of earlier migrations, and how many match in all.</summary>
 public sealed record RepositoryMigrationHistoryPage(IReadOnlyList<RepositoryMigrationHistoryRow> Rows, int Total);
