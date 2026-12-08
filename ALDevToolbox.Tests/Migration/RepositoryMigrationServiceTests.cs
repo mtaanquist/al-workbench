@@ -8,7 +8,9 @@ using ALDevToolbox.Services.Migration;
 using ALDevToolbox.Services.Templates;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
+using Bunit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ALDevToolbox.Tests.Migration;
@@ -271,6 +273,61 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         (await act.Should().ThrowAsync<PlanValidationException>())
             .Which.Errors[RepositoryMigrationService.RepositoryField].Should().Contain("GitHub is not set up");
         _queue.Reader.TryRead(out _).Should().BeFalse("nothing is queued before GitHub could take it");
+    }
+
+    [Fact]
+    public async Task Turning_on_the_lock_asks_azure_devops_up_front_whether_the_person_may_lock()
+    {
+        await SeedUserWithTokenAsync();
+        var allowed = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+        var svc = NewService(_db.NewContext(), allowed);
+        var preview = await svc.StartPreviewAsync(Project, ["r1"], Cronus);
+        _queue.Reader.TryRead(out _);
+
+        (await svc.CheckLockAsync(preview.Id, rename: true)).Should().BeNull();
+        allowed.Requests.Should().NotContain(r => r.Method != HttpMethod.Get, "a check changes nothing");
+
+        var refused = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { ManagePermissions = [false] };
+        (await NewService(_db.NewContext(), refused).CheckLockAsync(preview.Id, rename: false))
+            .Should().Contain("Manage permissions").And.Contain("cronus-base");
+        (await svc.CheckLockAsync(Guid.NewGuid(), rename: false)).Should().Contain("Preview again");
+    }
+
+    [Fact]
+    public async Task Step_5_says_why_locking_cannot_happen_and_keeps_create_disabled_until_it_is_turned_off()
+    {
+        await SeedUserWithTokenAsync();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { ManagePermissions = [false] };
+        var svc = NewService(_db.NewContext(), ado);
+        var preview = await svc.StartPreviewAsync(Project, ["r1"], Cronus);
+        _queue.Reader.TryRead(out _);
+
+        using var bunit = new Bunit.BunitContext();
+        bunit.Services.AddSingleton(svc);
+        bunit.Services.AddSingleton(new ALDevToolbox.Services.IconCatalog(NullLogger<ALDevToolbox.Services.IconCatalog>.Instance));
+        bunit.Services.AddSingleton(typeof(Microsoft.Extensions.Logging.ILogger<>), typeof(NullLogger<>));
+        var step = bunit.Render<ALDevToolbox.Components.Pages.Admin.Administration.MigrationCreateStep>(p => p
+            .Add(c => c.Preview, preview)
+            .Add(c => c.GitHub, new MigrationGitHubReadiness("cronus-dk", null)));
+        AngleSharp.Dom.IElement Create() => step.FindAll("button.btn--primary").Single();
+        Create().HasAttribute("disabled").Should().BeFalse("locking is off by default");
+        step.Markup.Should().NotContain("rename them");
+
+        AngleSharp.Dom.IElement LockSwitch() =>
+            step.FindAll("label.switch").Single(l => l.TextContent.Contains("Lock the Azure DevOps")).QuerySelector("input")!;
+        LockSwitch().Change(true);
+
+        // The check runs off the event: wait for the render that finishes it, not just the first one.
+        step.WaitForAssertion(() =>
+        {
+            step.Markup.Should().Contain("Manage permissions").And.Contain("cronus-base").And.NotContain("Checking your access");
+            Create().HasAttribute("disabled").Should().BeTrue("a lock that would fail is said before anything is created");
+        });
+        step.Markup.Should().Contain("Also rename them, e.g. cronus-base to cronus-base-ARCHIVED");
+
+        LockSwitch().Change(false);
+        step.WaitForAssertion(() => Create().HasAttribute("disabled").Should().BeFalse());
+        ado.Requests.Should().NotContain(r => r.Method != HttpMethod.Get);
     }
 
     [Fact]
@@ -576,6 +633,7 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         new ApplicationVersionService(ctx, NullLogger<ApplicationVersionService>.Instance, _db.OrgContext),
         _db.NewGenerationService(ctx),
         _db.NewRepositoryMigrationPublisher(ctx),
+        _db.NewAzureDevOpsRepositoryLocker(ctx, handler),
         ctx,
         NullLogger<RepositoryMigrationService>.Instance);
 

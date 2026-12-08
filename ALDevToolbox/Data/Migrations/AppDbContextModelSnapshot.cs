@@ -5797,6 +5797,14 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("sources");
 
+                    b.Property<bool>("SourcesLocked")
+                        .HasColumnType("boolean")
+                        .HasColumnName("sources_locked");
+
+                    b.Property<bool>("SourcesRenamed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("sources_renamed");
+
                     b.Property<bool>("Succeeded")
                         .HasColumnType("boolean")
                         .HasColumnName("succeeded");

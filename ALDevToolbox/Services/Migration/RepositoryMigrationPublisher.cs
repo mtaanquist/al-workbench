@@ -24,13 +24,20 @@ namespace ALDevToolbox.Services.Migration;
 /// The repositories with no extension that get a repository of their own (#1827),
 /// by Azure DevOps id; a companion left out of the list stays behind.
 /// </param>
+/// <param name="LockSources">
+/// Make the moved Azure DevOps repositories read-only once the GitHub repository
+/// holds the code (#1829). Off unless the Admin turns it on.
+/// </param>
+/// <param name="RenameSources">Also rename each locked repository to <c>&lt;name&gt;-ARCHIVED</c>.</param>
 public sealed record MigrationCreateRequest(
     string RepositoryName,
     bool IsPrivate,
     bool AddPipelines,
     int? ReplaceSolutionId,
     IReadOnlyDictionary<string, string> PinnedCommits,
-    IReadOnlyList<MigrationCompanionRequest>? Companions = null)
+    IReadOnlyList<MigrationCompanionRequest>? Companions = null,
+    bool LockSources = false,
+    bool RenameSources = false)
 {
     /// <summary>The companion repositories asked for; never null.</summary>
     public IReadOnlyList<MigrationCompanionRequest> CompanionRepositories => Companions ?? [];
@@ -38,6 +45,8 @@ public sealed record MigrationCreateRequest(
 
 /// <summary>What a migration created, for the page's success state.</summary>
 /// <param name="Warnings">What GitHub or the solution refused beside the success, in words the Admin can act on.</param>
+/// <param name="LockedSources">The Azure DevOps repositories that were locked, by their name before any rename.</param>
+/// <param name="RenamedSources">The Azure DevOps repositories that were renamed, by their name before the rename.</param>
 public sealed record MigrationOutcome(
     string RepositoryFullName,
     string RepositoryUrl,
@@ -48,7 +57,9 @@ public sealed record MigrationOutcome(
     IReadOnlyList<string> Branches,
     IReadOnlyList<string> PipelineNames,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<MigrationCompanionOutcome>? Companions = null)
+    IReadOnlyList<MigrationCompanionOutcome>? Companions = null,
+    IReadOnlyList<string>? LockedSources = null,
+    IReadOnlyList<string>? RenamedSources = null)
 {
     /// <summary>The companion repositories created beside it (#1827); never null.</summary>
     public IReadOnlyList<MigrationCompanionOutcome> CompanionRepositories => Companions ?? [];
@@ -93,6 +104,7 @@ public sealed class RepositoryMigrationPublisher
     private readonly GitHubAppClient _github;
     private readonly ProjectService _projects;
     private readonly IProcessRunner _processes;
+    private readonly AzureDevOpsRepositoryLocker _locker;
     private readonly AppDbContext _db;
     private readonly TimeProvider _clock;
     private readonly ILogger<RepositoryMigrationPublisher> _logger;
@@ -103,10 +115,12 @@ public sealed class RepositoryMigrationPublisher
         GitHubAppClient github,
         ProjectService projects,
         IProcessRunner processes,
+        AzureDevOpsRepositoryLocker locker,
         AppDbContext db,
         TimeProvider clock,
         ILogger<RepositoryMigrationPublisher> logger)
     {
+        _locker = locker;
         _clock = clock;
         _repositories = repositories;
         _connection = connection;
@@ -243,6 +257,7 @@ public sealed class RepositoryMigrationPublisher
                 {
                     made = repository;
                     commitAuthor = author;
+                    if (request is { LockSources: true, RenameSources: true }) await PointArchiveAtRenamedAsync(job, workspace, fillCt);
                     var filled = await PushAsync(job, workspace, commits, token, repository, standards, author, fillCt,
                         (companionSources ?? []).Select(c => c.RepositoryName).ToHashSet(StringComparer.Ordinal));
                     // Only once the new repository holds the code: a refusal before
@@ -269,8 +284,21 @@ public sealed class RepositoryMigrationPublisher
             .ToList();
         var companions = await CreateCompanionsAsync(
             job, request, gate, commitAuthor, created.Repository, companionSources ?? [], Path.GetDirectoryName(Path.GetFullPath(workspace))!, commits, warnings, ct);
+
+        // Only now that the code is safely on GitHub: the one change a migration
+        // ever makes in Azure DevOps, and only when the Admin asked for it (#1829).
+        AzureDevOpsLockResult? locked = null;
+        if (request.LockSources)
+        {
+            locked = await LockSourcesAsync(job, request,
+                (companionSources ?? []).Select(c => c.RepositoryName).ToHashSet(StringComparer.Ordinal), companions, ct);
+            warnings.AddRange(locked.Warnings);
+        }
+
+        // The repository exists whatever happened above, so the run is recorded
+        // even when the server is stopping.
         await RecordAsync(job, sources, created.Repository, created.SolutionId, true,
-            warnings.Count == 0 ? null : string.Join(" ", warnings), ct, companions);
+            warnings.Count == 0 ? null : string.Join(" ", warnings), CancellationToken.None, companions, locked);
 
         _logger.LogInformation(
             "Migration {RunId} moved {RepositoryCount} repositories from {Project} into {RepoFullName} ({FileCount} files, solution {SolutionId}).",
@@ -280,7 +308,28 @@ public sealed class RepositoryMigrationPublisher
             : null;
         return new MigrationOutcome(
             created.Repository.FullName, created.Repository.HtmlUrl, created.SolutionId, created.SolutionName, slug,
-            created.FileCount, created.Branches ?? [], created.PipelineNames ?? [], warnings, companions);
+            created.FileCount, created.Branches ?? [], created.PipelineNames ?? [], warnings, companions,
+            locked?.Locked ?? [], locked?.Renamed ?? []);
+    }
+
+    /// <summary>
+    /// Locks the Azure DevOps repositories whose code is now on GitHub. Never
+    /// throws: the repository exists, so anything at all is a warning.
+    /// </summary>
+    private async Task<AzureDevOpsLockResult> LockSourcesAsync(
+        MigrationPreviewJob job, MigrationCreateRequest request, IReadOnlySet<string> companionSourceNames,
+        IReadOnlyList<MigrationCompanionOutcome> companions, CancellationToken ct)
+    {
+        try
+        {
+            return await _locker.LockAsync(job.Project, SourcesToLock(job, companionSourceNames, companions), request.RenameSources, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Migration {RunId} could not lock the Azure DevOps repositories of {Project}.", job.Id, job.Project.DisplayName);
+            return new AzureDevOpsLockResult([], [],
+                ["The Azure DevOps repositories were not locked: something went wrong on the way. Lock them by hand in Azure DevOps."]);
+        }
     }
 
     /// <summary>
@@ -335,6 +384,7 @@ public sealed class RepositoryMigrationPublisher
 
                 var folder = Path.Combine(workRoot, $"companion-{index++}");
                 MigrationCompanions.Copy(source, folder, _clock.GetUtcNow().UtcDateTime, job.Project, commits);
+                if (request is { LockSources: true, RenameSources: true }) await PointArchiveAtRenamedAsync(job, folder, ct);
                 var (fileCount, _) = await CommitAndPushAsync(folder, CompanionCommitMessage(job, source, main, commits), author, token, repository, ct);
                 outcomes.Add(new MigrationCompanionOutcome(source.RepositoryName, repository.FullName, repository.HtmlUrl));
                 _logger.LogInformation(
@@ -369,6 +419,22 @@ public sealed class RepositoryMigrationPublisher
         message.AppendLine();
         message.Append("Moved by AL Workbench with ").Append(main.FullName).Append(", for ").Append(job.Target.CustomerName).AppendLine(".");
         return message.ToString();
+    }
+
+    /// <summary>
+    /// The Azure DevOps repositories a successful run locks when asked: every one
+    /// whose code was moved. That is each repository that went into the main
+    /// repository, plus each companion (#1827) that was created; a repository with
+    /// no extension that was left behind, or whose companion failed, stays open.
+    /// </summary>
+    internal static IReadOnlyList<AzureDevOpsRepository> SourcesToLock(
+        MigrationPreviewJob job, IReadOnlySet<string>? companionSourceNames, IReadOnlyList<MigrationCompanionOutcome>? companions)
+    {
+        var companionSources = companionSourceNames ?? new HashSet<string>(StringComparer.Ordinal);
+        var moved = (companions ?? []).Select(c => c.SourceRepositoryName).ToHashSet(StringComparer.Ordinal);
+        return job.Repositories
+            .Where(r => !companionSources.Contains(r.Name) || moved.Contains(r.Name))
+            .ToList();
     }
 
     /// <summary>
@@ -474,6 +540,27 @@ public sealed class RepositoryMigrationPublisher
         return (fileCount, head);
     }
 
+    /// <summary>
+    /// The repositories are renamed after the push, so <c>ARCHIVE.md</c> links the
+    /// names they are about to get rather than names that will stop resolving.
+    /// </summary>
+    private static async Task PointArchiveAtRenamedAsync(MigrationPreviewJob job, string workspace, CancellationToken ct)
+    {
+        var path = Path.Combine(workspace, MigrationWorkspaceBuilder.ArchiveFile);
+        if (!File.Exists(path)) return;
+        var text = await File.ReadAllTextAsync(path, ct);
+        // Every source: a link to one that ends up not renamed is not in this file.
+        foreach (var repository in job.Repositories)
+        {
+            var archived = AzureDevOpsRepositoryLocker.ArchivedName(repository.Name);
+            if (archived == repository.Name) continue;
+            var renamedUrl = $"{job.Project.WebUrl}/_git/{Uri.EscapeDataString(archived)}";
+            text = text.Replace($"]({repository.WebUrl})", $"]({renamedUrl})", StringComparison.Ordinal)
+                .Replace($"]({repository.WebUrl}/commit/", $"]({renamedUrl}/commit/", StringComparison.Ordinal);
+        }
+        await File.WriteAllTextAsync(path, text, ct);
+    }
+
     private async Task<string> RunAsync(
         string git, string[] args, string workDir, IReadOnlyDictionary<string, string>? env, string token,
         GitHubRepositorySummary repository, CancellationToken ct)
@@ -573,7 +660,8 @@ public sealed class RepositoryMigrationPublisher
 
     private async Task RecordAsync(
         MigrationPreviewJob job, string sources, GitHubRepositorySummary? repository, int? solutionId, bool succeeded,
-        string? message, CancellationToken ct, IReadOnlyList<MigrationCompanionOutcome>? companions = null)
+        string? message, CancellationToken ct, IReadOnlyList<MigrationCompanionOutcome>? companions = null,
+        AzureDevOpsLockResult? locked = null)
     {
         try
         {
@@ -602,6 +690,8 @@ public sealed class RepositoryMigrationPublisher
                 ProjectId = solutionId,
                 Succeeded = succeeded,
                 Message = message,
+                SourcesLocked = locked is { AllLocked: true },
+                SourcesRenamed = locked is { Renamed.Count: > 0 },
             });
             await _db.SaveChangesAsync(ct);
         }

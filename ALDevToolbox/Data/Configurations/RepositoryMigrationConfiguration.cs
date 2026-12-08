@@ -29,6 +29,8 @@ internal sealed class RepositoryMigrationConfiguration : IEntityTypeConfiguratio
         entity.Property(e => e.ProjectId).HasColumnName("project_id");
         entity.Property(e => e.Succeeded).HasColumnName("succeeded").IsRequired();
         entity.Property(e => e.Message).HasColumnName("message");
+        entity.Property(e => e.SourcesLocked).HasColumnName("sources_locked").IsRequired();
+        entity.Property(e => e.SourcesRenamed).HasColumnName("sources_renamed").IsRequired();
 
         // The page's list, newest first.
         entity.HasIndex(e => new { e.OrganizationId, e.CreatedAt });
