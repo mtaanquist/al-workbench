@@ -136,6 +136,7 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     [InlineData("CON")]
     [InlineData("nul.txt")]
     [InlineData("Core:1")]
+    [InlineData("Core\u0663")] // an Arabic-Indic digit
     public async Task A_folder_name_that_is_not_one_plain_folder_is_refused_under_the_folder_field(string folder)
     {
         await SeedUserWithTokenAsync();
@@ -260,6 +261,24 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_repository_renamed_in_azure_devops_since_the_preview_is_refused()
+    {
+        await SeedUserWithTokenAsync();
+        var preview = await NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r1"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReady(preview.Id);
+
+        var renamed = Listing.Replace("\"cronus-base\"", "\"cronus-core\"");
+        var act = () => NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, renamed))
+            .StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as"));
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryMigrationService.RepositoryField].Should().Contain("cronus-core was renamed").And.Contain("Preview again");
+        _queue.Reader.TryRead(out _).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task A_ready_preview_is_refused_on_the_request_while_github_is_not_set_up()
     {
         await SeedUserWithTokenAsync();
@@ -291,6 +310,25 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         (await NewService(_db.NewContext(), refused).CheckLockAsync(preview.Id, rename: false))
             .Should().Contain("Manage permissions").And.Contain("cronus-base");
         (await svc.CheckLockAsync(Guid.NewGuid(), rename: false)).Should().Contain("Preview again");
+    }
+
+    [Fact]
+    public async Task The_lock_check_counts_only_the_repositories_the_run_would_lock()
+    {
+        await SeedUserWithTokenAsync();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+        var svc = NewService(_db.NewContext(), ado);
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        (await svc.CheckLockAsync(preview.Id, rename: false)).Should().BeNull();
+        ado.Requests.Where(r => r.Path.Contains("/_apis/permissions/")).Should()
+            .OnlyContain(r => r.Query.Contains("r1") && !r.Query.Contains("r2"), "cronus-payroll stays put unless it gets its own repository");
+
+        ado.Requests.Clear();
+        (await svc.CheckLockAsync(preview.Id, rename: false, companionIds: ["r2"])).Should().BeNull();
+        ado.Requests.Where(r => r.Path.Contains("/_apis/permissions/")).Should().Contain(r => r.Query.Contains("r2"));
     }
 
     [Fact]

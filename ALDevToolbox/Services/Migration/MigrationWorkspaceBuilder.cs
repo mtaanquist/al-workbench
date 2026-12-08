@@ -195,7 +195,7 @@ public sealed class MigrationWorkspaceBuilder
                 keptTemplateFolders.Add(extension.Folder);
                 continue;
             }
-            if (extension.Id != Guid.Empty) standIns[extension.Id] = moved;
+            standIns[extension.Id] = moved;
             findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, moved.RepositoryName,
                 $"The template's extension \"{extension.Name}\" is left out: the moved extension \"{moved.Name}\" in \"{moved.Folder}\" takes its place."));
         }
@@ -208,6 +208,9 @@ public sealed class MigrationWorkspaceBuilder
             .Append(ArchiveFile)
             .Where(p => !templateFolders.Contains(p, StringComparer.OrdinalIgnoreCase))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A kept template extension's folder too: only a folder the source itself
+        // uses stands in for one, so a typed name landing on it is a clash.
+        templateRoots.UnionWith(keptTemplateFolders);
         var taken = analysis.Extensions.Where(e => templateRoots.Contains(e.Folder)).ToList();
         if (taken.Count > 0)
         {
@@ -278,7 +281,7 @@ public sealed class MigrationWorkspaceBuilder
         if (!rootFiles.Contains(ArchiveFile, StringComparer.OrdinalIgnoreCase)) rootFiles.Add(ArchiveFile);
 
         await WriteWorkspaceFilesAsync(destination, template, target, dropped, analysis.Extensions.Select(e => e.Folder).ToList(), identities, ct);
-        leftBehind.AddRange(await RemoveIgnoredAsync(destination, analysis.Extensions, ct));
+        leftBehind.AddRange(await RemoveIgnoredAsync(destination, analysis.Extensions, findings, ct));
 
         var fileCount = Directory.EnumerateFiles(destination, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
             .Count(f => !Path.GetRelativePath(destination, f).Replace('\\', '/').StartsWith(".git/", StringComparison.Ordinal));
@@ -305,9 +308,15 @@ public sealed class MigrationWorkspaceBuilder
     /// has the same app id, or has the same name and publisher. The template's
     /// copy is then left out rather than blocking the migration, since the moved
     /// one is the customer's real version of it.
+    ///
+    /// <para>A folder match counts only for a folder the source itself uses: one the
+    /// Admin typed on the preview (#1830) is a choice of name, not a sign that it is
+    /// the same app, so it still clashes and says so. A template extension with no
+    /// id is never stood in for, since nothing could point its dependants elsewhere.</para>
     /// </summary>
     private static MigrationExtension? StandIn(WorkspaceExtensionIdentity extension, IReadOnlyList<MigrationExtension> moved) =>
-        moved.FirstOrDefault(m => m.Folder.Equals(extension.Folder, StringComparison.OrdinalIgnoreCase))
+        extension.Id == Guid.Empty ? null
+        : moved.FirstOrDefault(m => m.Folder.Equals(extension.Folder, StringComparison.OrdinalIgnoreCase) && !m.IsRenamed)
         ?? moved.FirstOrDefault(m =>
             (extension.Id != Guid.Empty && Guid.TryParse(m.Id, out var id) && id == extension.Id)
             || (m.Name.Trim().Equals(extension.Name.Trim(), StringComparison.OrdinalIgnoreCase)
@@ -426,8 +435,13 @@ public sealed class MigrationWorkspaceBuilder
             await File.WriteAllTextAsync(Path.Combine(destination, codeWorkspace), rewritten ?? json, ct);
         }
 
+        // A module whose extension a moved one stood in for is not in the workspace.
+        var droppedModules = template.Extensions
+            .Where(e => e.Kind == WorkspaceExtensionIdentity.ModuleKind && e.Key is not null && dropped.Contains(e.Folder, StringComparer.OrdinalIgnoreCase))
+            .Select(e => e.Key!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plan = target.AddTemplateExtensions
-            ? template.Plan
+            ? template.Plan with { SelectedModuleKeys = template.Plan.SelectedModuleKeys.Where(k => !droppedModules.Contains(k)).ToList() }
             : template.Plan with { SelectedExtensionPaths = [], SelectedModuleKeys = [] };
         await File.WriteAllTextAsync(
             Path.Combine(destination, WorkspaceConfigService.FileName),
@@ -565,7 +579,7 @@ public sealed class MigrationWorkspaceBuilder
     /// extensions, as git itself decides it, so the preview and the push agree.
     /// </summary>
     private async Task<IReadOnlyList<MigrationLeftBehind>> RemoveIgnoredAsync(
-        string destination, IReadOnlyList<MigrationExtension> extensions, CancellationToken ct)
+        string destination, IReadOnlyList<MigrationExtension> extensions, List<MigrationFinding> findings, CancellationToken ct)
     {
         var git = RepositoryMigrationPreviewer.GitPath();
         var gitDir = Path.Combine(destination, ".git");
@@ -583,6 +597,15 @@ public sealed class MigrationWorkspaceBuilder
             {
                 var slash = path.IndexOf('/');
                 if (slash <= 0 || !byFolder.TryGetValue(path[..slash], out var extension)) continue;
+                if (path[(slash + 1)..].Length == 0)
+                {
+                    // The .gitignore ignores the extension's own folder name (a
+                    // folder called CRONUS.app, say): deleting it would drop the
+                    // whole extension while everything else says it moves.
+                    findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, extension.RepositoryName,
+                        $"The template's .gitignore ignores the folder name \"{extension.Folder}\", so the extension would not reach GitHub. Click its folder name to rename it."));
+                    continue;
+                }
                 var full = Under(destination, path.TrimEnd('/'));
                 var count = 1;
                 if (Directory.Exists(full))

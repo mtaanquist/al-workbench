@@ -27,6 +27,15 @@ public sealed record MigrationExtension(
     /// folder name changes.
     /// </summary>
     public string Source => SourcePath.Length == 0 ? RepositoryName : $"{RepositoryName}/{SourcePath}";
+
+    /// <summary>
+    /// The folder it would have without a name typed on the preview (#1830): the
+    /// repository's name at a repository's root, else its own folder's.
+    /// </summary>
+    public string OwnFolder => SourcePath.Length == 0 ? RepositoryName : Path.GetFileName(SourcePath);
+
+    /// <summary>Whether <see cref="Folder"/> is a name the Admin typed rather than the source's own.</summary>
+    public bool IsRenamed => !Folder.Equals(OwnFolder, StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>How much a finding matters to the run.</summary>
@@ -127,8 +136,8 @@ public static class MigrationSourceAnalyzer
                 }
 
                 var m = manifest.Value.Manifest;
-                var folder = relative.Length == 0 ? source.RepositoryName : Path.GetFileName(relative);
-                var extension = new MigrationExtension(source.RepositoryName, relative, folder, m.Id, m.Name, m.Publisher, m.Version);
+                var extension = new MigrationExtension(source.RepositoryName, relative, string.Empty, m.Id, m.Name, m.Publisher, m.Version);
+                extension = extension with { Folder = extension.OwnFolder };
                 if (folderNames?.GetValueOrDefault(extension.Source) is { Length: > 0 } renamed) extension = extension with { Folder = renamed };
                 extensions.Add(extension);
                 dependencies.Add((extension, manifest.Value.Dependencies));

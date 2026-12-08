@@ -45,7 +45,8 @@ public static class MigrationCompanions
     /// <paramref name="repositoryName"/>: the source's name in kebab case after
     /// the new repository's, so the customer's repositories sort together
     /// (<c>abj-core</c>, <c>abj-core-ridder-sync-service</c>). A source already
-    /// named with that prefix keeps its own name.
+    /// named with that prefix keeps its own name, and one with no usable
+    /// characters becomes <c>{main}-companion</c>.
     /// </summary>
     public static string SuggestName(string? repositoryName, string? sourceName)
     {
@@ -53,7 +54,8 @@ public static class MigrationCompanions
         // "RidderSyncService" is three words, not one.
         var source = GitHubWorkspaceRepositoryService.SuggestName(WordBreak.Replace(sourceName ?? string.Empty, " "));
         if (main.Length == 0) return source;
-        if (source.Length == 0) return main;
+        // Never the main repository's own name: that one is about to be taken.
+        if (source.Length == 0) source = "companion";
         var name = source.StartsWith(main + "-", StringComparison.OrdinalIgnoreCase) ? source : $"{main}-{source}";
         return name.Length <= GitHubWorkspaceRepositoryService.MaxNameLength
             ? name
@@ -73,6 +75,28 @@ public static class MigrationCompanions
             else if (!relative.Equals(MigrationWorkspaceBuilder.ArchiveFile, StringComparison.OrdinalIgnoreCase)) moved++;
         }
         return new MigrationCompanion(repositoryId, source.RepositoryName, moved + 1, leftBehind);
+    }
+
+    /// <summary>
+    /// What a plain copy of <paramref name="source"/> would quietly lose: a
+    /// submodule moves as an empty folder, and a Git LFS file as its small pointer
+    /// rather than its content, since the copy carries no Git metadata.
+    /// </summary>
+    public static IReadOnlyList<MigrationFinding> Warnings(ClonedSource source)
+    {
+        var findings = new List<MigrationFinding>();
+        if (File.Exists(Path.Combine(source.Directory, ".gitmodules")))
+        {
+            findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, source.RepositoryName,
+                $"{source.RepositoryName} uses Git submodules. They are not copied; add them to the new repository yourself."));
+        }
+        var attributes = Path.Combine(source.Directory, ".gitattributes");
+        if (File.Exists(attributes) && File.ReadLines(attributes).Any(l => l.Contains("filter=lfs", StringComparison.Ordinal)))
+        {
+            findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, source.RepositoryName,
+                $"{source.RepositoryName} stores some files in Git LFS. Those files are copied as LFS pointers, not their content; push them to the new repository yourself."));
+        }
+        return findings;
     }
 
     /// <summary>

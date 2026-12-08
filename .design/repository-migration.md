@@ -18,7 +18,8 @@ pipelines, and keep a history).
 - The template's workspace files win (`.code-workspace`, `.gitignore`, README, ruleset,
   `workspace.aldt.toml`). Files that the new `.gitignore` ignores are left behind.
 - Each extension keeps its source folder name. An extension at a repository's root takes the
-  repository's name.
+  repository's name. The Admin can rename any of them on the preview (#1830, Mads 2026-12-08,
+  below).
 - `app.json` is normalised to the template, but keeps `id`, `name`, `publisher`, `version`,
   `idRanges` and `dependencies`. `application`, `platform` and `runtime` are never the
   template's: they follow the customer's production environment when the solution already
@@ -80,7 +81,14 @@ to `MigrationWorkspaceBuilder`, which writes the workspace into the preview's te
 
 - **The template, generated as New Workspace generates it.** `GenerationService` builds the ZIP;
   the builder unpacks it and drops the template's extension folders unless they were asked for.
-  A moved extension in the same folder as a kept template extension is a blocking problem.
+- **A template extension the customer already has is skipped (#1826).** When the template's own
+  extensions are asked for, one is left out, with a warning, when a moved extension has its
+  folder (the source's own folder name, not one typed on the preview), its app id, or its name
+  and publisher. The kept template extensions that depend on it are pointed at the moved one,
+  and a module it came from is dropped from `workspace.aldt.toml`. A template extension with no
+  id is never skipped this way. A moved folder that lands on a kept template extension's folder,
+  or on any other name the template uses at the root (README, `.code-workspace`, `ARCHIVE.md`),
+  blocks and asks for a rename.
 - **Each extension in its folder.** Copied without links, `.git`, `.alpackages`, or the folders
   of extensions nested inside it (a test app inside its app's folder gets a folder of its own).
   An extension at a repository's root also leaves behind that repository's own `.gitignore`,
@@ -116,7 +124,19 @@ to `MigrationWorkspaceBuilder`, which writes the workspace into the preview's te
 - **The template's `.gitignore` decides the rest.** The builder runs `git init` and
   `git ls-files --others --ignored --exclude-standard --directory` in the folder, removes what
   git ignores inside the moved extensions and lists it, then removes the `.git` folder again.
-  Asking git means the preview and the later push agree exactly.
+  Asking git means the preview and the later push agree exactly. When the `.gitignore` ignores
+  an extension's whole folder by its name (a folder called `CRONUS.app`), that blocks and asks
+  for a rename rather than dropping the extension.
+
+**Renaming a folder on the preview (#1830).** Each moved extension's folder name in the preview
+table is a button; the Admin types a new name and the same repositories are previewed again with
+it, since the folder name feeds every check. Names are kept per source (`repository` or
+`repository/path`), so they survive a re-preview. A name is one plain folder: letters, ASCII
+digits, spaces, `.`, `_` and `-`, starting with a letter or digit, not ending in `.`, not a
+Windows reserved name, at most `MaxFolderLength` characters; the input mirrors the server's
+rule. A blank name gives the folder its own name back, and clearing one never renamed does
+nothing. The run refuses with "Preview again" when a previewed repository was renamed in Azure
+DevOps since the preview, since the folder names and the commit check go by repository name.
 
 The preview shows the template's root files, each extension's `app.json` changes (settings
 that only gain an empty value from the template are summarised in one line), and the list of
@@ -185,8 +205,9 @@ by one, are not denied, as with the script; the switch's hint says "the project'
 pipelines" for that reason. Read is untouched, and Manage permissions is deliberately not denied, so the
 lock can be undone in Azure DevOps by anyone who can manage the repository's security.
 
-- **Checked up front, changing nothing:** when the switch is turned on (and when rename is
-  toggled), and again in `StartMigrationAsync`. It asks for the Admin's Manage permissions (and
+- **Checked up front, changing nothing:** when the switch is turned on (and when rename or a
+  companion is toggled), and again in `StartMigrationAsync`, for the repositories the run would
+  lock only (see `SourcesToLock` below). It asks for the Admin's Manage permissions (and
   Rename repository) on each repository with the permissions API, lists the groups and build
   service identities and resolves them to identity descriptors, and when renaming checks that no
   other repository already has the archived name (a moved repository that keeps its name
@@ -194,15 +215,17 @@ lock can be undone in Azure DevOps by anyone who can manage the repository's sec
   Identity (Read)) or the repositories the Admin may not manage, and Create stays disabled
   while it stands, with "Check again" beside it. The Code (Read, write & manage) scope the
   rename needs cannot be asked without renaming, so a token without it fails the rename at run
-  time, as a warning that says which name to rename to by hand.
+  time, as a warning that says which name to rename to by hand. Any repository that was not
+  renamed, for whatever reason, gets that warning, since `ARCHIVE.md` already links the new name.
 - **Runs only after the code is on GitHub,** inside `PublishAsync` after `CreateAndFillAsync`
   and after the companion repositories (#1827), before the run is recorded. Anything at all
   that goes wrong then is a warning beside the success, never a failure, and the run is still
-  recorded; a repository that could not be locked is not renamed.
+  recorded; a repository that could not be locked is not renamed. A server stopping after the
+  push skips the lock with a warning and still records the run.
 - **Renaming rewrites `ARCHIVE.md`** (the main repository's and each companion's) before the
   push to link the archived names, since the old ones stop resolving.
 - The history row records `sources_locked` (every moved repository was locked) and
-  `sources_renamed`. `RepositoryMigrationPublisher.SourcesToLock` is the one place that decides
+  `sources_renamed` (also every one renamed). `RepositoryMigrationPublisher.SourcesToLock` is the one place that decides
   which repositories a run locks: every one whose code was moved, so each repository that went
   into the main repository plus each companion that was created. A repository with no extension
   that was left behind, or whose companion failed, stays open.
@@ -258,13 +281,17 @@ extensions'. So it moves into a plain repository of its own that sorts next to t
 - **The preview** lists the companions with their file count instead of listing their files as
   left behind, and they stay out of the main repository's `ARCHIVE.md` and commit message. Their
   Azure DevOps pipeline files are listed as left behind. The 100 MB rule and the "main has not
-  moved since the preview" rule apply to them like to any source.
+  moved since the preview" rule apply to them like to any source. Any source using Git
+  submodules or Git LFS (from its root `.gitattributes`) gets a warning: a plain copy carries
+  neither.
 - **Step 5** offers each companion as "Move ... to its own repository", on by default (the Admin
   ticked it), with a name that follows the main repository's name plus the source's in kebab
-  case (`abj-core` and `abj-core-ridder-sync-service`) until the Admin types one. Turned off, it
+  case (`abj-core` and `abj-core-ridder-sync-service`, or `abj-core-companion` when the source's
+  name leaves nothing) until the Admin types one. Turned off, it
   stays in Azure DevOps. Each name must be valid, differ from the main repository's and the
-  other companions', and not already exist in the GitHub organisation; all of that is checked on
-  the request, before anything is created.
+  other companions', and not already exist in the GitHub organisation (a name GitHub only
+  redirects to a renamed repository is free); all of that is checked on the request, before
+  anything is created.
 - **What a companion gets.** Created after the main repository, its solution and pipelines, with
   the same visibility: `main` as it was, less `azure-pipelines*.yml`, `.azuredevops/` and
   `.pipelines/`, plus an `ARCHIVE.md` linking the source repository and commit, in one commit by

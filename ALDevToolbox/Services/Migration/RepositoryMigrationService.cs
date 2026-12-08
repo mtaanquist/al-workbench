@@ -194,6 +194,18 @@ public sealed class RepositoryMigrationService
         var target = preview.Target
             ?? throw Refuse(RepositoryField, "This preview can't be migrated any more. Preview again, then create the repository from the new preview.");
 
+        var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            RepositoryField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
+        // Folder names chosen on the preview, and the commit check's messages, go
+        // by repository name: one renamed since would quietly lay out differently.
+        var renamed = repositories
+            .Where(r => preview.Repositories.Any(p => string.Equals(p.Id, r.Id, StringComparison.OrdinalIgnoreCase) && p.Name != r.Name))
+            .Select(r => r.Name)
+            .ToList();
+        if (renamed.Count > 0)
+        {
+            throw Refuse(RepositoryField, $"{string.Join(", ", renamed)} was renamed in Azure DevOps since the preview. Preview again.");
+        }
         var clash = await _publisher.FindSolutionClashAsync(target.CustomerName, ct);
         var repositoryName = (input.RepositoryName ?? string.Empty).Trim();
         var request = new MigrationCreateRequest(
@@ -209,11 +221,11 @@ public sealed class RepositoryMigrationService
             input.LockSources && input.RenameSources);
         await _publisher.CheckAsync(target.CustomerName, request, ct);
 
-        var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
-            RepositoryField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
         // Said before anything is created, never discovered halfway (#1829).
         if (request.LockSources
-            && await _locker.CheckAsync(project, repositories, request.RenameSources, ct) is { } lockBlocker)
+            && await _locker.CheckAsync(project,
+                ToLock(preview, repositories, request.CompanionRepositories.Select(c => c.SourceRepositoryId)),
+                request.RenameSources, ct) is { } lockBlocker)
         {
             throw Refuse(LockField, lockBlocker);
         }
@@ -242,9 +254,12 @@ public sealed class RepositoryMigrationService
     /// Why the repositories the preview <paramref name="previewId"/> read could not
     /// be locked (and renamed, when <paramref name="rename"/>) after the migration,
     /// or null when they can. Asked as soon as the Admin turns locking on, so a
-    /// missing scope or permission shows before they press Create (#1829).
+    /// missing scope or permission shows before they press Create (#1829). Only
+    /// the repositories the run would lock count: those going into the main
+    /// repository and the companions in <paramref name="companionIds"/>.
     /// </summary>
-    public async Task<string?> CheckLockAsync(Guid previewId, bool rename, CancellationToken ct = default)
+    public async Task<string?> CheckLockAsync(
+        Guid previewId, bool rename, IReadOnlyCollection<string>? companionIds = null, CancellationToken ct = default)
     {
         var preview = GetPreview(previewId);
         if (preview is null) return "This preview is gone. Preview again.";
@@ -253,7 +268,7 @@ public sealed class RepositoryMigrationService
             var project = ParseProject(preview.ProjectUrl);
             var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
                 LockField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
-            return await _locker.CheckAsync(project, repositories, rename, ct);
+            return await _locker.CheckAsync(project, ToLock(preview, repositories, companionIds ?? []), rename, ct);
         }
         catch (PlanValidationException ex)
         {
@@ -261,6 +276,19 @@ public sealed class RepositoryMigrationService
         }
     }
 
+    /// <summary>
+    /// The repositories a run from <paramref name="preview"/> would lock: every one
+    /// but those with no extension that are not getting a companion repository.
+    /// </summary>
+    private static List<AzureDevOpsRepository> ToLock(
+        MigrationPreview preview, IReadOnlyList<AzureDevOpsRepository> repositories, IEnumerable<string> companionIds)
+    {
+        var withoutExtension = preview.CompanionRepositories.Select(c => c.RepositoryId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var companions = companionIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return repositories.Where(r => !withoutExtension.Contains(r.Id) || companions.Contains(r.Id)).ToList();
+    }
+
+    /// <summary>
     /// The companion repositories asked for, kept only for repositories the
     /// preview found with no extension in them: a page cannot have any other
     /// repository moved on its own. Each name must be one GitHub accepts, and
@@ -432,7 +460,7 @@ public sealed class RepositoryMigrationService
     }
 
     private static readonly System.Text.RegularExpressions.Regex FolderPattern =
-        new(@"^[\p{L}\p{N}][\p{L}\p{N} ._-]*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        new(@"^[\p{L}0-9][\p{L}0-9 ._-]*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> ReservedFolderNames = new(StringComparer.OrdinalIgnoreCase)
     {

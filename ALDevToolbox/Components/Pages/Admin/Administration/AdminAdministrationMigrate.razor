@@ -675,6 +675,8 @@
     private async Task RenameFolderAsync((string Source, string Folder) rename)
     {
         if (_preview is null) return;
+        // Clearing a folder that still has its own name changes nothing: no new preview.
+        if (rename.Folder.Length == 0 && !_folderNames.ContainsKey(rename.Source)) return;
         if (_starting)
         {
             _folderError = "Another preview is starting. Wait for it, then rename the folder again.";

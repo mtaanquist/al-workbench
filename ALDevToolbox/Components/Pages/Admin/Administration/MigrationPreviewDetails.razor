@@ -63,7 +63,7 @@
                                            @oninput="e => _draft = e.Value?.ToString() ?? string.Empty"
                                            @onkeydown="e => FolderKeyAsync(e, ext)" @onblur="() => SaveFolderAsync(ext)"
                                            maxlength="@RepositoryMigrationService.MaxFolderLength" required
-                                           pattern="[\p{L}\p{N}][\p{L}\p{N} ._\-]*"
+                                           pattern="[\p{L}0-9][\p{L}0-9 ._\-]*"
                                            aria-label="@($"Folder for {ext.Name}")" />
                                 }
                                 else if (OnRenameFolder.HasDelegate && Preview is { IsMigration: false, Status: MigrationPreviewStatus.Done, MigratedBy: null })

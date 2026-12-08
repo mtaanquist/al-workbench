@@ -55,7 +55,7 @@
             var inputId = $"mig-companion-{companion.RepositoryId}";
             <div class="field">
                 <Switch Name="@($"mig-companion-on-{companion.RepositoryId}")" Label="@($"Move {companion.RepositoryName} to its own repository")"
-                        Checked="choice.On" CheckedChanged="v => choice.On = v" />
+                        Checked="choice.On" CheckedChanged="v => CompanionChangedAsync(choice, v)" />
                 @if (choice.On)
                 {
                     <label class="field__label" for="@inputId">Repository name for @companion.RepositoryName</label>
@@ -225,6 +225,13 @@
             ? $"Also rename them, e.g. {example} to {AzureDevOpsRepositoryLocker.ArchivedName(example)}"
             : "Also rename them to end in -ARCHIVED";
 
+    // A companion switched on or off changes which repositories would be locked.
+    private Task CompanionChangedAsync(CompanionChoice choice, bool on)
+    {
+        choice.On = on;
+        return _lock ? CheckLockAsync() : Task.CompletedTask;
+    }
+
     private Task LockChangedAsync(bool on)
     {
         _lock = on;
@@ -250,7 +257,8 @@
         try
         {
             if (check != _lockCheck) return;
-            var blocker = await Migration.CheckLockAsync(Preview.Id, _rename, _disposed.Token);
+            var companions = Preview.CompanionRepositories.Where(c => Choice(c).On).Select(c => c.RepositoryId).ToList();
+            var blocker = await Migration.CheckLockAsync(Preview.Id, _rename, companions, _disposed.Token);
             if (check == _lockCheck) _lockBlocker = blocker;
         }
         catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
