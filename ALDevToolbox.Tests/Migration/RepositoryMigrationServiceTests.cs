@@ -136,6 +136,7 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     [InlineData("CON")]
     [InlineData("nul.txt")]
     [InlineData("Core:1")]
+    [InlineData("Core\u0663")] // an Arabic-Indic digit
     public async Task A_folder_name_that_is_not_one_plain_folder_is_refused_under_the_folder_field(string folder)
     {
         await SeedUserWithTokenAsync();
@@ -291,6 +292,25 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         (await NewService(_db.NewContext(), refused).CheckLockAsync(preview.Id, rename: false))
             .Should().Contain("Manage permissions").And.Contain("cronus-base");
         (await svc.CheckLockAsync(Guid.NewGuid(), rename: false)).Should().Contain("Preview again");
+    }
+
+    [Fact]
+    public async Task The_lock_check_counts_only_the_repositories_the_run_would_lock()
+    {
+        await SeedUserWithTokenAsync();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+        var svc = NewService(_db.NewContext(), ado);
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        (await svc.CheckLockAsync(preview.Id, rename: false)).Should().BeNull();
+        ado.Requests.Where(r => r.Path.Contains("/_apis/permissions/")).Should()
+            .OnlyContain(r => r.Query.Contains("r1") && !r.Query.Contains("r2"), "cronus-payroll stays put unless it gets its own repository");
+
+        ado.Requests.Clear();
+        (await svc.CheckLockAsync(preview.Id, rename: false, companionIds: ["r2"])).Should().BeNull();
+        ado.Requests.Where(r => r.Path.Contains("/_apis/permissions/")).Should().Contain(r => r.Query.Contains("r2"));
     }
 
     [Fact]

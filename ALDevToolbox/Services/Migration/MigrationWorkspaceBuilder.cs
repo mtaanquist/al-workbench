@@ -208,6 +208,9 @@ public sealed class MigrationWorkspaceBuilder
             .Append(ArchiveFile)
             .Where(p => !templateFolders.Contains(p, StringComparer.OrdinalIgnoreCase))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A kept template extension's folder too: only a folder the source itself
+        // uses stands in for one, so a typed name landing on it is a clash.
+        templateRoots.UnionWith(keptTemplateFolders);
         var taken = analysis.Extensions.Where(e => templateRoots.Contains(e.Folder)).ToList();
         if (taken.Count > 0)
         {

@@ -151,6 +151,19 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
     }
 
     [Fact]
+    public async Task A_companion_name_github_redirects_to_a_renamed_repository_is_free()
+    {
+        await ReadyAsync();
+        // GitHub answers an old name with the repository it was renamed to.
+        var api = WritableApi().On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson($"{OrgLogin}/renamed-since"));
+
+        await using var ctx = _db.NewContext();
+        var act = () => NewPublisher(ctx, api, _temp.Path).CheckAsync("CRONUS A/S", CompanionRequest(), CancellationToken.None);
+
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
     public async Task A_companion_github_refuses_after_the_main_repository_is_a_warning_not_a_failure()
     {
         if (!GitAvailable()) return;
@@ -549,6 +562,30 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
         var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
         row.Succeeded.Should().BeTrue();
         row.SourcesLocked.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_rename_that_did_not_happen_says_to_do_it_by_hand_since_archive_md_already_links_it()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        await SaveAzureDevOpsTokenAsync();
+        var (workspace, bare) = Workspace();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { ThrowOnDeny = true };
+        var job = Job() with { Repositories = [Job().Repositories[0] with { ProjectId = "p1" }] };
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(job, Request() with { LockSources = true, RenameSources = true }, workspace, Commits, CancellationToken.None);
+        }
+
+        outcome.Warnings.Should().Contain(w => w.Contains("cronus-base-ARCHIVED") && w.Contains("rename it"));
+        await using var check = _db.NewContext();
+        var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
+        row.SourcesLocked.Should().BeFalse();
+        row.SourcesRenamed.Should().BeFalse();
     }
 
     [Fact]

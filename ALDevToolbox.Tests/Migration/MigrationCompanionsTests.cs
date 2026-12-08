@@ -21,6 +21,7 @@ public sealed class MigrationCompanionsTests : IDisposable
     [InlineData("abj", "abj-portal", "abj-portal")]
     [InlineData("cronus-as", "HTTPClient.Tools", "cronus-as-http-client-tools")]
     [InlineData("", "RidderSyncService", "ridder-sync-service")]
+    [InlineData("abj-core", "...", "abj-core-companion")]
     public void The_suggested_name_follows_the_new_repository(string main, string source, string expected) =>
         MigrationCompanions.SuggestName(main, source).Should().Be(expected);
 
@@ -97,6 +98,23 @@ public sealed class MigrationCompanionsTests : IDisposable
 
         Directory.EnumerateFiles(destination).Select(Path.GetFileName)
             .Where(n => n!.Equals("ARCHIVE.md", StringComparison.OrdinalIgnoreCase)).Should().Equal("ARCHIVE.md");
+    }
+
+    [Fact]
+    public void A_plain_repository_has_nothing_to_warn_about() =>
+        MigrationCompanions.Warnings(new ClonedSource("RidderSyncService", Source())).Should().BeEmpty();
+
+    [Fact]
+    public void Submodules_and_lfs_files_are_called_out_since_a_copy_loses_them()
+    {
+        var repo = Source();
+        WriteFile(Path.Combine(repo, ".gitmodules"), "[submodule \"shared\"]\n\tpath = shared");
+        WriteFile(Path.Combine(repo, ".gitattributes"), "*.png filter=lfs diff=lfs merge=lfs -text");
+
+        var warnings = MigrationCompanions.Warnings(new ClonedSource("RidderSyncService", repo));
+
+        warnings.Should().HaveCount(2).And.OnlyContain(w => w.Severity == MigrationFindingSeverity.Warning && w.RepositoryName == "RidderSyncService");
+        warnings.Select(w => w.Message).Should().Contain(m => m.Contains("submodules")).And.Contain(m => m.Contains("LFS"));
     }
 
     /// <summary>A C# repository as cloned: its own .gitignore, a pipeline file and folder, and a .git folder.</summary>
