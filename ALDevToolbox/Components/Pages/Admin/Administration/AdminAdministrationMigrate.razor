@@ -86,7 +86,7 @@
                             <h2 class="card__title">2. Repositories to move</h2>
                             <p class="card__sub">
                                 Tick every repository of this customer, including the ones the others depend on.
-                                They all end up in the same GitHub repository.
+                                Their extensions all end up in the same GitHub repository. A repository without extensions, such as a C# service, can get one of its own.
                             </p>
                         </div>
                     </div>
@@ -303,16 +303,29 @@
                                     {
                                         <text> Build pipelines: @string.Join(", ", outcome.PipelineNames).</text>
                                     }
+                                    @foreach (var companion in outcome.CompanionRepositories)
+                                    {
+                                        <text> @companion.SourceRepositoryName moved to </text><a href="@companion.RepositoryUrl" target="_blank" rel="noopener">@companion.RepositoryFullName</a><text>.</text>
+                                    }
                                 </span>
                             </Alert>
                             @foreach (var warning in outcome.Warnings)
                             {
                                 <Alert Tone="AlertTone.Warn"><span>@warning</span></Alert>
                             }
-                            <p class="field__hint">
-                                The repositories in Azure DevOps are unchanged. Once the team works in the new repository,
-                                you can archive or remove them there.
-                            </p>
+                            @if (outcome.LockedSources is { Count: > 0 } lockedSources)
+                            {
+                                <p class="field__hint">
+                                    Locked in Azure DevOps: @string.Join(", ", lockedSources.Select(n => outcome.RenamedSources?.Contains(n) == true ? $"{n} (now {AzureDevOpsRepositoryLocker.ArchivedName(n)})" : n)).
+                                </p>
+                            }
+                            else if (_preview.Create is not { LockSources: true })
+                            {
+                                <p class="field__hint">
+                                    The repositories in Azure DevOps are unchanged. Once the team works in the new repository,
+                                    you can archive or remove them there.
+                                </p>
+                            }
                         }
 
                         <div class="mig__scroll">
@@ -344,7 +357,7 @@
 
                         @if (_preview.Analysis is not null)
                         {
-                            <MigrationPreviewDetails Preview="_preview" />
+                            <MigrationPreviewDetails Preview="_preview" OnRenameFolder="RenameFolderAsync" FolderError="@_folderError" />
                         }
                         else if (_preview.IsActive)
                         {
@@ -407,6 +420,9 @@
     private readonly HashSet<string> _chosen = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<string, string> _errors = new Dictionary<string, string>();
     private IReadOnlyDictionary<string, string> _againErrors = new Dictionary<string, string>();
+    // Folder names typed on the preview, by where the extension is in the sources (#1830).
+    private Dictionary<string, string> _folderNames = new(StringComparer.Ordinal);
+    private string? _folderError;
     private MigrationPreview? _preview;
     private RepositoryMigrationHistoryPage? _history;
     private string _historySearch = string.Empty;
@@ -452,6 +468,7 @@
                 _customerName = _preview.CustomerName;
                 _shortName = _preview.ShortName ?? string.Empty;
                 _addTemplateExtensions = _preview.AddTemplateExtensions;
+                _folderNames = new Dictionary<string, string>(_preview.FolderNames ?? new Dictionary<string, string>(), StringComparer.Ordinal);
             }
         }
         _history = await Db(() => Migration.ListHistoryAsync(_historySearch, _historyTake));
@@ -537,6 +554,7 @@
             Nav.NavigateTo("/admin/administration/repositories/migrate", replace: true);
         }
         _customerName = row.CustomerName;
+        _folderNames = new(StringComparer.Ordinal); // renames belong to the preview they were typed on
         _nameClash = null;
         // Runs recorded before the short name and the switch were kept (#1706) say
         // nothing about them, so the fields are left as they are rather than cleared.
@@ -609,6 +627,7 @@
         {
             var address = _projectAddress;
             _listed = await Db(() => Migration.ListRepositoriesAsync(address));
+            if (_listed.Project.WebUrl != _preview?.ProjectUrl) _folderNames = new(StringComparer.Ordinal);
             _projectAddress = _listed.Project.WebUrl;
             // One project is usually one customer, so every repository that can be
             // moved starts ticked.
@@ -646,7 +665,31 @@
         }
     }
 
-    private MigrationTargetInput Target() => new(_templateKey, _customerName, _shortName, _addTemplateExtensions);
+    private MigrationTargetInput Target() => new(_templateKey, _customerName, _shortName, _addTemplateExtensions, _folderNames);
+
+    /// <summary>
+    /// Previews the same repositories into the same template and customer again,
+    /// with one moved extension's folder renamed (#1830): the folder name feeds
+    /// every check, so the preview is the only honest way to show its effect.
+    /// </summary>
+    private async Task RenameFolderAsync((string Source, string Folder) rename)
+    {
+        if (_preview is null) return;
+        // Clearing a folder that still has its own name changes nothing: no new preview.
+        if (rename.Folder.Length == 0 && !_folderNames.ContainsKey(rename.Source)) return;
+        if (_starting)
+        {
+            _folderError = "Another preview is starting. Wait for it, then rename the folder again.";
+            return;
+        }
+        var names = new Dictionary<string, string>(_folderNames, StringComparer.Ordinal);
+        if (rename.Folder.Length == 0) names.Remove(rename.Source); else names[rename.Source] = rename.Folder;
+        var previous = _preview;
+        await StartAsync(previous.ProjectUrl, previous.Repositories.Select(r => r.Id).ToList(),
+            new MigrationTargetInput(previous.TemplateKey, previous.CustomerName, previous.ShortName, previous.AddTemplateExtensions, names),
+            errors => _folderError = string.Join(" ", errors.Values));
+        if (_preview != previous) _folderNames = names;
+    }
 
     private Task PreviewAsync() => StartAsync(_projectAddress, _chosen.ToList(), Target(), errors => _errors = errors);
 
@@ -664,6 +707,7 @@
         _starting = true;
         _errors = new Dictionary<string, string>();
         _againErrors = new Dictionary<string, string>();
+        _folderError = null;
         try
         {
             _preview = await Db(() => Migration.StartPreviewAsync(projectAddress, repositoryIds, target));

@@ -63,6 +63,12 @@ public class RepositoryMigration
     /// </summary>
     public long? RepositoryGitHubId { get; set; }
 
+    /// <summary>
+    /// "owner/name" of each companion repository the run created for a source
+    /// repository with no extension in it, one per line (#1827). Null when there were none.
+    /// </summary>
+    public string? CompanionRepositories { get; set; }
+
     /// <summary>The solution it was registered on. Null when registering failed, or once that solution is gone.</summary>
     public int? ProjectId { get; set; }
     public OeProject? Project { get; set; }
@@ -72,4 +78,13 @@ public class RepositoryMigration
 
     /// <summary>Why it failed, or the warnings beside a success, in the words the page showed.</summary>
     public string? Message { get; set; }
+
+    /// <summary>
+    /// True when every moved Azure DevOps repository was made read-only after the
+    /// run (#1829). False when the Admin did not ask for it, or when any could not be locked.
+    /// </summary>
+    public bool SourcesLocked { get; set; }
+
+    /// <summary>True when moved Azure DevOps repositories were renamed to their archived name.</summary>
+    public bool SourcesRenamed { get; set; }
 }

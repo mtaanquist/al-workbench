@@ -139,8 +139,19 @@ public sealed class RepositoryMigrationPreviewer
                 }
             }
 
-            var analysis = MigrationSourceAnalyzer.Analyze(cloned);
+            var analysis = MigrationSourceAnalyzer.Analyze(cloned, job.Target.FolderNames);
             analysis = analysis with { Findings = failed.Concat(analysis.Findings).ToList() };
+
+            // A repository with no extension is not laid out by the template; it
+            // can get a repository of its own instead (#1827).
+            var companionNames = analysis.CompanionRepositories.ToHashSet(StringComparer.Ordinal);
+            var ids = job.Repositories.ToDictionary(r => r.Name, r => r.Id, StringComparer.Ordinal);
+            var companionSources = cloned.Where(c => companionNames.Contains(c.RepositoryName)).ToList();
+            var companions = companionSources
+                .Select(c => MigrationCompanions.Read(ids.GetValueOrDefault(c.RepositoryName) ?? c.RepositoryName, c))
+                .ToList();
+            var alSources = cloned.Where(c => !companionNames.Contains(c.RepositoryName)).ToList();
+            analysis = analysis with { Findings = analysis.Findings.Concat(cloned.SelectMany(MigrationCompanions.Warnings)).ToList() };
 
             // The workspace is only worth building once the sources are sound:
             // a folder clash or a duplicate id would make it wrong.
@@ -158,7 +169,7 @@ public sealed class RepositoryMigrationPreviewer
                     {
                         target = target with { Template = await _workspace.GenerateTemplateAsync(target.Plan, ct) };
                     }
-                    workspace = await _workspace.BuildAsync(target, cloned, analysis, commits, Path.Combine(root, "workspace"), job.Project, ct);
+                    workspace = await _workspace.BuildAsync(target, alSources, analysis, commits, Path.Combine(root, "workspace"), job.Project, ct);
                 }
                 catch (PlanValidationException ex)
                 {
@@ -172,14 +183,14 @@ public sealed class RepositoryMigrationPreviewer
                 MigrationOutcome outcome;
                 try
                 {
-                    outcome = await _publisher.PublishAsync(job, create, Path.Combine(root, "workspace"), commits, ct);
+                    outcome = await _publisher.PublishAsync(job, create, Path.Combine(root, "workspace"), commits, ct, companionSources);
                 }
                 catch (PlanValidationException ex)
                 {
                     _queue.MarkFailed(job.Id, string.Join(" ", ex.Errors.Values));
                     return;
                 }
-                _queue.MarkMigrated(job.Id, analysis, workspace, outcome);
+                _queue.MarkMigrated(job.Id, analysis, workspace, outcome, companions);
                 return;
             }
 
@@ -189,7 +200,7 @@ public sealed class RepositoryMigrationPreviewer
                 await _publisher.RecordStoppedAsync(job, commits,
                     "Nothing was created: the repositories no longer migrate cleanly. Preview again to see why.", ct);
             }
-            _queue.MarkDone(job.Id, analysis, workspace, workspace is null ? null : target);
+            _queue.MarkDone(job.Id, analysis, workspace, workspace is null ? null : target, companions);
             _logger.LogInformation(
                 "Migration preview {PreviewId} of {Project} read {RepositoryCount} repositories ({FailedCount} failed) and found {ExtensionCount} extensions in {Duration}.",
                 job.Id, job.Project.DisplayName, job.Repositories.Count, failed.Count, analysis.Extensions.Count, _clock.GetElapsedTime(started));

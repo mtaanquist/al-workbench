@@ -41,6 +41,24 @@ public sealed class MigrationSourceAnalyzerTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_name_given_on_the_preview_replaces_the_one_from_the_source_and_feeds_the_clash_check()
+    {
+        var single = _temp.Sub("single");
+        WriteApp(single, BaseId, "CRONUS Base");
+        var workspace = _temp.Sub("workspace");
+        WriteApp(Path.Combine(workspace, "Payroll"), PayrollId, "CRONUS Payroll");
+        ClonedSource[] sources = [new("cronus-base", single), new("cronus-payroll", workspace)];
+
+        var renamed = MigrationSourceAnalyzer.Analyze(sources, new Dictionary<string, string> { ["cronus-base"] = "Core" });
+        renamed.Extensions.Select(e => (e.Folder, e.Source)).Should().Equal(("Core", "cronus-base"), ("Payroll", "cronus-payroll/Payroll"));
+        renamed.CanMigrate.Should().BeTrue();
+
+        var clash = MigrationSourceAnalyzer.Analyze(sources, new Dictionary<string, string> { ["cronus-base"] = "payroll" });
+        clash.CanMigrate.Should().BeFalse("two extensions would go into one folder");
+        clash.Findings.Should().ContainSingle(f => f.Severity == MigrationFindingSeverity.Blocking && f.Message.Contains("\"payroll\""));
+    }
+
+    [Fact]
     public void Tooling_folders_are_not_searched_for_extensions()
     {
         var repo = _temp.Sub("repo");
@@ -104,7 +122,7 @@ public sealed class MigrationSourceAnalyzerTests : IDisposable
     }
 
     [Fact]
-    public void A_repository_without_an_extension_is_a_warning()
+    public void A_repository_without_an_extension_is_a_companion()
     {
         var empty = _temp.Sub("docs");
         WriteFile(Path.Combine(empty, "README.md"));
@@ -113,9 +131,41 @@ public sealed class MigrationSourceAnalyzerTests : IDisposable
 
         var result = MigrationSourceAnalyzer.Analyze([new("docs", empty), new("app", app)]);
 
-        result.Findings.Should().ContainSingle()
-            .Which.Should().BeEquivalentTo(new { Severity = MigrationFindingSeverity.Warning, RepositoryName = "docs" });
+        result.Findings.Should().BeEmpty();
+        result.CompanionRepositories.Should().Equal("docs");
+        result.Extensions.Select(e => e.RepositoryName).Should().Equal("app");
         result.CanMigrate.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_large_file_in_a_repository_without_extensions_says_it_can_be_left_out()
+    {
+        var service = _temp.Sub("sync");
+        using (var big = File.Create(Path.Combine(service, "dump.bak")))
+        {
+            big.SetLength(MigrationSourceAnalyzer.MaxFileBytes + 1);
+        }
+        var app = _temp.Sub("app");
+        WriteApp(app, BaseId, "CRONUS Base");
+
+        var result = MigrationSourceAnalyzer.Analyze([new("sync", service), new("app", app)]);
+
+        result.Findings.Should().ContainSingle(f => f.RepositoryName == "sync")
+            .Which.Message.Should().Contain("leave the repository out");
+    }
+
+    [Fact]
+    public void A_repository_whose_app_json_cannot_be_read_is_not_a_companion()
+    {
+        var broken = _temp.Sub("broken");
+        WriteFile(Path.Combine(broken, "app.json"), "{ not json");
+        var app = _temp.Sub("app");
+        WriteApp(app, BaseId, "CRONUS Base");
+
+        var result = MigrationSourceAnalyzer.Analyze([new("broken", broken), new("app", app)]);
+
+        result.CompanionRepositories.Should().BeEmpty();
+        result.CanMigrate.Should().BeFalse();
     }
 
     [Fact]

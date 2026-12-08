@@ -32,6 +32,13 @@ public sealed record MigrationTarget(
     /// template again, so an edit to the template in between is not picked up.
     /// </summary>
     internal MigrationWorkspaceBuilder.MigrationTemplate? Template { get; init; }
+
+    /// <summary>
+    /// The folder names the Admin gave moved extensions on the preview, by
+    /// <see cref="MigrationExtension.Source"/> (#1830). Validated by
+    /// <see cref="RepositoryMigrationService"/>; empty when none were renamed.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> FolderNames { get; init; } = new Dictionary<string, string>();
 }
 
 /// <summary>Why a source file is not in the new workspace.</summary>
@@ -45,6 +52,12 @@ public enum MigrationLeftBehindReason
 
     /// <summary>The template's <c>.gitignore</c> ignores it.</summary>
     IgnoredByGitignore,
+
+    /// <summary>An Azure DevOps pipeline file of a repository that moves on its own (#1827).</summary>
+    AzureDevOpsPipeline,
+
+    /// <summary>A link in a repository that moves on its own; links are never followed (#1827).</summary>
+    Link,
 }
 
 /// <summary>A file, or a folder of files, that a migration leaves behind.</summary>
@@ -118,7 +131,7 @@ public sealed class MigrationWorkspaceBuilder
     /// </summary>
     public const string ArchiveFile = "ARCHIVE.md";
 
-    private static string ArchiveText(
+    internal static string ArchiveText(
         DateTime movedOn, AzureDevOpsProject? project, IReadOnlyList<ClonedSource> sources, IReadOnlyDictionary<string, string> commits)
     {
         var text = new StringBuilder();
@@ -170,20 +183,42 @@ public sealed class MigrationWorkspaceBuilder
         Directory.CreateDirectory(destination);
         var template = target.Template ?? await GenerateTemplateAsync(target.Plan, ct);
         var findings = new List<MigrationFinding>();
-        var migratedFolders = analysis.Extensions.Select(e => e.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var templateFolders = template.Extensions.Select(e => e.Folder).ToList();
-        var keptTemplateFolders = target.AddTemplateExtensions ? templateFolders : [];
-
-        foreach (var clash in keptTemplateFolders.Where(migratedFolders.Contains))
+        var keptTemplateFolders = new List<string>();
+        // A template extension a moved one stands in for, by its generated id: the
+        // kept template extensions that depend on it are pointed at the moved one.
+        var standIns = new Dictionary<Guid, MigrationExtension>();
+        foreach (var extension in target.AddTemplateExtensions ? template.Extensions : [])
         {
-            findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, null,
-                $"The template's own extension and a moved extension would both go into the folder \"{clash}\". "
-                + "Rename the folder in its repository, or leave the template's extensions out."));
+            if (StandIn(extension, analysis.Extensions) is not { } moved)
+            {
+                keptTemplateFolders.Add(extension.Folder);
+                continue;
+            }
+            standIns[extension.Id] = moved;
+            findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, moved.RepositoryName,
+                $"The template's extension \"{extension.Name}\" is left out: the moved extension \"{moved.Name}\" in \"{moved.Folder}\" takes its place."));
         }
 
-        if (findings.Count > 0)
+        // A moved extension's folder (renamed on the preview, #1830, or a repository's
+        // own name) can't take a name the template uses for something other than an
+        // extension at the workspace's root: README.md, the .code-workspace file, a folder.
+        var templateRoots = template.Files.Keys.Concat(template.Directories)
+            .Select(p => p.Split('/')[0])
+            .Append(ArchiveFile)
+            .Where(p => !templateFolders.Contains(p, StringComparer.OrdinalIgnoreCase))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A kept template extension's folder too: only a folder the source itself
+        // uses stands in for one, so a typed name landing on it is a clash.
+        templateRoots.UnionWith(keptTemplateFolders);
+        var taken = analysis.Extensions.Where(e => templateRoots.Contains(e.Folder)).ToList();
+        if (taken.Count > 0)
         {
-            // Two extensions in one folder cannot be built; say so and stop.
+            foreach (var extension in taken)
+            {
+                findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, extension.RepositoryName,
+                    $"{extension.Name} would go into \"{extension.Folder}\", which the template already uses at the root of the repository. Click its folder name to rename it."));
+            }
             return new MigrationWorkspace(target.TemplateName, keptTemplateFolders, [], [], [], findings, 0);
         }
 
@@ -202,7 +237,7 @@ public sealed class MigrationWorkspaceBuilder
                 rootFiles.Add(path); // rewritten below
                 continue;
             }
-            Write(Under(destination, path), content);
+            Write(Under(destination, path), standIns.Count > 0 && IsAppJson(path) ? RepointDependencies(content, standIns) : content);
             if (!path.Contains('/')) rootFiles.Add(path);
         }
 
@@ -246,7 +281,7 @@ public sealed class MigrationWorkspaceBuilder
         if (!rootFiles.Contains(ArchiveFile, StringComparer.OrdinalIgnoreCase)) rootFiles.Add(ArchiveFile);
 
         await WriteWorkspaceFilesAsync(destination, template, target, dropped, analysis.Extensions.Select(e => e.Folder).ToList(), identities, ct);
-        leftBehind.AddRange(await RemoveIgnoredAsync(destination, analysis.Extensions, ct));
+        leftBehind.AddRange(await RemoveIgnoredAsync(destination, analysis.Extensions, findings, ct));
 
         var fileCount = Directory.EnumerateFiles(destination, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
             .Count(f => !Path.GetRelativePath(destination, f).Replace('\\', '/').StartsWith(".git/", StringComparison.Ordinal));
@@ -265,6 +300,59 @@ public sealed class MigrationWorkspaceBuilder
                 .ToList(),
             findings,
             fileCount);
+    }
+
+    /// <summary>
+    /// The moved extension that already stands in for the template's extension
+    /// <paramref name="extension"/>, if any (#1826): it goes into the same folder,
+    /// has the same app id, or has the same name and publisher. The template's
+    /// copy is then left out rather than blocking the migration, since the moved
+    /// one is the customer's real version of it.
+    ///
+    /// <para>A folder match counts only for a folder the source itself uses: one the
+    /// Admin typed on the preview (#1830) is a choice of name, not a sign that it is
+    /// the same app, so it still clashes and says so. A template extension with no
+    /// id is never stood in for, since nothing could point its dependants elsewhere.</para>
+    /// </summary>
+    private static MigrationExtension? StandIn(WorkspaceExtensionIdentity extension, IReadOnlyList<MigrationExtension> moved) =>
+        extension.Id == Guid.Empty ? null
+        : moved.FirstOrDefault(m => m.Folder.Equals(extension.Folder, StringComparison.OrdinalIgnoreCase) && !m.IsRenamed)
+        ?? moved.FirstOrDefault(m =>
+            (extension.Id != Guid.Empty && Guid.TryParse(m.Id, out var id) && id == extension.Id)
+            || (m.Name.Trim().Equals(extension.Name.Trim(), StringComparison.OrdinalIgnoreCase)
+                && m.Publisher.Trim().Equals(extension.Publisher.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    private static bool IsAppJson(string path) =>
+        path.EndsWith("/" + AppJsonManifestParser.FileName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Points a kept template extension's dependencies on a left-out template
+    /// extension at the moved extension that took its place, so the workspace
+    /// still compiles. Left as it was when it does not parse.
+    /// </summary>
+    private static byte[] RepointDependencies(byte[] content, IReadOnlyDictionary<Guid, MigrationExtension> standIns)
+    {
+        if (MigrationAppJson.Parse(Encoding.UTF8.GetString(content)) is not { } json
+            || json["dependencies"] is not JsonArray dependencies)
+        {
+            return content;
+        }
+        var changed = false;
+        foreach (var dependency in dependencies.OfType<JsonObject>())
+        {
+            if (dependency["id"] is not JsonValue value || !value.TryGetValue<string>(out var raw)
+                || !Guid.TryParse(raw, out var id) || !standIns.TryGetValue(id, out var moved))
+            {
+                continue;
+            }
+            dependency["id"] = moved.Id;
+            dependency["name"] = moved.Name;
+            dependency["publisher"] = moved.Publisher;
+            // The version stays the template's minimum: the moved app may carry
+            // none, and any version of it satisfies the lowest one.
+            changed = true;
+        }
+        return changed ? Encoding.UTF8.GetBytes(WorkspaceZipBuilder.WriteJson(json) + "\n") : content;
     }
 
     // ===== The template =====
@@ -347,8 +435,13 @@ public sealed class MigrationWorkspaceBuilder
             await File.WriteAllTextAsync(Path.Combine(destination, codeWorkspace), rewritten ?? json, ct);
         }
 
+        // A module whose extension a moved one stood in for is not in the workspace.
+        var droppedModules = template.Extensions
+            .Where(e => e.Kind == WorkspaceExtensionIdentity.ModuleKind && e.Key is not null && dropped.Contains(e.Folder, StringComparer.OrdinalIgnoreCase))
+            .Select(e => e.Key!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plan = target.AddTemplateExtensions
-            ? template.Plan
+            ? template.Plan with { SelectedModuleKeys = template.Plan.SelectedModuleKeys.Where(k => !droppedModules.Contains(k)).ToList() }
             : template.Plan with { SelectedExtensionPaths = [], SelectedModuleKeys = [] };
         await File.WriteAllTextAsync(
             Path.Combine(destination, WorkspaceConfigService.FileName),
@@ -486,7 +579,7 @@ public sealed class MigrationWorkspaceBuilder
     /// extensions, as git itself decides it, so the preview and the push agree.
     /// </summary>
     private async Task<IReadOnlyList<MigrationLeftBehind>> RemoveIgnoredAsync(
-        string destination, IReadOnlyList<MigrationExtension> extensions, CancellationToken ct)
+        string destination, IReadOnlyList<MigrationExtension> extensions, List<MigrationFinding> findings, CancellationToken ct)
     {
         var git = RepositoryMigrationPreviewer.GitPath();
         var gitDir = Path.Combine(destination, ".git");
@@ -504,6 +597,15 @@ public sealed class MigrationWorkspaceBuilder
             {
                 var slash = path.IndexOf('/');
                 if (slash <= 0 || !byFolder.TryGetValue(path[..slash], out var extension)) continue;
+                if (path[(slash + 1)..].Length == 0)
+                {
+                    // The .gitignore ignores the extension's own folder name (a
+                    // folder called CRONUS.app, say): deleting it would drop the
+                    // whole extension while everything else says it moves.
+                    findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, extension.RepositoryName,
+                        $"The template's .gitignore ignores the folder name \"{extension.Folder}\", so the extension would not reach GitHub. Click its folder name to rename it."));
+                    continue;
+                }
                 var full = Under(destination, path.TrimEnd('/'));
                 var count = 1;
                 if (Directory.Exists(full))

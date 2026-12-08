@@ -96,6 +96,133 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
         row.RepositoryGitHubId.Should().Be(RepoGitHubId);
     }
 
+    private const string CompanionName = "cronus-as-ridder-sync";
+    private const string Companion = $"{OrgLogin}/{CompanionName}";
+
+    [Fact]
+    public async Task A_repository_without_extensions_gets_a_plain_repository_of_its_own()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        var companionBare = _temp.Sub("companion.git");
+        Git(companionBare, "init", "--quiet", "--bare");
+        var source = CompanionSource();
+        var api = WritableApi()
+            .On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.NotFound)
+            .OnSequence(HttpMethod.Post, $"/orgs/{OrgLogin}/repos",
+                (HttpStatusCode.Created, FakeGitHubApi.RepositoryJson(Repo, id: RepoGitHubId)),
+                (HttpStatusCode.Created, FakeGitHubApi.RepositoryJson(Companion, id: 4712)));
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            var publisher = NewPublisher(ctx, api, bare);
+            publisher.PushUrl = r => r.Name == CompanionName ? companionBare : bare;
+            outcome = await publisher.PublishAsync(CompanionJob(), CompanionRequest(), workspace, CompanionCommits, CancellationToken.None, [source]);
+        }
+
+        outcome.Warnings.Should().BeEmpty();
+        outcome.CompanionRepositories.Should().ContainSingle()
+            .Which.Should().Be(new MigrationCompanionOutcome("RidderSync", Companion, $"https://github.com/{Companion}"));
+        Git(companionBare, "ls-tree", "-r", "--name-only", "main").Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Should().BeEquivalentTo("ARCHIVE.md", "src/Worker.cs", ".gitignore");
+        Git(companionBare, "log", "-1", "--format=%B", "main").Should().Contain("RidderSync at def5678").And.Contain(Repo);
+        Git(companionBare, "branch", "--list").Trim().Should().Be("main", "no working branches on a companion");
+        Git(bare, "log", "-1", "--format=%B", "main").Should().NotContain("RidderSync", "the main repository holds none of it");
+        api.Calls.Should().NotContain(c => c.Contains($"/repos/{Companion}/rulesets"), "the standard ruleset would require a build that never runs");
+
+        await using var check = _db.NewContext();
+        (await check.RepositoryMigrations.AsNoTracking().SingleAsync()).CompanionRepositories.Should().Be(Companion);
+    }
+
+    [Fact]
+    public async Task A_companion_name_already_taken_is_refused_before_anything_is_created()
+    {
+        await ReadyAsync();
+        var api = WritableApi().On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(Companion));
+
+        await using var ctx = _db.NewContext();
+        var act = () => NewPublisher(ctx, api, _temp.Path).CheckAsync("CRONUS A/S", CompanionRequest(), CancellationToken.None);
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryMigrationService.CompanionField("r2")].Should().Contain($"already has a repository called {CompanionName}");
+        api.Calls.Should().NotContain(c => c.StartsWith("POST") && c.Contains($"/orgs/{OrgLogin}/repos"));
+    }
+
+    [Fact]
+    public async Task A_companion_name_github_redirects_to_a_renamed_repository_is_free()
+    {
+        await ReadyAsync();
+        // GitHub answers an old name with the repository it was renamed to.
+        var api = WritableApi().On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson($"{OrgLogin}/renamed-since"));
+
+        await using var ctx = _db.NewContext();
+        var act = () => NewPublisher(ctx, api, _temp.Path).CheckAsync("CRONUS A/S", CompanionRequest(), CancellationToken.None);
+
+        await act.Should().NotThrowAsync();
+
+        // Also when it points at a repository of that name moved to another organisation.
+        var moved = WritableApi().On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson($"someone-else/{CompanionName}"));
+        var elsewhere = () => NewPublisher(ctx, moved, _temp.Path).CheckAsync("CRONUS A/S", CompanionRequest(), CancellationToken.None);
+        await elsewhere.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task A_companion_github_refuses_after_the_main_repository_is_a_warning_not_a_failure()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        var api = WritableApi()
+            .On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.NotFound)
+            .OnSequence(HttpMethod.Post, $"/orgs/{OrgLogin}/repos",
+                (HttpStatusCode.Created, FakeGitHubApi.RepositoryJson(Repo, id: RepoGitHubId)),
+                (HttpStatusCode.UnprocessableEntity, "{\"message\":\"Repository creation failed.\",\"errors\":[{\"resource\":\"Repository\","
+                    + "\"field\":\"name\",\"message\":\"name already exists on this account\"}]}"));
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, api, bare)
+                .PublishAsync(CompanionJob(), CompanionRequest(), workspace, CompanionCommits, CancellationToken.None, [CompanionSource()]);
+        }
+
+        outcome.RepositoryFullName.Should().Be(Repo);
+        outcome.CompanionRepositories.Should().BeEmpty();
+        outcome.Warnings.Should().ContainSingle().Which.Should().Contain("RidderSync was not moved").And.Contain("by hand");
+
+        await using var check = _db.NewContext();
+        var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
+        row.Succeeded.Should().BeTrue();
+        row.CompanionRepositories.Should().BeNull();
+        row.Message.Should().Contain("RidderSync was not moved");
+    }
+
+    [Fact]
+    public async Task An_unexpected_failure_on_a_companion_still_records_the_run_as_created()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        var api = WritableApi()
+            .On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.NotFound)
+            .OnSequence(HttpMethod.Post, $"/orgs/{OrgLogin}/repos",
+                (HttpStatusCode.Created, FakeGitHubApi.RepositoryJson(Repo, id: RepoGitHubId)),
+                (FakeGitHubApi.Unreachable, null));
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, api, bare)
+                .PublishAsync(CompanionJob(), CompanionRequest(), workspace, CompanionCommits, CancellationToken.None, [CompanionSource()]);
+        }
+
+        outcome.Warnings.Should().ContainSingle().Which.Should().Contain("RidderSync was not moved");
+        await using var check = _db.NewContext();
+        (await check.RepositoryMigrations.AsNoTracking().SingleAsync()).Succeeded.Should().BeTrue();
+    }
+
     [Fact]
     public async Task A_failed_run_keeps_what_migrate_again_needs()
     {
@@ -340,7 +467,155 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
         readiness.Should().Be(new MigrationGitHubReadiness(OrgLogin, null));
     }
 
+    [Fact]
+    public async Task Asked_to_lock_the_sources_it_locks_and_renames_them_after_the_push_and_records_it()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        await SaveAzureDevOpsTokenAsync();
+        var (workspace, bare) = Workspace();
+        const string web = "https://dev.azure.com/cronus/Sales/_git/cronus-base";
+        File.WriteAllText(Path.Combine(workspace, MigrationWorkspaceBuilder.ArchiveFile),
+            $"| [cronus-base]({web}) | [abc1234]({web}/commit/abc1234) |\n");
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+        var job = Job() with { Repositories = [Job().Repositories[0] with { ProjectId = "p1" }] };
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(job, Request() with { LockSources = true, RenameSources = true }, workspace, Commits, CancellationToken.None);
+        }
+
+        outcome.LockedSources.Should().Equal("cronus-base");
+        outcome.RenamedSources.Should().Equal("cronus-base");
+        outcome.Warnings.Should().BeEmpty();
+        ado.Requests.Should().Contain(r => r.Method == HttpMethod.Patch);
+        Git(bare, "show", "main:ARCHIVE.md").Should()
+            .Contain($"({web}-ARCHIVED)").And.Contain($"({web}-ARCHIVED/commit/abc1234)", "the old names stop resolving once renamed");
+
+        await using var check = _db.NewContext();
+        var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
+        row.SourcesLocked.Should().BeTrue();
+        row.SourcesRenamed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Not_asked_to_lock_it_never_calls_azure_devops()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+
+        await using (var ctx = _db.NewContext())
+        {
+            await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(Job(), Request(), workspace, Commits, CancellationToken.None);
+        }
+
+        ado.Requests.Should().BeEmpty();
+        await using var check = _db.NewContext();
+        (await check.RepositoryMigrations.AsNoTracking().SingleAsync()).SourcesLocked.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_lock_azure_devops_refuses_after_the_push_is_a_warning_not_a_failure()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        await SaveAzureDevOpsTokenAsync();
+        var (workspace, bare) = Workspace();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { RefuseDenyFor = "r1" };
+        var job = Job() with { Repositories = [Job().Repositories[0] with { ProjectId = "p1" }] };
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(job, Request() with { LockSources = true }, workspace, Commits, CancellationToken.None);
+        }
+
+        outcome.LockedSources.Should().BeEmpty();
+        outcome.Warnings.Should().ContainSingle().Which.Should().Contain("not locked");
+        await using var check = _db.NewContext();
+        var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
+        row.Succeeded.Should().BeTrue("the repository on GitHub exists either way");
+        row.SourcesLocked.Should().BeFalse();
+        row.Message.Should().Contain("not locked");
+    }
+
+    [Fact]
+    public async Task Anything_unexpected_while_locking_is_a_warning_and_the_run_is_still_recorded_as_created()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        await SaveAzureDevOpsTokenAsync();
+        var (workspace, bare) = Workspace();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { ThrowOnDeny = true };
+        var job = Job() with { Repositories = [Job().Repositories[0] with { ProjectId = "p1" }] };
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(job, Request() with { LockSources = true }, workspace, Commits, CancellationToken.None);
+        }
+
+        outcome.Warnings.Should().ContainSingle().Which.Should().Contain("Lock them by hand");
+        await using var check = _db.NewContext();
+        var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
+        row.Succeeded.Should().BeTrue();
+        row.SourcesLocked.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_rename_that_did_not_happen_says_to_do_it_by_hand_since_archive_md_already_links_it()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        await SaveAzureDevOpsTokenAsync();
+        var (workspace, bare) = Workspace();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { ThrowOnDeny = true };
+        var job = Job() with { Repositories = [Job().Repositories[0] with { ProjectId = "p1" }] };
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, WritableApi(), bare, _db.NewAzureDevOpsRepositoryLocker(ctx, ado))
+                .PublishAsync(job, Request() with { LockSources = true, RenameSources = true }, workspace, Commits, CancellationToken.None);
+        }
+
+        outcome.Warnings.Should().Contain(w => w.Contains("cronus-base-ARCHIVED") && w.Contains("rename it"));
+        await using var check = _db.NewContext();
+        var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
+        row.SourcesLocked.Should().BeFalse();
+        row.SourcesRenamed.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Only_repositories_whose_code_moved_are_locked()
+    {
+        AzureDevOpsRepository Repo(string id, string name) => new(id, name, $"https://dev.azure.com/cronus/Sales/_git/{name}",
+            $"https://dev.azure.com/cronus/Sales/_git/{name}", "main", 1, false, "p1");
+        var job = Job() with { Repositories = [Repo("r1", "cronus-base"), Repo("r2", "sync-service"), Repo("r3", "left-behind"), Repo("r4", "failed")] };
+        var companionSources = new HashSet<string>(["sync-service", "left-behind", "failed"], StringComparer.Ordinal);
+        MigrationCompanionOutcome[] created = [new("sync-service", "cronus-dk/cronus-as-sync-service", "https://github.com/cronus-dk/cronus-as-sync-service")];
+
+        RepositoryMigrationPublisher.SourcesToLock(job, companionSources, created).Select(r => r.Name)
+            .Should().Equal("cronus-base", "sync-service");
+    }
+
     // --- helpers ------------------------------------------------------------
+
+    private async Task SaveAzureDevOpsTokenAsync()
+    {
+        await using var ctx = _db.NewContext();
+        await new ALDevToolbox.Services.Account.UserRepositoryTokenService(ctx, _db.OrgContext,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<ALDevToolbox.Services.Account.UserRepositoryTokenService>.Instance,
+                _db.DataProtectionProvider)
+            .SaveTokenAsync(RepositoryProvider.AzureDevOps, "ado-pat", clear: false);
+    }
 
     private static readonly IReadOnlyDictionary<string, string> Commits = new Dictionary<string, string> { ["cronus-base"] = "abc1234" };
 
@@ -355,6 +630,33 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
             "https://dev.azure.com/cronus/Sales/_git/cronus-base", "main", 1, false)],
         MigrationTestServices.Target());
 
+    private static readonly IReadOnlyDictionary<string, string> CompanionCommits =
+        new Dictionary<string, string> { ["cronus-base"] = "abc1234", ["RidderSync"] = "def5678" };
+
+    private static MigrationCreateRequest CompanionRequest() =>
+        Request() with { PinnedCommits = CompanionCommits, Companions = [new MigrationCompanionRequest("r2", CompanionName)] };
+
+    private static MigrationPreviewJob CompanionJob() => Job() with
+    {
+        Repositories =
+        [
+            .. Job().Repositories,
+            new AzureDevOpsRepository("r2", "RidderSync", "https://dev.azure.com/cronus/Sales/_git/RidderSync",
+                "https://dev.azure.com/cronus/Sales/_git/RidderSync", "main", 1, false),
+        ],
+    };
+
+    /// <summary>A cloned C# repository with no extension in it.</summary>
+    private ClonedSource CompanionSource()
+    {
+        var dir = _temp.Sub("ridder");
+        Directory.CreateDirectory(Path.Combine(dir, "src"));
+        File.WriteAllText(Path.Combine(dir, "src", "Worker.cs"), "class Worker { }");
+        File.WriteAllText(Path.Combine(dir, ".gitignore"), "bin/");
+        File.WriteAllText(Path.Combine(dir, "azure-pipelines.yml"), "trigger: none");
+        return new ClonedSource("RidderSync", dir, "https://dev.azure.com/cronus/Sales/_git/RidderSync");
+    }
+
     /// <summary>A built workspace folder, and an empty bare repository the push lands in.</summary>
     private (string Workspace, string Bare) Workspace()
     {
@@ -367,10 +669,10 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
         return (workspace, bare);
     }
 
-    private RepositoryMigrationPublisher NewPublisher(AppDbContext ctx, FakeGitHubApi api, string pushTo)
+    private RepositoryMigrationPublisher NewPublisher(AppDbContext ctx, FakeGitHubApi api, string pushTo, AzureDevOpsRepositoryLocker? locker = null)
     {
         var client = _db.NewGitHubAppClient(ctx, api);
-        var publisher = _db.NewRepositoryMigrationPublisher(ctx, client, _db.NewGitHubAccessService(ctx, client));
+        var publisher = _db.NewRepositoryMigrationPublisher(ctx, client, _db.NewGitHubAccessService(ctx, client), locker);
         publisher.PushUrl = _ => pushTo;
         return publisher;
     }

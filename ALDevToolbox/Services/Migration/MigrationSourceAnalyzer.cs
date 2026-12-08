@@ -11,7 +11,7 @@ public sealed record ClonedSource(string RepositoryName, string Directory, strin
 /// <summary>An extension found in a source repository, and where it would go.</summary>
 /// <param name="RepositoryName">The repository it came from.</param>
 /// <param name="SourcePath">Its folder inside that repository, with forward slashes; empty for the repository's root.</param>
-/// <param name="Folder">The folder it gets in the new workspace.</param>
+/// <param name="Folder">The folder it gets in the new workspace: the Admin's name for it when they gave one (#1830).</param>
 public sealed record MigrationExtension(
     string RepositoryName,
     string SourcePath,
@@ -19,7 +19,24 @@ public sealed record MigrationExtension(
     string Id,
     string Name,
     string Publisher,
-    string Version);
+    string Version)
+{
+    /// <summary>
+    /// Where it is in the sources, as <c>repository</c> or <c>repository/path</c>:
+    /// the key a renamed folder is kept under, since it stays the same when the
+    /// folder name changes.
+    /// </summary>
+    public string Source => SourcePath.Length == 0 ? RepositoryName : $"{RepositoryName}/{SourcePath}";
+
+    /// <summary>
+    /// The folder it would have without a name typed on the preview (#1830): the
+    /// repository's name at a repository's root, else its own folder's.
+    /// </summary>
+    public string OwnFolder => SourcePath.Length == 0 ? RepositoryName : Path.GetFileName(SourcePath);
+
+    /// <summary>Whether <see cref="Folder"/> is a name the Admin typed rather than the source's own.</summary>
+    public bool IsRenamed => !Folder.Equals(OwnFolder, StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>How much a finding matters to the run.</summary>
 public enum MigrationFindingSeverity
@@ -36,10 +53,19 @@ public enum MigrationFindingSeverity
 public sealed record MigrationFinding(MigrationFindingSeverity Severity, string? RepositoryName, string Message);
 
 /// <summary>What a preview found across every source repository.</summary>
+/// <param name="Companions">
+/// The repositories with no extension in them at all, such as a C# service kept
+/// next to a customer's extensions. They do not go into the templated
+/// repository; each can get a plain repository of its own (#1827).
+/// </param>
 public sealed record MigrationSourceAnalysis(
     IReadOnlyList<MigrationExtension> Extensions,
-    IReadOnlyList<MigrationFinding> Findings)
+    IReadOnlyList<MigrationFinding> Findings,
+    IReadOnlyList<string>? Companions = null)
 {
+    /// <summary>The repositories with no extension, by name; never null.</summary>
+    public IReadOnlyList<string> CompanionRepositories => Companions ?? [];
+
     /// <summary>True when nothing stands in the way of migrating.</summary>
     public bool CanMigrate => Extensions.Count > 0 && Findings.All(f => f.Severity != MigrationFindingSeverity.Blocking);
 }
@@ -72,11 +98,18 @@ public static class MigrationSourceAnalyzer
         CommentHandling = JsonCommentHandling.Skip,
     };
 
-    /// <summary>Reads every source in <paramref name="sources"/> and returns what a migration of all of them would move.</summary>
-    public static MigrationSourceAnalysis Analyze(IReadOnlyList<ClonedSource> sources)
+    /// <summary>
+    /// Reads every source in <paramref name="sources"/> and returns what a migration
+    /// of all of them would move. <paramref name="folderNames"/> holds the folder
+    /// names the Admin gave, by <see cref="MigrationExtension.Source"/> (#1830);
+    /// the rest keep the name of their folder, or of their repository.
+    /// </summary>
+    public static MigrationSourceAnalysis Analyze(
+        IReadOnlyList<ClonedSource> sources, IReadOnlyDictionary<string, string>? folderNames = null)
     {
         var extensions = new List<MigrationExtension>();
         var findings = new List<MigrationFinding>();
+        var companions = new List<string>();
         // Dependencies are checked once every extension is known, so each entry keeps its manifest's.
         var dependencies = new List<(MigrationExtension Extension, IReadOnlyList<(string Id, string Name, string Publisher)> On)>();
 
@@ -103,31 +136,36 @@ public static class MigrationSourceAnalyzer
                 }
 
                 var m = manifest.Value.Manifest;
-                var folder = relative.Length == 0 ? source.RepositoryName : Path.GetFileName(relative);
-                var extension = new MigrationExtension(source.RepositoryName, relative, folder, m.Id, m.Name, m.Publisher, m.Version);
+                var extension = new MigrationExtension(source.RepositoryName, relative, string.Empty, m.Id, m.Name, m.Publisher, m.Version);
+                extension = extension with { Folder = extension.OwnFolder };
+                if (folderNames?.GetValueOrDefault(extension.Source) is { Length: > 0 } renamed) extension = extension with { Folder = renamed };
                 extensions.Add(extension);
                 dependencies.Add((extension, manifest.Value.Dependencies));
                 found++;
             }
 
+            // No app.json anywhere: not AL code, so it can move into a repository
+            // of its own rather than into the templated one (#1827). One whose
+            // app.json could not be read is a broken extension, not a companion.
             if (found == 0 && !findings.Any(f => f.RepositoryName == source.RepositoryName))
             {
-                findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, source.RepositoryName,
-                    "No extension was found in this repository, so nothing from it would be moved."));
+                companions.Add(source.RepositoryName);
             }
 
             foreach (var big in FindLargeFiles(source.Directory))
             {
                 findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, source.RepositoryName,
-                    $"{big} is larger than 100 MB, which GitHub does not accept. Remove it from the repository, then preview again."));
+                    $"{big} is larger than 100 MB, which GitHub does not accept. "
+                    + (found == 0 && companions.Contains(source.RepositoryName)
+                        ? "Remove it from the repository, or leave the repository out, then preview again."
+                        : "Remove it from the repository, then preview again.")));
             }
         }
 
         foreach (var clash in extensions.GroupBy(e => e.Folder, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
         {
             findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, null,
-                $"{Describe(clash)} would all go into the folder \"{clash.Key}\". Rename one of the folders in its "
-                + "repository, then preview again."));
+                $"{Describe(clash)} would all go into the folder \"{clash.Key}\". Click a folder name below to rename it."));
         }
 
         foreach (var duplicate in extensions.GroupBy(e => NormalizeId(e.Id)).Where(g => g.Count() > 1))
@@ -162,7 +200,8 @@ public static class MigrationSourceAnalyzer
                 .ToList(),
             findings
                 .OrderByDescending(f => f.Severity)
-                .ToList());
+                .ToList(),
+            companions);
     }
 
     /// <summary>Canonical form of an app id for comparison: no braces, lower case.</summary>

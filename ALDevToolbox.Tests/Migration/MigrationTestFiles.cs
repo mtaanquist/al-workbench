@@ -69,10 +69,11 @@ internal static class MigrationTestServices
     public const string TemplateKey = "runtime-test";
 
     /// <summary>Seeds the test template, opted into every organisation file the fixture has (.gitignore, README, ruleset, app.json).</summary>
-    public static async Task SeedTemplateAsync(TestDb db)
+    public static async Task SeedTemplateAsync(TestDb db, Action<RuntimeTemplate>? configure = null)
     {
         await using var ctx = db.NewContext();
         var template = TemplateBuilder.Default(TemplateKey);
+        configure?.Invoke(template);
         ctx.RuntimeTemplates.Add(template);
         await ctx.SaveChangesAsync();
         var fileIds = ctx.OrganizationFiles
