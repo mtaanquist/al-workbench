@@ -7,10 +7,16 @@ namespace ALDevToolbox.Services.Migration;
 /// <param name="Locked">The repositories nobody can push to any more, by name before any rename.</param>
 /// <param name="Renamed">The repositories renamed to their archived name, by name before the rename.</param>
 /// <param name="Warnings">What could not be done, in words the Admin can act on.</param>
+/// <param name="Asked">How many repositories were to be locked.</param>
 public sealed record AzureDevOpsLockResult(
     IReadOnlyList<string> Locked,
     IReadOnlyList<string> Renamed,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    int Asked = 0)
+{
+    /// <summary>True when every repository that was to be locked is.</summary>
+    public bool AllLocked => Asked > 0 && Locked.Count == Asked;
+}
 
 /// <summary>
 /// Makes the Azure DevOps repositories a migration moved read-only, and
@@ -107,13 +113,13 @@ public sealed class AzureDevOpsRepositoryLocker
         var locked = new List<string>();
         var renamed = new List<string>();
         var warnings = new List<string>();
-        if (repositories.Count == 0) return new AzureDevOpsLockResult(locked, renamed, warnings);
+        if (repositories.Count == 0) return new AzureDevOpsLockResult(locked, renamed, warnings, repositories.Count);
 
         var token = await _tokens.ResolveTokenAsync(RepositoryProvider.AzureDevOps, ct);
         if (string.IsNullOrEmpty(token))
         {
             warnings.Add("The Azure DevOps repositories were not locked: your Azure DevOps token is gone. Lock them by hand in Azure DevOps.");
-            return new AzureDevOpsLockResult(locked, renamed, warnings);
+            return new AzureDevOpsLockResult(locked, renamed, warnings, repositories.Count);
         }
 
         IReadOnlyList<string> descriptors;
@@ -124,7 +130,7 @@ public sealed class AzureDevOpsRepositoryLocker
         catch (Exception ex) when (ex is AzureDevOpsApiException or LockRefusedException)
         {
             warnings.Add("The Azure DevOps repositories were not locked: " + ex.Message);
-            return new AzureDevOpsLockResult(locked, renamed, warnings);
+            return new AzureDevOpsLockResult(locked, renamed, warnings, repositories.Count);
         }
 
         foreach (var repository in repositories)
@@ -150,14 +156,15 @@ public sealed class AzureDevOpsRepositoryLocker
             }
             catch (AzureDevOpsApiException ex)
             {
-                warnings.Add($"{repository.Name} in Azure DevOps was locked but not renamed: {ex.Message}");
+                warnings.Add($"{repository.Name} in Azure DevOps was locked but not renamed: {ex.Message} "
+                    + $"The new repository's ARCHIVE.md links it as {archived}, so rename it to that in Azure DevOps.");
             }
         }
 
         _logger.LogInformation(
             "Locked {LockedCount} of {RepositoryCount} Azure DevOps repositories in {Project} for {SubjectCount} groups and service accounts; renamed {RenamedCount}.",
             locked.Count, repositories.Count, project.DisplayName, descriptors.Count, renamed.Count);
-        return new AzureDevOpsLockResult(locked, renamed, warnings);
+        return new AzureDevOpsLockResult(locked, renamed, warnings, repositories.Count);
     }
 
     /// <summary>
@@ -176,10 +183,12 @@ public sealed class AzureDevOpsRepositoryLocker
         if (rename)
         {
             var listed = await _azureDevOps.ListRepositoriesAsync(project, token, ct);
-            var moving = repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // A name stays taken unless its holder is renamed away in this run;
+            // one that already ends in the suffix keeps its name.
+            var renamedAway = repositories.Where(r => ArchivedName(r.Name) != r.Name).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var takenNames = listed.Where(l => !renamedAway.Contains(l.Id)).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var taken = repositories
-                .Where(r => ArchivedName(r.Name) != r.Name)
-                .Where(r => listed.Any(l => !moving.Contains(l.Id) && string.Equals(l.Name, ArchivedName(r.Name), StringComparison.OrdinalIgnoreCase)))
+                .Where(r => renamedAway.Contains(r.Id) && takenNames.Contains(ArchivedName(r.Name)))
                 .Select(r => ArchivedName(r.Name))
                 .ToList();
             if (taken.Count > 0)
@@ -200,7 +209,9 @@ public sealed class AzureDevOpsRepositoryLocker
         var scope = await _azureDevOps.GetScopeDescriptorAsync(project, projectId, token, GraphScope, ct);
         var groups = await _azureDevOps.ListGroupsAsync(project, scope, token, GraphScope, ct);
         var services = (await _azureDevOps.ListServiceIdentitiesAsync(project, token, GraphScope, ct))
-            .Where(s => s.Name.Contains("Build Service", StringComparison.OrdinalIgnoreCase))
+            // A Build Service account's principal name is a GUID; its domain and
+            // display name are what say what it is.
+            .Where(IsBuildService)
             .ToList();
         if (groups.Count == 0)
         {
@@ -219,6 +230,10 @@ public sealed class AzureDevOpsRepositoryLocker
         return resolved.Values.Distinct(StringComparer.Ordinal).ToList();
     }
 
+    private static bool IsBuildService(AzureDevOpsSubject subject) =>
+        string.Equals(subject.Domain, "Build", StringComparison.OrdinalIgnoreCase)
+        || (subject.DisplayName?.Contains("Build Service", StringComparison.OrdinalIgnoreCase) ?? false);
+
     private async Task RequirePermissionAsync(
         AzureDevOpsProject project, IReadOnlyList<AzureDevOpsRepository> repositories, IReadOnlyList<string> tokens, int bit,
         string permission, string done, string token, CancellationToken ct)
@@ -228,7 +243,7 @@ public sealed class AzureDevOpsRepositoryLocker
         if (refused.Count > 0)
         {
             throw new LockRefusedException(
-                $"You don't have {permission} on {Join(refused)} in Azure DevOps, so {(refused.Count == 1 ? "it" : "they")} can't be {done}. "
+                $"You don't have the \"{permission}\" permission on {Join(refused)} in Azure DevOps, so {(refused.Count == 1 ? "it" : "they")} can't be {done}. "
                 + "A Project Administrator can give it to you under Project settings → Repositories → Security.");
         }
     }

@@ -63,6 +63,12 @@ public class RepositoryMigration
     /// </summary>
     public long? RepositoryGitHubId { get; set; }
 
+    /// <summary>
+    /// "owner/name" of each companion repository the run created for a source
+    /// repository with no extension in it, one per line (#1827). Null when there were none.
+    /// </summary>
+    public string? CompanionRepositories { get; set; }
+
     /// <summary>The solution it was registered on. Null when registering failed, or once that solution is gone.</summary>
     public int? ProjectId { get; set; }
     public OeProject? Project { get; set; }

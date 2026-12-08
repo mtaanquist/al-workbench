@@ -5726,6 +5726,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("add_template_extensions");
 
+                    b.Property<string>("CompanionRepositories")
+                        .HasColumnType("text")
+                        .HasColumnName("companion_repositories");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");

@@ -131,6 +131,18 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_rename_onto_a_moved_repository_that_keeps_its_name_is_refused_up_front()
+    {
+        await SeedUserWithTokenAsync();
+        var ado = new FakeAzureDevOps { ExtraRepositories = ["cronus-base-ARCHIVED"] };
+        var alreadyArchived = Repository("x0", "cronus-base-ARCHIVED");
+
+        var blocker = await NewLocker(ado).CheckAsync(Sales, [Base, alreadyArchived], rename: true, CancellationToken.None);
+
+        blocker.Should().Contain("cronus-base-ARCHIVED already exists");
+    }
+
+    [Fact]
     public async Task A_rename_needs_the_rename_permission_too()
     {
         await SeedUserWithTokenAsync();
@@ -207,6 +219,7 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
         public HttpStatusCode GraphStatus { get; init; } = HttpStatusCode.OK;
         public string[] ExtraRepositories { get; init; } = [];
         public string? RefuseDenyFor { get; init; }
+        public bool ThrowOnDeny { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -241,8 +254,8 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
                 {
                     return Answer(HttpStatusCode.OK, """
                         {"value":[
-                          {"descriptor":"svc.build","displayName":"Sales Build Service (cronus)"},
-                          {"descriptor":"svc.other","displayName":"Some other service"}]}
+                          {"descriptor":"svc.build","principalName":"9a3c1d2e-0000-4000-8000-000000000001","domain":"Build","displayName":"Sales Build Service (cronus)"},
+                          {"descriptor":"svc.other","principalName":"9a3c1d2e-0000-4000-8000-000000000002","domain":"AgentPool","displayName":"Some other service"}]}
                         """);
                 }
             }
@@ -263,6 +276,7 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
             }
             if (path.Contains("/_apis/accesscontrolentries/"))
             {
+                if (ThrowOnDeny) throw new InvalidOperationException("Something nobody expected.");
                 if (RefuseDenyFor is { } refused && body!.Contains($"/{refused}\"")) return Answer(HttpStatusCode.Forbidden, "");
                 return Answer(HttpStatusCode.OK, """{"count":0,"value":[]}""");
             }

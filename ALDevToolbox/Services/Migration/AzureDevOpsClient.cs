@@ -33,7 +33,10 @@ public sealed record AzureDevOpsRepository(
     string? ProjectId = null);
 
 /// <summary>A group or service identity in Azure DevOps, by its graph descriptor.</summary>
-public sealed record AzureDevOpsSubject(string Descriptor, string Name);
+/// <param name="Name">The principal name, else the display name: for logs and messages.</param>
+/// <param name="DisplayName">As Azure DevOps shows it, e.g. "Sales Build Service (cronus)".</param>
+/// <param name="Domain">Where it comes from; "Build" for the identities pipelines run as.</param>
+public sealed record AzureDevOpsSubject(string Descriptor, string Name, string? DisplayName = null, string? Domain = null);
 
 /// <summary>Why Azure DevOps refused a call, in the terms the page answers with.</summary>
 public enum AzureDevOpsFailure

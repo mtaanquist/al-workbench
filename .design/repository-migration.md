@@ -178,25 +178,34 @@ did by hand with a PowerShell script after each move. `AzureDevOpsRepositoryLock
 49404 (Contribute, Force push, Create branch, Create tag, Manage notes, both Bypass policies,
 Contribute to pull requests) on the Git Repositories namespace, token
 `repoV2/{projectId}/{repoId}`, to every group in the project (from the graph API, teams
-included) and every service identity whose name contains "Build Service", merged with what
-they already have. Read is untouched, and Manage permissions is deliberately not denied, so the
+included) and every Build Service identity (domain "Build", or "Build Service" in its display
+name; its principal name is a GUID), merged with what they already have. Organisation-level
+groups such as Project Collection Administrators, and people given rights on the repository one
+by one, are not denied, as with the script; the switch's hint says "the project's members and
+pipelines" for that reason. Read is untouched, and Manage permissions is deliberately not denied, so the
 lock can be undone in Azure DevOps by anyone who can manage the repository's security.
 
 - **Checked up front, changing nothing:** when the switch is turned on (and when rename is
   toggled), and again in `StartMigrationAsync`. It asks for the Admin's Manage permissions (and
   Rename repository) on each repository with the permissions API, lists the groups and build
   service identities and resolves them to identity descriptors, and when renaming checks that no
-  other repository already has the archived name. A refusal names the scope the token lacks
-  (Security (Manage), Graph (Read), Identity (Read), Code (Read, write & manage)) or the
-  repositories the Admin may not manage, and Create stays disabled while it stands.
+  other repository already has the archived name (a moved repository that keeps its name
+  counts). A refusal names the scope the token lacks (Security (Manage), Graph (Read),
+  Identity (Read)) or the repositories the Admin may not manage, and Create stays disabled
+  while it stands, with "Check again" beside it. The Code (Read, write & manage) scope the
+  rename needs cannot be asked without renaming, so a token without it fails the rename at run
+  time, as a warning that says which name to rename to by hand.
 - **Runs only after the code is on GitHub,** inside `PublishAsync` after `CreateAndFillAsync`
-  and before the run is recorded. Anything Azure DevOps refuses then is a warning beside the
-  success, never a failure; a repository that could not be locked is not renamed.
-- **Renaming rewrites `ARCHIVE.md`** before the push to link the archived names, since the old
-  ones stop resolving.
+  and after the companion repositories (#1827), before the run is recorded. Anything at all
+  that goes wrong then is a warning beside the success, never a failure, and the run is still
+  recorded; a repository that could not be locked is not renamed.
+- **Renaming rewrites `ARCHIVE.md`** (the main repository's and each companion's) before the
+  push to link the archived names, since the old ones stop resolving.
 - The history row records `sources_locked` (every moved repository was locked) and
   `sources_renamed`. `RepositoryMigrationPublisher.SourcesToLock` is the one place that decides
-  which repositories a run locks: every one whose code was moved.
+  which repositories a run locks: every one whose code was moved, so each repository that went
+  into the main repository plus each companion that was created. A repository with no extension
+  that was left behind, or whose companion failed, stays open.
 
 **Running again.** Deleting the GitHub repository and the solution's pipelines is enough to run a
 customer again, except that the solution keeps its name. So when a solution of the customer's
@@ -234,3 +243,38 @@ like a preview's. A restart in the middle of a run loses it without a history ro
 leave a half-made repository on GitHub; the run's failure message says to check for one.
 The page serialises its own database reads, because the poll that follows a run and a button
 press can otherwise reach the shared context at the same time.
+
+## Companion repositories (#1827)
+
+Some customers keep non-AL code in the same Azure DevOps project, such as a small C# service
+that moves data from an on-premises environment to the cloud. That code does not belong in the
+templated AL repository: its build, releases and access have nothing in common with the
+extensions'. So it moves into a plain repository of its own that sorts next to the customer's
+(Mads, 2026-12-08).
+
+- **Which repositories.** A chosen repository with no `app.json` anywhere (outside tooling
+  folders) is a companion. One whose `app.json` cannot be read is a broken extension and still
+  blocks. A non-AL folder inside an AL repository stays behind, as before.
+- **The preview** lists the companions with their file count instead of listing their files as
+  left behind, and they stay out of the main repository's `ARCHIVE.md` and commit message. Their
+  Azure DevOps pipeline files are listed as left behind. The 100 MB rule and the "main has not
+  moved since the preview" rule apply to them like to any source.
+- **Step 5** offers each companion as "Move ... to its own repository", on by default (the Admin
+  ticked it), with a name that follows the main repository's name plus the source's in kebab
+  case (`abj-core` and `abj-core-ridder-sync-service`) until the Admin types one. Turned off, it
+  stays in Azure DevOps. Each name must be valid, differ from the main repository's and the
+  other companions', and not already exist in the GitHub organisation; all of that is checked on
+  the request, before anything is created.
+- **What a companion gets.** Created after the main repository, its solution and pipelines, with
+  the same visibility: `main` as it was, less `azure-pipelines*.yml`, `.azuredevops/` and
+  `.pipelines/`, plus an `ARCHIVE.md` linking the source repository and commit, in one commit by
+  the same person. It keeps its own `.gitignore` and anything else: no template rules apply.
+  No solution, pipelines or `test` branch, and none of the organisation's repository standards:
+  the standard ruleset can require AL Workbench's build check, which never runs on a repository
+  without AL, so every pull request there would be blocked.
+- **When it fails.** The main repository exists by then, so a companion that cannot be created or
+  pushed is a warning beside the success, saying what to do by hand; the run still succeeds.
+- **History.** The run's row keeps the companions it created (`companion_repositories`), and
+  Earlier migrations lists them under the main repository.
+- **Left out:** GitHub topics or custom properties to group a customer's repositories. The shared
+  name prefix groups them on the organisation's page.

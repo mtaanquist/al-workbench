@@ -142,7 +142,7 @@ public sealed partial class AzureDevOpsClient
             var (body, next) = await SendWithContinuationAsync<ValueList<SubjectItem>>(uri, token, scope, what, project, ct);
             subjects.AddRange((body?.Value ?? [])
                 .Where(s => !string.IsNullOrWhiteSpace(s.Descriptor))
-                .Select(s => new AzureDevOpsSubject(s.Descriptor!, s.PrincipalName ?? s.DisplayName ?? s.Descriptor!)));
+                .Select(s => new AzureDevOpsSubject(s.Descriptor!, s.PrincipalName ?? s.DisplayName ?? s.Descriptor!, s.DisplayName, s.Domain)));
             if (string.IsNullOrEmpty(next) || next == continuation) break;
             continuation = next;
         }
@@ -256,6 +256,7 @@ public sealed partial class AzureDevOpsClient
         [JsonPropertyName("descriptor")] public string? Descriptor { get; set; }
         [JsonPropertyName("principalName")] public string? PrincipalName { get; set; }
         [JsonPropertyName("displayName")] public string? DisplayName { get; set; }
+        [JsonPropertyName("domain")] public string? Domain { get; set; }
     }
 
     private sealed class IdentityItem

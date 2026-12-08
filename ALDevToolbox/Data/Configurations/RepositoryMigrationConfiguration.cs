@@ -25,6 +25,7 @@ internal sealed class RepositoryMigrationConfiguration : IEntityTypeConfiguratio
         entity.Property(e => e.RepositoryFullName).HasColumnName("repository_full_name").HasMaxLength(300);
         entity.Property(e => e.RepositoryUrl).HasColumnName("repository_url").HasMaxLength(500);
         entity.Property(e => e.RepositoryGitHubId).HasColumnName("repository_github_id");
+        entity.Property(e => e.CompanionRepositories).HasColumnName("companion_repositories");
         entity.Property(e => e.ProjectId).HasColumnName("project_id");
         entity.Property(e => e.Succeeded).HasColumnName("succeeded").IsRequired();
         entity.Property(e => e.Message).HasColumnName("message");

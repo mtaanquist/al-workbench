@@ -95,6 +95,28 @@
             </p>
         }
 
+        @if (Preview.CompanionRepositories.Count > 0)
+        {
+            <h3 class="mig__subhead">Repositories without extensions</h3>
+            <p class="field__hint">
+                These have no AL extensions, so the template does not apply. Each can get a plain repository of its own in step 5.
+            </p>
+            <div class="mig__scroll">
+                <table class="data-table">
+                    <thead><tr><th>Repository</th><th class="u-num">Files</th></tr></thead>
+                    <tbody>
+                        @foreach (var companion in Preview.CompanionRepositories)
+                        {
+                            <tr>
+                                <td class="u-nowrap"><Icon Name="folder-git-2" Width="14" Height="14" /> @companion.RepositoryName</td>
+                                <td class="u-num">@companion.FileCount</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
         <h3 class="mig__subhead">Changes to app.json</h3>
         @if (workspace.AppJson.All(a => a.Changes.Count == 0))
         {
@@ -144,7 +166,8 @@
 
         <h3 class="mig__subhead">Left behind</h3>
         <p class="field__hint">These stay in Azure DevOps. If you still need one, copy it into the new repository after it is created.</p>
-        @if (workspace.LeftBehind.Count == 0)
+        var leftBehind = workspace.LeftBehind.Concat(Preview.CompanionRepositories.SelectMany(c => c.LeftBehind)).ToList();
+        @if (leftBehind.Count == 0)
         {
             <p class="u-muted">Nothing. Every file in the extensions moves.</p>
         }
@@ -154,7 +177,7 @@
                 <table class="data-table">
                     <thead><tr><th>Repository</th><th>File or folder</th><th>Why</th><th class="u-num">Files</th></tr></thead>
                     <tbody>
-                        @foreach (var left in workspace.LeftBehind)
+                        @foreach (var left in leftBehind)
                         {
                             <tr>
                                 <td class="u-nowrap">@left.RepositoryName</td>
@@ -179,6 +202,8 @@
     {
         MigrationLeftBehindReason.ReplacedByTemplate => "The template has its own",
         MigrationLeftBehindReason.IgnoredByGitignore => "Ignored by the template's .gitignore",
+        MigrationLeftBehindReason.AzureDevOpsPipeline => "Azure DevOps pipeline",
+        MigrationLeftBehindReason.Link => "A link, not a file",
         _ => "Not part of an extension",
     };
 
