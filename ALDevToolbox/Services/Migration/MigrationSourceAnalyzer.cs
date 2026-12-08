@@ -141,8 +141,7 @@ public static class MigrationSourceAnalyzer
         foreach (var clash in extensions.GroupBy(e => e.Folder, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
         {
             findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, null,
-                $"{Describe(clash)} would all go into the folder \"{clash.Key}\". Rename one of the folders in its "
-                + "repository, then preview again."));
+                $"{Describe(clash)} would all go into the folder \"{clash.Key}\". Click a folder name below to rename it."));
         }
 
         foreach (var duplicate in extensions.GroupBy(e => NormalizeId(e.Id)).Where(g => g.Count() > 1))

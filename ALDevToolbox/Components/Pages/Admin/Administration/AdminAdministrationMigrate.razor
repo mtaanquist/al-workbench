@@ -541,6 +541,7 @@
             Nav.NavigateTo("/admin/administration/repositories/migrate", replace: true);
         }
         _customerName = row.CustomerName;
+        _folderNames = new(StringComparer.Ordinal); // renames belong to the preview they were typed on
         _nameClash = null;
         // Runs recorded before the short name and the switch were kept (#1706) say
         // nothing about them, so the fields are left as they are rather than cleared.
@@ -613,6 +614,7 @@
         {
             var address = _projectAddress;
             _listed = await Db(() => Migration.ListRepositoriesAsync(address));
+            if (_listed.Project.WebUrl != _preview?.ProjectUrl) _folderNames = new(StringComparer.Ordinal);
             _projectAddress = _listed.Project.WebUrl;
             // One project is usually one customer, so every repository that can be
             // moved starts ticked.
@@ -660,6 +662,11 @@
     private async Task RenameFolderAsync((string Source, string Folder) rename)
     {
         if (_preview is null) return;
+        if (_starting)
+        {
+            _folderError = "Another preview is starting. Wait for it, then rename the folder again.";
+            return;
+        }
         var names = new Dictionary<string, string>(_folderNames, StringComparer.Ordinal);
         if (rename.Folder.Length == 0) names.Remove(rename.Source); else names[rename.Source] = rename.Folder;
         var previous = _preview;
