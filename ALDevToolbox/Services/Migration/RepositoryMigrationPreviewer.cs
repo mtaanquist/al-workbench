@@ -139,7 +139,7 @@ public sealed class RepositoryMigrationPreviewer
                 }
             }
 
-            var analysis = MigrationSourceAnalyzer.Analyze(cloned);
+            var analysis = MigrationSourceAnalyzer.Analyze(cloned, job.Target.FolderNames);
             analysis = analysis with { Findings = failed.Concat(analysis.Findings).ToList() };
 
             // The workspace is only worth building once the sources are sound:

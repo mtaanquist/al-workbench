@@ -63,6 +63,7 @@ public sealed record MigrationPreview(
     string CustomerName = "",
     string? ShortName = null,
     bool AddTemplateExtensions = false,
+    IReadOnlyDictionary<string, string>? FolderNames = null,
     MigrationCreateRequest? Create = null,
     MigrationOutcome? Outcome = null,
     string? Stage = null,
@@ -174,6 +175,7 @@ public sealed class RepositoryMigrationQueue : JobQueue<MigrationPreviewJob>
                 CustomerName: job.Target.CustomerName,
                 ShortName: job.Target.Plan.ShortName,
                 AddTemplateExtensions: job.Target.AddTemplateExtensions,
+                FolderNames: job.Target.FolderNames,
                 Create: job.Create);
             _previews[job.Id] = preview;
             if (!TryWrite(job))

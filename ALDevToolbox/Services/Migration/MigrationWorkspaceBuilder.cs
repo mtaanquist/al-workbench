@@ -32,6 +32,13 @@ public sealed record MigrationTarget(
     /// template again, so an edit to the template in between is not picked up.
     /// </summary>
     internal MigrationWorkspaceBuilder.MigrationTemplate? Template { get; init; }
+
+    /// <summary>
+    /// The folder names the Admin gave moved extensions on the preview, by
+    /// <see cref="MigrationExtension.Source"/> (#1830). Validated by
+    /// <see cref="RepositoryMigrationService"/>; empty when none were renamed.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> FolderNames { get; init; } = new Dictionary<string, string>();
 }
 
 /// <summary>Why a source file is not in the new workspace.</summary>
