@@ -164,7 +164,9 @@ public sealed class RepositoryMigrationPublisher
         var errors = new Dictionary<string, string>();
         foreach (var companion in request.CompanionRepositories)
         {
-            if (await _github.GetRepositoryAsync(token, org, companion.RepositoryName, ct) is not null)
+            // GitHub answers a renamed repository's old name with the new one: that name is free.
+            if (await _github.GetRepositoryAsync(token, org, companion.RepositoryName, ct) is { } existing
+                && string.Equals(existing.Name, companion.RepositoryName, StringComparison.OrdinalIgnoreCase))
             {
                 errors[RepositoryMigrationService.CompanionField(companion.SourceRepositoryId)] =
                     $"{org} already has a repository called {companion.RepositoryName}. Pick a different name.";
@@ -288,7 +290,11 @@ public sealed class RepositoryMigrationPublisher
         // Only now that the code is safely on GitHub: the one change a migration
         // ever makes in Azure DevOps, and only when the Admin asked for it (#1829).
         AzureDevOpsLockResult? locked = null;
-        if (request.LockSources)
+        if (request.LockSources && ct.IsCancellationRequested)
+        {
+            warnings.Add("The Azure DevOps repositories were not locked: the server stopped. Lock them by hand in Azure DevOps.");
+        }
+        else if (request.LockSources)
         {
             locked = await LockSourcesAsync(job, request,
                 (companionSources ?? []).Select(c => c.RepositoryName).ToHashSet(StringComparer.Ordinal), companions, ct);
@@ -304,7 +310,7 @@ public sealed class RepositoryMigrationPublisher
             "Migration {RunId} moved {RepositoryCount} repositories from {Project} into {RepoFullName} ({FileCount} files, solution {SolutionId}).",
             job.Id, job.Repositories.Count, job.Project.DisplayName, created.Repository.FullName, created.FileCount, created.SolutionId);
         var slug = created.SolutionId is { } solutionId
-            ? await _db.OeProjects.AsNoTracking().Where(p => p.Id == solutionId).Select(p => p.Slug).FirstOrDefaultAsync(ct)
+            ? await _db.OeProjects.AsNoTracking().Where(p => p.Id == solutionId).Select(p => p.Slug).FirstOrDefaultAsync(CancellationToken.None)
             : null;
         return new MigrationOutcome(
             created.Repository.FullName, created.Repository.HtmlUrl, created.SolutionId, created.SolutionName, slug,
@@ -320,16 +326,27 @@ public sealed class RepositoryMigrationPublisher
         MigrationPreviewJob job, MigrationCreateRequest request, IReadOnlySet<string> companionSourceNames,
         IReadOnlyList<MigrationCompanionOutcome> companions, CancellationToken ct)
     {
+        var toLock = SourcesToLock(job, companionSourceNames, companions);
+        AzureDevOpsLockResult result;
         try
         {
-            return await _locker.LockAsync(job.Project, SourcesToLock(job, companionSourceNames, companions), request.RenameSources, ct);
+            result = await _locker.LockAsync(job.Project, toLock, request.RenameSources, ct);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Migration {RunId} could not lock the Azure DevOps repositories of {Project}.", job.Id, job.Project.DisplayName);
-            return new AzureDevOpsLockResult([], [],
-                ["The Azure DevOps repositories were not locked: something went wrong on the way. Lock them by hand in Azure DevOps."]);
+            result = new AzureDevOpsLockResult([], [],
+                ["The Azure DevOps repositories were not locked: something went wrong on the way. Lock them by hand in Azure DevOps."], toLock.Count);
         }
+        if (!request.RenameSources) return result;
+
+        // ARCHIVE.md was pushed linking the archived names, whatever happened to
+        // the renames since, so each one that did not happen needs doing by hand.
+        var missed = toLock
+            .Where(r => AzureDevOpsRepositoryLocker.ArchivedName(r.Name) != r.Name && !result.Renamed.Contains(r.Name))
+            .Select(r => $"ARCHIVE.md links {r.Name} as {AzureDevOpsRepositoryLocker.ArchivedName(r.Name)}, so rename it to that in Azure DevOps.")
+            .ToList();
+        return missed.Count == 0 ? result : result with { Warnings = [.. result.Warnings, .. missed] };
     }
 
     /// <summary>
@@ -357,6 +374,15 @@ public sealed class RepositoryMigrationPublisher
         var index = 0;
         foreach (var asked in request.CompanionRepositories)
         {
+            if (ct.IsCancellationRequested)
+            {
+                // The main repository exists: say what was not moved rather than
+                // let the stop lose the run's record.
+                var name = job.Repositories.FirstOrDefault(r => string.Equals(r.Id, asked.SourceRepositoryId, StringComparison.OrdinalIgnoreCase))?.Name
+                    ?? asked.SourceRepositoryId;
+                warnings.Add($"{name} was not moved: the server stopped. Move it to GitHub by hand.");
+                continue;
+            }
             var sourceName = job.Repositories.FirstOrDefault(r => string.Equals(r.Id, asked.SourceRepositoryId, StringComparison.OrdinalIgnoreCase))?.Name;
             var source = sources.FirstOrDefault(s => s.RepositoryName == sourceName);
             if (source is null)
@@ -391,7 +417,13 @@ public sealed class RepositoryMigrationPublisher
                     "Migration {RunId} moved {Repository} into its own repository {RepoFullName} ({FileCount} files).",
                     job.Id, source.RepositoryName, repository.FullName, fileCount);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                warnings.Add(repository is null
+                    ? $"{source.RepositoryName} was not moved: the server stopped. Move it to GitHub by hand."
+                    : $"{repository.FullName} was created, but the server stopped before the files of {source.RepositoryName} were pushed to it. Push them by hand.");
+            }
+            catch (Exception ex)
             {
                 // Anything at all: the main repository and its solution exist, and
                 // the run must still be recorded and reported as the success it is.
@@ -691,7 +723,9 @@ public sealed class RepositoryMigrationPublisher
                 Succeeded = succeeded,
                 Message = message,
                 SourcesLocked = locked is { AllLocked: true },
-                SourcesRenamed = locked is { Renamed.Count: > 0 },
+                // "Locked and renamed" only when every repository was both.
+                SourcesRenamed = locked is { AllLocked: true, Renamed.Count: > 0 }
+                    && locked.Locked.All(n => locked.Renamed.Contains(n) || AzureDevOpsRepositoryLocker.ArchivedName(n) == n),
             });
             await _db.SaveChangesAsync(ct);
         }

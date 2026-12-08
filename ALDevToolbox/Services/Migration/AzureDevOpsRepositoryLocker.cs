@@ -156,8 +156,7 @@ public sealed class AzureDevOpsRepositoryLocker
             }
             catch (AzureDevOpsApiException ex)
             {
-                warnings.Add($"{repository.Name} in Azure DevOps was locked but not renamed: {ex.Message} "
-                    + $"The new repository's ARCHIVE.md links it as {archived}, so rename it to that in Azure DevOps.");
+                warnings.Add($"{repository.Name} in Azure DevOps was locked but not renamed: {ex.Message}");
             }
         }
 
