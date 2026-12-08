@@ -131,7 +131,10 @@ public static class MigrationSourceAnalyzer
             foreach (var big in FindLargeFiles(source.Directory))
             {
                 findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, source.RepositoryName,
-                    $"{big} is larger than 100 MB, which GitHub does not accept. Remove it from the repository, then preview again."));
+                    $"{big} is larger than 100 MB, which GitHub does not accept. "
+                    + (found == 0 && companions.Contains(source.RepositoryName)
+                        ? "Remove it from the repository, or leave the repository out, then preview again."
+                        : "Remove it from the repository, then preview again.")));
             }
         }
 

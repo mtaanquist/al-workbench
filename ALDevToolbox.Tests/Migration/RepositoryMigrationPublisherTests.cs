@@ -182,6 +182,30 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
     }
 
     [Fact]
+    public async Task An_unexpected_failure_on_a_companion_still_records_the_run_as_created()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        var api = WritableApi()
+            .On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.NotFound)
+            .OnSequence(HttpMethod.Post, $"/orgs/{OrgLogin}/repos",
+                (HttpStatusCode.Created, FakeGitHubApi.RepositoryJson(Repo, id: RepoGitHubId)),
+                (FakeGitHubApi.Unreachable, null));
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, api, bare)
+                .PublishAsync(CompanionJob(), CompanionRequest(), workspace, CompanionCommits, CancellationToken.None, [CompanionSource()]);
+        }
+
+        outcome.Warnings.Should().ContainSingle().Which.Should().Contain("RidderSync was not moved");
+        await using var check = _db.NewContext();
+        (await check.RepositoryMigrations.AsNoTracking().SingleAsync()).Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_failed_run_keeps_what_migrate_again_needs()
     {
         await ReadyAsync();

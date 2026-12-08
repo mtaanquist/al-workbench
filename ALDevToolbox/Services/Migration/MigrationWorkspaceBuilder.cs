@@ -48,6 +48,9 @@ public enum MigrationLeftBehindReason
 
     /// <summary>An Azure DevOps pipeline file of a repository that moves on its own (#1827).</summary>
     AzureDevOpsPipeline,
+
+    /// <summary>A link in a repository that moves on its own; links are never followed (#1827).</summary>
+    Link,
 }
 
 /// <summary>A file, or a folder of files, that a migration leaves behind.</summary>

@@ -120,6 +120,23 @@ public sealed class MigrationSourceAnalyzerTests : IDisposable
     }
 
     [Fact]
+    public void A_large_file_in_a_repository_without_extensions_says_it_can_be_left_out()
+    {
+        var service = _temp.Sub("sync");
+        using (var big = File.Create(Path.Combine(service, "dump.bak")))
+        {
+            big.SetLength(MigrationSourceAnalyzer.MaxFileBytes + 1);
+        }
+        var app = _temp.Sub("app");
+        WriteApp(app, BaseId, "CRONUS Base");
+
+        var result = MigrationSourceAnalyzer.Analyze([new("sync", service), new("app", app)]);
+
+        result.Findings.Should().ContainSingle(f => f.RepositoryName == "sync")
+            .Which.Message.Should().Contain("leave the repository out");
+    }
+
+    [Fact]
     public void A_repository_whose_app_json_cannot_be_read_is_not_a_companion()
     {
         var broken = _temp.Sub("broken");

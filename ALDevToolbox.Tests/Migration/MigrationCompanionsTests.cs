@@ -64,6 +64,41 @@ public sealed class MigrationCompanionsTests : IDisposable
             .And.Contain("abcdef1");
     }
 
+    [Fact]
+    public void A_link_is_never_followed_and_is_listed_as_left_behind()
+    {
+        var repo = Source();
+        var outside = _temp.Sub("outside");
+        WriteFile(Path.Combine(outside, "secret.txt"), "not part of the clone");
+        File.CreateSymbolicLink(Path.Combine(repo, "src", "linked.txt"), Path.Combine(outside, "secret.txt"));
+        Directory.CreateSymbolicLink(Path.Combine(repo, "shared"), outside);
+        var source = new ClonedSource("RidderSyncService", repo);
+
+        var companion = MigrationCompanions.Read("r9", source);
+        var destination = Path.Combine(_temp.Path, "out");
+        MigrationCompanions.Copy(source, destination, new DateTime(2026, 12, 8), null, new Dictionary<string, string>());
+
+        companion.LeftBehind.Where(l => l.Reason == MigrationLeftBehindReason.Link).Select(l => l.Path)
+            .Should().BeEquivalentTo("shared", "src/linked.txt");
+        companion.FileCount.Should().Be(5);
+        Directory.EnumerateFiles(destination, "*", SearchOption.AllDirectories)
+            .Should().NotContain(f => f.EndsWith("secret.txt") || f.EndsWith("linked.txt"));
+    }
+
+    [Fact]
+    public void The_sources_own_archive_gives_way_in_any_spelling()
+    {
+        var repo = Source();
+        WriteFile(Path.Combine(repo, "archive.md"), "old");
+        var destination = Path.Combine(_temp.Path, "out");
+
+        MigrationCompanions.Read("r9", new ClonedSource("RidderSyncService", repo)).FileCount.Should().Be(5);
+        MigrationCompanions.Copy(new ClonedSource("RidderSyncService", repo), destination, new DateTime(2026, 12, 8), null, new Dictionary<string, string>());
+
+        Directory.EnumerateFiles(destination).Select(Path.GetFileName)
+            .Where(n => n!.Equals("ARCHIVE.md", StringComparison.OrdinalIgnoreCase)).Should().Equal("ARCHIVE.md");
+    }
+
     /// <summary>A C# repository as cloned: its own .gitignore, a pipeline file and folder, and a .git folder.</summary>
     private string Source()
     {

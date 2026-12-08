@@ -78,10 +78,11 @@
                                         @if (row.RepositoryUrl is { } url)
                                         {
                                             <a class="u-nowrap" href="@url" target="_blank" rel="noopener">@row.RepositoryFullName</a>
-                                        }
-                                        @foreach (var companion in row.CompanionRepositories ?? [])
-                                        {
-                                            <div><a class="u-nowrap" href="@($"https://github.com/{companion}")" target="_blank" rel="noopener">@companion</a></div>
+                                            @* Companions live beside the main repository, on the same GitHub host (#1827). *@
+                                            @foreach (var companion in row.CompanionRepositories ?? [])
+                                            {
+                                                <div><a class="u-nowrap" href="@(new Uri(new Uri(url), "/" + companion))" target="_blank" rel="noopener">@companion</a></div>
+                                            }
                                         }
                                         else
                                         {

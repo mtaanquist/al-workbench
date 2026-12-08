@@ -69,6 +69,7 @@ public static class MigrationCompanions
         {
             if (isFolder) leftBehind.Add(new MigrationLeftBehind(source.RepositoryName, relative + "/", MigrationLeftBehindReason.AzureDevOpsPipeline, count));
             else if (count == 0) leftBehind.Add(new MigrationLeftBehind(source.RepositoryName, relative, MigrationLeftBehindReason.AzureDevOpsPipeline, 1));
+            else if (count < 0) leftBehind.Add(new MigrationLeftBehind(source.RepositoryName, relative, MigrationLeftBehindReason.Link, 1));
             else if (!relative.Equals(MigrationWorkspaceBuilder.ArchiveFile, StringComparison.OrdinalIgnoreCase)) moved++;
         }
         return new MigrationCompanion(repositoryId, source.RepositoryName, moved + 1, leftBehind);
@@ -84,13 +85,18 @@ public static class MigrationCompanions
         Directory.CreateDirectory(destination);
         foreach (var (relative, isFolder, count) in Walk(source.Directory))
         {
-            if (isFolder || count == 0) continue;
+            if (isFolder || count <= 0) continue;
             var to = Path.Combine(destination, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(to)!);
             File.Copy(Path.Combine(source.Directory, relative), to);
         }
-        // The source's own ARCHIVE.md, if it had one, gives way: this one says
+        // The source's own ARCHIVE.md, in any spelling, gives way: this one says
         // where the history went.
+        foreach (var own in Directory.EnumerateFiles(destination, "*", NoLinks)
+                     .Where(f => Path.GetFileName(f).Equals(MigrationWorkspaceBuilder.ArchiveFile, StringComparison.OrdinalIgnoreCase)))
+        {
+            File.Delete(own);
+        }
         File.WriteAllText(
             Path.Combine(destination, MigrationWorkspaceBuilder.ArchiveFile),
             MigrationWorkspaceBuilder.ArchiveText(movedOn, project, [source], commits));
@@ -99,7 +105,8 @@ public static class MigrationCompanions
     /// <summary>
     /// Every file below <paramref name="root"/> outside <c>.git</c>, without
     /// following links: a file that moves has a count of 1, a root pipeline file
-    /// that stays behind 0, and a pipeline folder that stays behind is one entry
+    /// that stays behind 0, a link (never followed, so nothing outside the clone
+    /// is copied) -1, and a pipeline folder that stays behind is one entry
     /// with its file count.
     /// </summary>
     private static IEnumerable<(string Relative, bool IsFolder, int Count)> Walk(string root)
@@ -109,6 +116,11 @@ public static class MigrationCompanions
         while (stack.Count > 0)
         {
             var (dir, relative) = stack.Pop();
+            foreach (var link in Directory.EnumerateFileSystemEntries(dir).Where(IsLink).Order(StringComparer.Ordinal))
+            {
+                var name = Path.GetFileName(link);
+                yield return (relative.Length == 0 ? name : $"{relative}/{name}", false, -1);
+            }
             foreach (var file in Directory.EnumerateFiles(dir, "*", NoLinks).Order(StringComparer.Ordinal))
             {
                 var name = Path.GetFileName(file);
@@ -133,6 +145,12 @@ public static class MigrationCompanions
                 stack.Push((sub, path));
             }
         }
+    }
+
+    private static bool IsLink(string path)
+    {
+        try { return File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     // Azure DevOps pipelines stay behind (decided on #1698); a companion keeps

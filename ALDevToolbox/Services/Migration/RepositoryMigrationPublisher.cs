@@ -341,8 +341,10 @@ public sealed class RepositoryMigrationPublisher
                     "Migration {RunId} moved {Repository} into its own repository {RepoFullName} ({FileCount} files).",
                     job.Id, source.RepositoryName, repository.FullName, fileCount);
             }
-            catch (Exception ex) when (ex is GitStepFailedException or GitHubApiException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
+                // Anything at all: the main repository and its solution exist, and
+                // the run must still be recorded and reported as the success it is.
                 _logger.LogWarning(ex, "Migration {RunId} could not move {Repository} into its own repository.", job.Id, source.RepositoryName);
                 warnings.Add(repository is null
                     ? $"{source.RepositoryName} was not moved: GitHub refused to create {asked.RepositoryName}. Move it to GitHub by hand."
