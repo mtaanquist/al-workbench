@@ -56,7 +56,27 @@
                     @foreach (var ext in analysis.Extensions)
                     {
                         <tr>
-                            <td class="u-nowrap"><Icon Name="folder" Width="14" Height="14" /> @ext.Folder</td>
+                            <td class="u-nowrap">
+                                @if (_editing == ext.Source)
+                                {
+                                    <input @ref="_folderInput" class="input mig__folder-input" value="@_draft"
+                                           @oninput="e => _draft = e.Value?.ToString() ?? string.Empty"
+                                           @onkeydown="e => FolderKeyAsync(e, ext)" @onblur="() => SaveFolderAsync(ext)"
+                                           maxlength="@RepositoryMigrationService.MaxFolderLength" required
+                                           pattern="[\p{L}\p{N}][\p{L}\p{N} ._\-]*"
+                                           aria-label="@($"Folder for {ext.Name}")" />
+                                }
+                                else if (OnRenameFolder.HasDelegate && Preview is { IsMigration: false, Status: MigrationPreviewStatus.Done, MigratedBy: null })
+                                {
+                                    <button type="button" class="btn btn--ghost btn--sm mig__folder-edit" title="Rename the folder" @onclick="() => EditFolder(ext)">
+                                        <Icon Name="folder" Width="14" Height="14" /> @ext.Folder <Icon Name="pencil" Width="14" Height="14" />
+                                    </button>
+                                }
+                                else
+                                {
+                                    <Icon Name="folder" Width="14" Height="14" /> @ext.Folder
+                                }
+                            </td>
                             <td>@ext.Name</td>
                             <td>@ext.Publisher</td>
                             <td class="u-nowrap">@ext.Version</td>
@@ -66,6 +86,10 @@
                 </tbody>
             </table>
         </div>
+        @if (FolderError is { } folderError)
+        {
+            <FieldError Message="@folderError" />
+        }
     }
 
     @if (Preview.Workspace is { } workspace)
@@ -197,6 +221,50 @@
 @code {
     /// <summary>A preview or run with an analysis.</summary>
     [Parameter, EditorRequired] public MigrationPreview Preview { get; set; } = default!;
+
+    /// <summary>
+    /// Called with an extension's <see cref="MigrationExtension.Source"/> and the
+    /// folder name the Admin typed for it (blank for its own name back, #1830).
+    /// Without it the folder names are not editable.
+    /// </summary>
+    [Parameter] public EventCallback<(string Source, string Folder)> OnRenameFolder { get; set; }
+
+    /// <summary>Why the last folder name was refused, shown under the table.</summary>
+    [Parameter] public string? FolderError { get; set; }
+
+    private string? _editing;
+    private string _draft = string.Empty;
+    private ElementReference _folderInput;
+    private bool _focus;
+
+    private void EditFolder(MigrationExtension ext)
+    {
+        _editing = ext.Source;
+        _draft = ext.Folder;
+        _focus = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focus) return;
+        _focus = false;
+        await _folderInput.FocusAsync();
+    }
+
+    private async Task FolderKeyAsync(KeyboardEventArgs e, MigrationExtension ext)
+    {
+        if (e.Key == "Enter") await SaveFolderAsync(ext);
+        else if (e.Key == "Escape") _editing = null;
+    }
+
+    private async Task SaveFolderAsync(MigrationExtension ext)
+    {
+        if (_editing != ext.Source) return; // Enter already saved it; this is the blur that follows
+        _editing = null;
+        var folder = _draft.Trim();
+        if (folder == ext.Folder) return;
+        await OnRenameFolder.InvokeAsync((ext.Source, folder));
+    }
 
     private static string LeftBehindLabel(MigrationLeftBehindReason reason) => reason switch
     {

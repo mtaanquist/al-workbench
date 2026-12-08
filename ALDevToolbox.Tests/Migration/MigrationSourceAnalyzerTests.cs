@@ -41,6 +41,24 @@ public sealed class MigrationSourceAnalyzerTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_name_given_on_the_preview_replaces_the_one_from_the_source_and_feeds_the_clash_check()
+    {
+        var single = _temp.Sub("single");
+        WriteApp(single, BaseId, "CRONUS Base");
+        var workspace = _temp.Sub("workspace");
+        WriteApp(Path.Combine(workspace, "Payroll"), PayrollId, "CRONUS Payroll");
+        ClonedSource[] sources = [new("cronus-base", single), new("cronus-payroll", workspace)];
+
+        var renamed = MigrationSourceAnalyzer.Analyze(sources, new Dictionary<string, string> { ["cronus-base"] = "Core" });
+        renamed.Extensions.Select(e => (e.Folder, e.Source)).Should().Equal(("Core", "cronus-base"), ("Payroll", "cronus-payroll/Payroll"));
+        renamed.CanMigrate.Should().BeTrue();
+
+        var clash = MigrationSourceAnalyzer.Analyze(sources, new Dictionary<string, string> { ["cronus-base"] = "payroll" });
+        clash.CanMigrate.Should().BeFalse("two extensions would go into one folder");
+        clash.Findings.Should().ContainSingle(f => f.Severity == MigrationFindingSeverity.Blocking && f.Message.Contains("\"payroll\""));
+    }
+
+    [Fact]
     public void Tooling_folders_are_not_searched_for_extensions()
     {
         var repo = _temp.Sub("repo");

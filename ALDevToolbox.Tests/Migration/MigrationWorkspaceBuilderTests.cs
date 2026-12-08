@@ -291,6 +291,29 @@ public sealed class MigrationWorkspaceBuilderTests : IDisposable
         workspace.TemplateFolders.Should().Equal(TemplateBuilder.CoreExtensionPath, "Test");
     }
 
+    [Theory]
+    [InlineData("README.md")]
+    [InlineData("archive.md")]
+    public async Task A_moved_folder_named_like_a_file_at_the_templates_root_blocks_instead_of_failing(string folder)
+    {
+        await MigrationTestServices.SeedTemplateAsync(_db);
+        var repo = _temp.Sub("cronus-core");
+        WriteApp(repo, BaseId, "CRONUS Core");
+        var sources = new[] { new ClonedSource("cronus-core", repo) };
+        var analysis = MigrationSourceAnalyzer.Analyze(sources, new Dictionary<string, string> { ["cronus-core"] = folder });
+
+        MigrationWorkspace workspace;
+        await using (var ctx = _db.NewContext())
+        {
+            workspace = await MigrationTestServices.NewBuilder(_db, ctx).BuildAsync(
+                MigrationTestServices.Target(), sources, analysis,
+                new Dictionary<string, string>(), Path.Combine(_temp.Path, "out"), null, CancellationToken.None);
+        }
+
+        workspace.CanMigrate.Should().BeFalse();
+        workspace.Findings.Should().ContainSingle(f => f.Severity == MigrationFindingSeverity.Blocking && f.Message.Contains(folder));
+    }
+
     private static List<string> Files(string root) => Directory
         .EnumerateFiles(root, "*", SearchOption.AllDirectories)
         .Select(f => Path.GetRelativePath(root, f).Replace('\\', '/'))

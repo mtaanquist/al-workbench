@@ -113,6 +113,58 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Folder_names_given_on_the_preview_go_to_the_run_trimmed_and_blank_ones_dropped()
+    {
+        await SeedUserWithTokenAsync();
+        var target = Cronus with
+        {
+            FolderNames = new Dictionary<string, string> { ["cronus-payroll"] = "  Core ", ["cronus-base/App"] = " " },
+        };
+
+        var preview = await NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r2"], target);
+
+        preview.FolderNames.Should().BeEquivalentTo(new Dictionary<string, string> { ["cronus-payroll"] = "Core" });
+        _queue.Reader.TryRead(out var job).Should().BeTrue();
+        job!.Target.FolderNames.Should().BeEquivalentTo(new Dictionary<string, string> { ["cronus-payroll"] = "Core" });
+    }
+
+    [Theory]
+    [InlineData("Sales/Core")]
+    [InlineData(".github")]
+    [InlineData("Core.")]
+    [InlineData("CON")]
+    [InlineData("nul.txt")]
+    [InlineData("Core:1")]
+    public async Task A_folder_name_that_is_not_one_plain_folder_is_refused_under_the_folder_field(string folder)
+    {
+        await SeedUserWithTokenAsync();
+        var target = Cronus with { FolderNames = new Dictionary<string, string> { ["cronus-payroll"] = folder } };
+
+        var act = () => NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r2"], target);
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors.Should().ContainKey(RepositoryMigrationService.FolderField);
+    }
+
+    [Fact]
+    public async Task A_folder_name_longer_than_the_limit_is_refused()
+    {
+        await SeedUserWithTokenAsync();
+        var target = Cronus with
+        {
+            FolderNames = new Dictionary<string, string> { ["cronus-payroll"] = new string('a', RepositoryMigrationService.MaxFolderLength + 1) },
+        };
+
+        var act = () => NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r2"], target);
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryMigrationService.FolderField].Should().Contain(RepositoryMigrationService.MaxFolderLength.ToString());
+    }
+
+    [Fact]
     public async Task No_repository_chosen_is_refused()
     {
         await SeedUserWithTokenAsync();

@@ -36,6 +36,12 @@ public sealed class RepositoryMigrationService
     /// <summary>Field key for errors about the customer's short name.</summary>
     public const string ShortNameField = "ShortName";
 
+    /// <summary>Field key for errors about a folder name given on the preview (#1830).</summary>
+    public const string FolderField = "FolderNames";
+
+    /// <summary>The longest folder name the preview accepts for a moved extension.</summary>
+    public const int MaxFolderLength = 100;
+
     /// <summary>Field key for errors about the solution that already has the customer's name.</summary>
     public const string SolutionField = "ReplaceSolution";
 
@@ -363,6 +369,18 @@ public sealed class RepositoryMigrationService
         {
             errors[CustomerField] = "Enter the customer's name, for example CRONUS A/S.";
         }
+        var folderNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (source, raw) in input.FolderNames ?? new Dictionary<string, string>())
+        {
+            var name = (raw ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(source) || name.Length == 0) continue; // blank puts the folder back to its own name
+            if (FolderProblem(name) is { } problem)
+            {
+                errors[FolderField] = problem;
+                break;
+            }
+            folderNames[source] = name;
+        }
         if (errors.Count > 0) throw new PlanValidationException(errors);
 
         var versions = await _versions.GetActiveAsync(ct: ct);
@@ -407,7 +425,40 @@ public sealed class RepositoryMigrationService
         }
 
         return new MigrationTarget(template.Key, template.Name, customer, input.AddTemplateExtensions, plan,
-            await ProductionVersionAsync(customer, ct));
+            await ProductionVersionAsync(customer, ct))
+        {
+            FolderNames = folderNames,
+        };
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex FolderPattern =
+        new(@"^[\p{L}\p{N}][\p{L}\p{N} ._-]*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> ReservedFolderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>
+    /// Why <paramref name="name"/> can't be a moved extension's folder, or null
+    /// when it can: one folder (no slashes), starting with a letter or digit, of
+    /// letters, digits, spaces, dots, dashes and underscores, and a name Windows
+    /// accepts too, since the team clones the repository there.
+    /// </summary>
+    internal static string? FolderProblem(string name)
+    {
+        if (name.Length > MaxFolderLength) return $"A folder name can be at most {MaxFolderLength} characters.";
+        if (ReservedFolderNames.Contains(name.Split('.')[0].TrimEnd()))
+        {
+            return $"\"{name}\" is a name Windows keeps for itself, so the folder could not be cloned there. Choose another.";
+        }
+        if (!FolderPattern.IsMatch(name) || name.EndsWith('.'))
+        {
+            return $"\"{name}\" can't be a folder name. Start with a letter or digit, and use only letters, digits, spaces, dots, dashes and underscores.";
+        }
+        return null;
     }
 
     /// <summary>
@@ -579,8 +630,13 @@ public sealed record RepositoryMigrationHistoryPage(IReadOnlyList<RepositoryMigr
 /// <summary>What the Admin chose to move the repositories into, as the page sends it.</summary>
 /// <param name="ShortName">Optional short form of the customer's name, as on New Workspace.</param>
 /// <param name="AddTemplateExtensions">Whether the template's own extensions and modules come along too.</param>
+/// <param name="FolderNames">
+/// Folder names the Admin gave moved extensions on the preview, by
+/// <see cref="MigrationExtension.Source"/> (#1830). A blank name puts the folder back to its own.
+/// </param>
 public sealed record MigrationTargetInput(
     string? TemplateKey,
     string? CustomerName,
     string? ShortName = null,
-    bool AddTemplateExtensions = false);
+    bool AddTemplateExtensions = false,
+    IReadOnlyDictionary<string, string>? FolderNames = null);
