@@ -261,14 +261,20 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         Create().HasAttribute("disabled").Should().BeFalse("locking is off by default");
         step.Markup.Should().NotContain("rename them");
 
-        step.FindAll("input[type=checkbox]")[2].Change(true);
+        AngleSharp.Dom.IElement LockSwitch() =>
+            step.FindAll("label.switch").Single(l => l.TextContent.Contains("Lock the Azure DevOps")).QuerySelector("input")!;
+        LockSwitch().Change(true);
 
-        step.WaitForAssertion(() => step.Markup.Should().Contain("Manage permissions").And.Contain("cronus-base"));
+        // The check runs off the event: wait for the render that finishes it, not just the first one.
+        step.WaitForAssertion(() =>
+        {
+            step.Markup.Should().Contain("Manage permissions").And.Contain("cronus-base").And.NotContain("Checking your access");
+            Create().HasAttribute("disabled").Should().BeTrue("a lock that would fail is said before anything is created");
+        });
         step.Markup.Should().Contain("Also rename them, e.g. cronus-base to cronus-base-ARCHIVED");
-        Create().HasAttribute("disabled").Should().BeTrue("a lock that would fail is said before anything is created");
 
-        step.FindAll("input[type=checkbox]")[2].Change(false);
-        Create().HasAttribute("disabled").Should().BeFalse();
+        LockSwitch().Change(false);
+        step.WaitForAssertion(() => Create().HasAttribute("disabled").Should().BeFalse());
         ado.Requests.Should().NotContain(r => r.Method != HttpMethod.Get);
     }
 
