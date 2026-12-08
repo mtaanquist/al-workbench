@@ -32,6 +32,13 @@ public sealed record MigrationTarget(
     /// template again, so an edit to the template in between is not picked up.
     /// </summary>
     internal MigrationWorkspaceBuilder.MigrationTemplate? Template { get; init; }
+
+    /// <summary>
+    /// The folder names the Admin gave moved extensions on the preview, by
+    /// <see cref="MigrationExtension.Source"/> (#1830). Validated by
+    /// <see cref="RepositoryMigrationService"/>; empty when none were renamed.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> FolderNames { get; init; } = new Dictionary<string, string>();
 }
 
 /// <summary>Why a source file is not in the new workspace.</summary>
@@ -191,6 +198,25 @@ public sealed class MigrationWorkspaceBuilder
             if (extension.Id != Guid.Empty) standIns[extension.Id] = moved;
             findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, moved.RepositoryName,
                 $"The template's extension \"{extension.Name}\" is left out: the moved extension \"{moved.Name}\" in \"{moved.Folder}\" takes its place."));
+        }
+
+        // A moved extension's folder (renamed on the preview, #1830, or a repository's
+        // own name) can't take a name the template uses for something other than an
+        // extension at the workspace's root: README.md, the .code-workspace file, a folder.
+        var templateRoots = template.Files.Keys.Concat(template.Directories)
+            .Select(p => p.Split('/')[0])
+            .Append(ArchiveFile)
+            .Where(p => !templateFolders.Contains(p, StringComparer.OrdinalIgnoreCase))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var taken = analysis.Extensions.Where(e => templateRoots.Contains(e.Folder)).ToList();
+        if (taken.Count > 0)
+        {
+            foreach (var extension in taken)
+            {
+                findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, extension.RepositoryName,
+                    $"{extension.Name} would go into \"{extension.Folder}\", which the template already uses at the root of the repository. Click its folder name to rename it."));
+            }
+            return new MigrationWorkspace(target.TemplateName, keptTemplateFolders, [], [], [], findings, 0);
         }
 
         // The template's files, less the parts rebuilt below and its own extensions unless asked for.

@@ -11,7 +11,7 @@ public sealed record ClonedSource(string RepositoryName, string Directory, strin
 /// <summary>An extension found in a source repository, and where it would go.</summary>
 /// <param name="RepositoryName">The repository it came from.</param>
 /// <param name="SourcePath">Its folder inside that repository, with forward slashes; empty for the repository's root.</param>
-/// <param name="Folder">The folder it gets in the new workspace.</param>
+/// <param name="Folder">The folder it gets in the new workspace: the Admin's name for it when they gave one (#1830).</param>
 public sealed record MigrationExtension(
     string RepositoryName,
     string SourcePath,
@@ -19,7 +19,15 @@ public sealed record MigrationExtension(
     string Id,
     string Name,
     string Publisher,
-    string Version);
+    string Version)
+{
+    /// <summary>
+    /// Where it is in the sources, as <c>repository</c> or <c>repository/path</c>:
+    /// the key a renamed folder is kept under, since it stays the same when the
+    /// folder name changes.
+    /// </summary>
+    public string Source => SourcePath.Length == 0 ? RepositoryName : $"{RepositoryName}/{SourcePath}";
+}
 
 /// <summary>How much a finding matters to the run.</summary>
 public enum MigrationFindingSeverity
@@ -81,8 +89,14 @@ public static class MigrationSourceAnalyzer
         CommentHandling = JsonCommentHandling.Skip,
     };
 
-    /// <summary>Reads every source in <paramref name="sources"/> and returns what a migration of all of them would move.</summary>
-    public static MigrationSourceAnalysis Analyze(IReadOnlyList<ClonedSource> sources)
+    /// <summary>
+    /// Reads every source in <paramref name="sources"/> and returns what a migration
+    /// of all of them would move. <paramref name="folderNames"/> holds the folder
+    /// names the Admin gave, by <see cref="MigrationExtension.Source"/> (#1830);
+    /// the rest keep the name of their folder, or of their repository.
+    /// </summary>
+    public static MigrationSourceAnalysis Analyze(
+        IReadOnlyList<ClonedSource> sources, IReadOnlyDictionary<string, string>? folderNames = null)
     {
         var extensions = new List<MigrationExtension>();
         var findings = new List<MigrationFinding>();
@@ -115,6 +129,7 @@ public static class MigrationSourceAnalyzer
                 var m = manifest.Value.Manifest;
                 var folder = relative.Length == 0 ? source.RepositoryName : Path.GetFileName(relative);
                 var extension = new MigrationExtension(source.RepositoryName, relative, folder, m.Id, m.Name, m.Publisher, m.Version);
+                if (folderNames?.GetValueOrDefault(extension.Source) is { Length: > 0 } renamed) extension = extension with { Folder = renamed };
                 extensions.Add(extension);
                 dependencies.Add((extension, manifest.Value.Dependencies));
                 found++;
@@ -141,8 +156,7 @@ public static class MigrationSourceAnalyzer
         foreach (var clash in extensions.GroupBy(e => e.Folder, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
         {
             findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, null,
-                $"{Describe(clash)} would all go into the folder \"{clash.Key}\". Rename one of the folders in its "
-                + "repository, then preview again."));
+                $"{Describe(clash)} would all go into the folder \"{clash.Key}\". Click a folder name below to rename it."));
         }
 
         foreach (var duplicate in extensions.GroupBy(e => NormalizeId(e.Id)).Where(g => g.Count() > 1))
