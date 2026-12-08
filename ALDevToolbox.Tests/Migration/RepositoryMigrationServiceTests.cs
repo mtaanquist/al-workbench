@@ -261,6 +261,24 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_repository_renamed_in_azure_devops_since_the_preview_is_refused()
+    {
+        await SeedUserWithTokenAsync();
+        var preview = await NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r1"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReady(preview.Id);
+
+        var renamed = Listing.Replace("\"cronus-base\"", "\"cronus-core\"");
+        var act = () => NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, renamed))
+            .StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as"));
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryMigrationService.RepositoryField].Should().Contain("cronus-core was renamed").And.Contain("Preview again");
+        _queue.Reader.TryRead(out _).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task A_ready_preview_is_refused_on_the_request_while_github_is_not_set_up()
     {
         await SeedUserWithTokenAsync();

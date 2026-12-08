@@ -315,6 +315,28 @@ public sealed class MigrationWorkspaceBuilderTests : IDisposable
     }
 
     [Fact]
+    public async Task A_folder_name_typed_back_to_its_own_still_stands_in_for_the_template_extension()
+    {
+        await MigrationTestServices.SeedTemplateAsync(_db, WithTestApp);
+        var repo = _temp.Sub("cronus-core");
+        WriteApp(Path.Combine(repo, TemplateBuilder.CoreExtensionPath), SalesId, "CRONUS Sales");
+        var typed = new Dictionary<string, string> { [$"cronus-core/{TemplateBuilder.CoreExtensionPath}"] = TemplateBuilder.CoreExtensionPath.ToLowerInvariant() };
+        var sources = new[] { new ClonedSource("cronus-core", repo) };
+        var analysis = MigrationSourceAnalyzer.Analyze(sources, typed);
+
+        MigrationWorkspace workspace;
+        await using (var ctx = _db.NewContext())
+        {
+            workspace = await MigrationTestServices.NewBuilder(_db, ctx).BuildAsync(
+                MigrationTestServices.Target(addTemplateExtensions: true) with { FolderNames = typed }, sources, analysis,
+                new Dictionary<string, string>(), Path.Combine(_temp.Path, "out"), null, CancellationToken.None);
+        }
+
+        workspace.CanMigrate.Should().BeTrue();
+        workspace.TemplateFolders.Should().Equal("Test");
+    }
+
+    [Fact]
     public async Task A_folder_renamed_to_a_template_extensions_folder_clashes_rather_than_replacing_it()
     {
         await MigrationTestServices.SeedTemplateAsync(_db, WithTestApp);

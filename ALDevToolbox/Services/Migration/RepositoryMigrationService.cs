@@ -194,6 +194,18 @@ public sealed class RepositoryMigrationService
         var target = preview.Target
             ?? throw Refuse(RepositoryField, "This preview can't be migrated any more. Preview again, then create the repository from the new preview.");
 
+        var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            RepositoryField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
+        // Folder names chosen on the preview, and the commit check's messages, go
+        // by repository name: one renamed since would quietly lay out differently.
+        var renamed = repositories
+            .Where(r => preview.Repositories.Any(p => string.Equals(p.Id, r.Id, StringComparison.OrdinalIgnoreCase) && p.Name != r.Name))
+            .Select(r => r.Name)
+            .ToList();
+        if (renamed.Count > 0)
+        {
+            throw Refuse(RepositoryField, $"{string.Join(", ", renamed)} was renamed in Azure DevOps since the preview. Preview again.");
+        }
         var clash = await _publisher.FindSolutionClashAsync(target.CustomerName, ct);
         var repositoryName = (input.RepositoryName ?? string.Empty).Trim();
         var request = new MigrationCreateRequest(
@@ -209,18 +221,6 @@ public sealed class RepositoryMigrationService
             input.LockSources && input.RenameSources);
         await _publisher.CheckAsync(target.CustomerName, request, ct);
 
-        var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
-            RepositoryField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
-        // Folder names chosen on the preview, and the commit check's messages, go
-        // by repository name: one renamed since would quietly lay out differently.
-        var renamed = repositories
-            .Where(r => preview.Repositories.Any(p => string.Equals(p.Id, r.Id, StringComparison.OrdinalIgnoreCase) && p.Name != r.Name))
-            .Select(r => r.Name)
-            .ToList();
-        if (renamed.Count > 0)
-        {
-            throw Refuse(RepositoryField, $"{string.Join(", ", renamed)} was renamed in Azure DevOps since the preview. Preview again.");
-        }
         // Said before anything is created, never discovered halfway (#1829).
         if (request.LockSources
             && await _locker.CheckAsync(project,

@@ -161,6 +161,11 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
         var act = () => NewPublisher(ctx, api, _temp.Path).CheckAsync("CRONUS A/S", CompanionRequest(), CancellationToken.None);
 
         await act.Should().NotThrowAsync();
+
+        // Also when it points at a repository of that name moved to another organisation.
+        var moved = WritableApi().On(HttpMethod.Get, $"/repos/{Companion}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson($"someone-else/{CompanionName}"));
+        var elsewhere = () => NewPublisher(ctx, moved, _temp.Path).CheckAsync("CRONUS A/S", CompanionRequest(), CancellationToken.None);
+        await elsewhere.Should().NotThrowAsync();
     }
 
     [Fact]

@@ -166,7 +166,7 @@ public sealed class RepositoryMigrationPublisher
         {
             // GitHub answers a renamed repository's old name with the new one: that name is free.
             if (await _github.GetRepositoryAsync(token, org, companion.RepositoryName, ct) is { } existing
-                && string.Equals(existing.Name, companion.RepositoryName, StringComparison.OrdinalIgnoreCase))
+                && string.Equals(existing.FullName, $"{org}/{companion.RepositoryName}", StringComparison.OrdinalIgnoreCase))
             {
                 errors[RepositoryMigrationService.CompanionField(companion.SourceRepositoryId)] =
                     $"{org} already has a repository called {companion.RepositoryName}. Pick a different name.";
@@ -292,7 +292,9 @@ public sealed class RepositoryMigrationPublisher
         AzureDevOpsLockResult? locked = null;
         if (request.LockSources && ct.IsCancellationRequested)
         {
+            var toLock = SourcesToLock(job, (companionSources ?? []).Select(c => c.RepositoryName).ToHashSet(StringComparer.Ordinal), companions);
             warnings.Add("The Azure DevOps repositories were not locked: the server stopped. Lock them by hand in Azure DevOps.");
+            if (request.RenameSources) warnings.AddRange(MissedRenames(toLock, []));
         }
         else if (request.LockSources)
         {
@@ -342,12 +344,15 @@ public sealed class RepositoryMigrationPublisher
 
         // ARCHIVE.md was pushed linking the archived names, whatever happened to
         // the renames since, so each one that did not happen needs doing by hand.
-        var missed = toLock
-            .Where(r => AzureDevOpsRepositoryLocker.ArchivedName(r.Name) != r.Name && !result.Renamed.Contains(r.Name))
-            .Select(r => $"ARCHIVE.md links {r.Name} as {AzureDevOpsRepositoryLocker.ArchivedName(r.Name)}, so rename it to that in Azure DevOps.")
-            .ToList();
+        var missed = MissedRenames(toLock, result.Renamed);
         return missed.Count == 0 ? result : result with { Warnings = [.. result.Warnings, .. missed] };
     }
+
+    /// <summary>A "rename it by hand" line for each repository ARCHIVE.md links by an archived name it does not have yet.</summary>
+    private static List<string> MissedRenames(IEnumerable<AzureDevOpsRepository> toLock, IReadOnlyCollection<string> renamed) => toLock
+        .Where(r => AzureDevOpsRepositoryLocker.ArchivedName(r.Name) != r.Name && !renamed.Contains(r.Name))
+        .Select(r => $"ARCHIVE.md links {r.Name} as {AzureDevOpsRepositoryLocker.ArchivedName(r.Name)}, so rename it to that in Azure DevOps.")
+        .ToList();
 
     /// <summary>
     /// Gives each repository with no extension that the Admin kept a plain
@@ -724,7 +729,7 @@ public sealed class RepositoryMigrationPublisher
                 Message = message,
                 SourcesLocked = locked is { AllLocked: true },
                 // "Locked and renamed" only when every repository was both.
-                SourcesRenamed = locked is { AllLocked: true, Renamed.Count: > 0 }
+                SourcesRenamed = locked is { AllLocked: true } && (locked.Renamed.Count > 0 || job.Create is { RenameSources: true })
                     && locked.Locked.All(n => locked.Renamed.Contains(n) || AzureDevOpsRepositoryLocker.ArchivedName(n) == n),
             });
             await _db.SaveChangesAsync(ct);

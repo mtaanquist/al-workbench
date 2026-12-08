@@ -190,7 +190,7 @@ public sealed class MigrationWorkspaceBuilder
         var standIns = new Dictionary<Guid, MigrationExtension>();
         foreach (var extension in target.AddTemplateExtensions ? template.Extensions : [])
         {
-            if (StandIn(extension, analysis.Extensions, target.FolderNames) is not { } moved)
+            if (StandIn(extension, analysis.Extensions) is not { } moved)
             {
                 keptTemplateFolders.Add(extension.Folder);
                 continue;
@@ -314,10 +314,9 @@ public sealed class MigrationWorkspaceBuilder
     /// the same app, so it still clashes and says so. A template extension with no
     /// id is never stood in for, since nothing could point its dependants elsewhere.</para>
     /// </summary>
-    private static MigrationExtension? StandIn(
-        WorkspaceExtensionIdentity extension, IReadOnlyList<MigrationExtension> moved, IReadOnlyDictionary<string, string> renamed) =>
+    private static MigrationExtension? StandIn(WorkspaceExtensionIdentity extension, IReadOnlyList<MigrationExtension> moved) =>
         extension.Id == Guid.Empty ? null
-        : moved.FirstOrDefault(m => m.Folder.Equals(extension.Folder, StringComparison.OrdinalIgnoreCase) && !renamed.ContainsKey(m.Source))
+        : moved.FirstOrDefault(m => m.Folder.Equals(extension.Folder, StringComparison.OrdinalIgnoreCase) && !m.IsRenamed)
         ?? moved.FirstOrDefault(m =>
             (extension.Id != Guid.Empty && Guid.TryParse(m.Id, out var id) && id == extension.Id)
             || (m.Name.Trim().Equals(extension.Name.Trim(), StringComparison.OrdinalIgnoreCase)

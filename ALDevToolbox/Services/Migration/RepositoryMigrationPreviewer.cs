@@ -151,7 +151,7 @@ public sealed class RepositoryMigrationPreviewer
                 .Select(c => MigrationCompanions.Read(ids.GetValueOrDefault(c.RepositoryName) ?? c.RepositoryName, c))
                 .ToList();
             var alSources = cloned.Where(c => !companionNames.Contains(c.RepositoryName)).ToList();
-            analysis = analysis with { Findings = analysis.Findings.Concat(companionSources.SelectMany(MigrationCompanions.Warnings)).ToList() };
+            analysis = analysis with { Findings = analysis.Findings.Concat(cloned.SelectMany(MigrationCompanions.Warnings)).ToList() };
 
             // The workspace is only worth building once the sources are sound:
             // a folder clash or a duplicate id would make it wrong.

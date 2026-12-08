@@ -281,8 +281,9 @@ extensions'. So it moves into a plain repository of its own that sorts next to t
 - **The preview** lists the companions with their file count instead of listing their files as
   left behind, and they stay out of the main repository's `ARCHIVE.md` and commit message. Their
   Azure DevOps pipeline files are listed as left behind. The 100 MB rule and the "main has not
-  moved since the preview" rule apply to them like to any source. A companion using Git
-  submodules or Git LFS gets a warning: the plain copy carries neither.
+  moved since the preview" rule apply to them like to any source. Any source using Git
+  submodules or Git LFS (from its root `.gitattributes`) gets a warning: a plain copy carries
+  neither.
 - **Step 5** offers each companion as "Move ... to its own repository", on by default (the Admin
   ticked it), with a name that follows the main repository's name plus the source's in kebab
   case (`abj-core` and `abj-core-ridder-sync-service`, or `abj-core-companion` when the source's
