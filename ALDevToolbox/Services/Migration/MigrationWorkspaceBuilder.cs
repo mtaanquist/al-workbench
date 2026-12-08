@@ -169,23 +169,10 @@ public sealed class MigrationWorkspaceBuilder
     {
         Directory.CreateDirectory(destination);
         var template = target.Template ?? await GenerateTemplateAsync(target.Plan, ct);
-        var findings = new List<MigrationFinding>();
-        var migratedFolders = analysis.Extensions.Select(e => e.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var templateFolders = template.Extensions.Select(e => e.Folder).ToList();
-        var keptTemplateFolders = target.AddTemplateExtensions ? templateFolders : [];
-
-        foreach (var clash in keptTemplateFolders.Where(migratedFolders.Contains))
-        {
-            findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, null,
-                $"The template's own extension and a moved extension would both go into the folder \"{clash}\". "
-                + "Rename the folder in its repository, or leave the template's extensions out."));
-        }
-
-        if (findings.Count > 0)
-        {
-            // Two extensions in one folder cannot be built; say so and stop.
-            return new MigrationWorkspace(target.TemplateName, keptTemplateFolders, [], [], [], findings, 0);
-        }
+        var keptTemplateFolders = target.AddTemplateExtensions
+            ? template.Extensions.Where(e => !AlreadyMoved(e, analysis.Extensions)).Select(e => e.Folder).ToList()
+            : [];
 
         // The template's files, less the parts rebuilt below and its own extensions unless asked for.
         var dropped = templateFolders.Except(keptTemplateFolders, StringComparer.OrdinalIgnoreCase).ToList();
@@ -263,9 +250,22 @@ public sealed class MigrationWorkspaceBuilder
                 .OrderBy(l => l.RepositoryName, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(l => l.Path, StringComparer.OrdinalIgnoreCase)
                 .ToList(),
-            findings,
+            [],
             fileCount);
     }
+
+    /// <summary>
+    /// Whether a moved extension already stands in for the template's extension
+    /// <paramref name="extension"/> (#1826): it would go into the same folder, or
+    /// has the same app id or name. The template's copy is then left out rather
+    /// than blocking the migration, since the moved one is the customer's real
+    /// version of it.
+    /// </summary>
+    private static bool AlreadyMoved(WorkspaceExtensionIdentity extension, IReadOnlyList<MigrationExtension> moved) =>
+        moved.Any(m =>
+            m.Folder.Equals(extension.Folder, StringComparison.OrdinalIgnoreCase)
+            || (extension.Id != Guid.Empty && Guid.TryParse(m.Id, out var id) && id == extension.Id)
+            || m.Name.Trim().Equals(extension.Name.Trim(), StringComparison.OrdinalIgnoreCase));
 
     // ===== The template =====
 

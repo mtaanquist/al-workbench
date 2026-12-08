@@ -195,7 +195,7 @@ public sealed class MigrationWorkspaceBuilderTests : IDisposable
     }
 
     [Fact]
-    public async Task The_templates_own_extensions_come_along_when_asked_and_a_clash_with_them_blocks()
+    public async Task A_template_extension_whose_folder_a_moved_extension_already_has_is_left_out()
     {
         await MigrationTestServices.SeedTemplateAsync(_db);
         var repo = _temp.Sub("cronus-core");
@@ -213,9 +213,53 @@ public sealed class MigrationWorkspaceBuilderTests : IDisposable
                 new Dictionary<string, string>(), destination, null, CancellationToken.None);
         }
 
-        workspace.TemplateFolders.Should().Equal("Core");
-        workspace.CanMigrate.Should().BeFalse();
-        workspace.Findings.Should().ContainSingle(f => f.Severity == MigrationFindingSeverity.Blocking && f.Message.Contains("\"Core\""));
+        workspace.CanMigrate.Should().BeTrue();
+        workspace.Findings.Should().BeEmpty();
+        workspace.TemplateFolders.Should().NotContain("Core", "the moved Core stands in for the template's");
+        var core = JsonNode.Parse(File.ReadAllText(Path.Combine(destination, "Core", "app.json")))!;
+        core["id"]!.GetValue<string>().Should().Be(BaseId);
+
+        await using (var ctx = _db.NewContext())
+        {
+            var config = await new WorkspaceConfigService(ctx).ParseAsync(File.ReadAllText(Path.Combine(destination, "workspace.aldt.toml")));
+            config.Extensions.Where(e => e.Folder.Equals("Core", StringComparison.OrdinalIgnoreCase))
+                .Should().ContainSingle().Which.Kind.Should().Be(WorkspaceExtensionIdentity.MigratedKind);
+        }
+    }
+
+    [Fact]
+    public async Task A_template_extension_a_moved_extension_already_has_by_name_is_left_out_and_the_rest_come_along()
+    {
+        await MigrationTestServices.SeedTemplateAsync(_db);
+        // A moved extension named like the template's first one, in a folder of its own.
+        WorkspaceExtensionIdentity first;
+        IReadOnlyList<string> allTemplateFolders;
+        await using (var ctx = _db.NewContext())
+        {
+            var template = await MigrationTestServices.NewBuilder(_db, ctx)
+                .GenerateTemplateAsync(MigrationTestServices.Target().Plan, CancellationToken.None);
+            template.Extensions.Should().NotBeEmpty();
+            first = template.Extensions[0];
+            allTemplateFolders = template.Extensions.Select(e => e.Folder).ToList();
+        }
+        var repo = _temp.Sub("cronus-legacy");
+        WriteApp(Path.Combine(repo, "Legacy"), BaseId, first.Name.ToUpperInvariant());
+        var sources = new[] { new ClonedSource("cronus-legacy", repo) };
+        var analysis = MigrationSourceAnalyzer.Analyze(sources);
+        var destination = Path.Combine(_temp.Path, "out");
+
+        MigrationWorkspace workspace;
+        await using (var ctx = _db.NewContext())
+        {
+            workspace = await MigrationTestServices.NewBuilder(_db, ctx).BuildAsync(
+                MigrationTestServices.Target(addTemplateExtensions: true), sources, analysis,
+                new Dictionary<string, string>(), destination, null, CancellationToken.None);
+        }
+
+        workspace.CanMigrate.Should().BeTrue();
+        workspace.TemplateFolders.Should().Equal(allTemplateFolders.Where(f => f != first.Folder));
+        Directory.Exists(Path.Combine(destination, first.Folder)).Should().BeFalse();
+        Directory.Exists(Path.Combine(destination, "Legacy")).Should().BeTrue();
     }
 
     private static List<string> Files(string root) => Directory
