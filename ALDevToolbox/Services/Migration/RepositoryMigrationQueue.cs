@@ -67,8 +67,15 @@ public sealed record MigrationPreview(
     MigrationCreateRequest? Create = null,
     MigrationOutcome? Outcome = null,
     string? Stage = null,
-    Guid? MigratedBy = null)
+    Guid? MigratedBy = null,
+    IReadOnlyList<MigrationCompanion>? Companions = null)
 {
+    /// <summary>
+    /// The chosen repositories with no extension, each of which can get a
+    /// repository of its own (#1827). Empty until the preview is done.
+    /// </summary>
+    public IReadOnlyList<MigrationCompanion> CompanionRepositories => Companions ?? [];
+
     /// <summary>
     /// True for a migration run rather than a preview: it reads the sources again
     /// and then creates the repository (#1701).
@@ -225,16 +232,26 @@ public sealed class RepositoryMigrationQueue : JobQueue<MigrationPreviewJob>
                 .ToList(),
         });
 
-    internal void MarkDone(Guid id, MigrationSourceAnalysis analysis, MigrationWorkspace? workspace = null, MigrationTarget? target = null) =>
-        Update(id, p => p with { Status = MigrationPreviewStatus.Done, Analysis = analysis, Workspace = workspace, Stage = null, Target = target });
+    internal void MarkDone(
+        Guid id, MigrationSourceAnalysis analysis, MigrationWorkspace? workspace = null, MigrationTarget? target = null,
+        IReadOnlyList<MigrationCompanion>? companions = null) =>
+        Update(id, p => p with
+        {
+            Status = MigrationPreviewStatus.Done, Analysis = analysis, Workspace = workspace, Stage = null, Target = target, Companions = companions,
+        });
 
     /// <summary>What a migration run is doing now, for the page's status line.</summary>
     internal void SetStage(Guid id, string stage) =>
         Update(id, p => p with { Stage = stage });
 
     /// <summary>A migration run that created the repository.</summary>
-    internal void MarkMigrated(Guid id, MigrationSourceAnalysis analysis, MigrationWorkspace workspace, MigrationOutcome outcome) =>
-        Update(id, p => p with { Status = MigrationPreviewStatus.Done, Analysis = analysis, Workspace = workspace, Outcome = outcome, Stage = null });
+    internal void MarkMigrated(
+        Guid id, MigrationSourceAnalysis analysis, MigrationWorkspace workspace, MigrationOutcome outcome,
+        IReadOnlyList<MigrationCompanion>? companions = null) =>
+        Update(id, p => p with
+        {
+            Status = MigrationPreviewStatus.Done, Analysis = analysis, Workspace = workspace, Outcome = outcome, Stage = null, Companions = companions,
+        });
 
     internal void MarkFailed(Guid id, string error) =>
         Update(id, p => p with { Status = MigrationPreviewStatus.Failed, Error = error, Stage = null });
