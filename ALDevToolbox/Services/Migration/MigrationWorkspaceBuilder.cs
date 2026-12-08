@@ -176,21 +176,21 @@ public sealed class MigrationWorkspaceBuilder
         Directory.CreateDirectory(destination);
         var template = target.Template ?? await GenerateTemplateAsync(target.Plan, ct);
         var findings = new List<MigrationFinding>();
-        var migratedFolders = analysis.Extensions.Select(e => e.Folder).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var templateFolders = template.Extensions.Select(e => e.Folder).ToList();
-        var keptTemplateFolders = target.AddTemplateExtensions ? templateFolders : [];
-
-        foreach (var clash in keptTemplateFolders.Where(migratedFolders.Contains))
+        var keptTemplateFolders = new List<string>();
+        // A template extension a moved one stands in for, by its generated id: the
+        // kept template extensions that depend on it are pointed at the moved one.
+        var standIns = new Dictionary<Guid, MigrationExtension>();
+        foreach (var extension in target.AddTemplateExtensions ? template.Extensions : [])
         {
-            findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, null,
-                $"The template's own extension and a moved extension would both go into the folder \"{clash}\". "
-                + "Rename the folder in its repository, or leave the template's extensions out."));
-        }
-
-        if (findings.Count > 0)
-        {
-            // Two extensions in one folder cannot be built; say so and stop.
-            return new MigrationWorkspace(target.TemplateName, keptTemplateFolders, [], [], [], findings, 0);
+            if (StandIn(extension, analysis.Extensions) is not { } moved)
+            {
+                keptTemplateFolders.Add(extension.Folder);
+                continue;
+            }
+            if (extension.Id != Guid.Empty) standIns[extension.Id] = moved;
+            findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, moved.RepositoryName,
+                $"The template's extension \"{extension.Name}\" is left out: the moved extension \"{moved.Name}\" in \"{moved.Folder}\" takes its place."));
         }
 
         // The template's files, less the parts rebuilt below and its own extensions unless asked for.
@@ -208,7 +208,7 @@ public sealed class MigrationWorkspaceBuilder
                 rootFiles.Add(path); // rewritten below
                 continue;
             }
-            Write(Under(destination, path), content);
+            Write(Under(destination, path), standIns.Count > 0 && IsAppJson(path) ? RepointDependencies(content, standIns) : content);
             if (!path.Contains('/')) rootFiles.Add(path);
         }
 
@@ -271,6 +271,53 @@ public sealed class MigrationWorkspaceBuilder
                 .ToList(),
             findings,
             fileCount);
+    }
+
+    /// <summary>
+    /// The moved extension that already stands in for the template's extension
+    /// <paramref name="extension"/>, if any (#1826): it goes into the same folder,
+    /// has the same app id, or has the same name and publisher. The template's
+    /// copy is then left out rather than blocking the migration, since the moved
+    /// one is the customer's real version of it.
+    /// </summary>
+    private static MigrationExtension? StandIn(WorkspaceExtensionIdentity extension, IReadOnlyList<MigrationExtension> moved) =>
+        moved.FirstOrDefault(m => m.Folder.Equals(extension.Folder, StringComparison.OrdinalIgnoreCase))
+        ?? moved.FirstOrDefault(m =>
+            (extension.Id != Guid.Empty && Guid.TryParse(m.Id, out var id) && id == extension.Id)
+            || (m.Name.Trim().Equals(extension.Name.Trim(), StringComparison.OrdinalIgnoreCase)
+                && m.Publisher.Trim().Equals(extension.Publisher.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    private static bool IsAppJson(string path) =>
+        path.EndsWith("/" + AppJsonManifestParser.FileName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Points a kept template extension's dependencies on a left-out template
+    /// extension at the moved extension that took its place, so the workspace
+    /// still compiles. Left as it was when it does not parse.
+    /// </summary>
+    private static byte[] RepointDependencies(byte[] content, IReadOnlyDictionary<Guid, MigrationExtension> standIns)
+    {
+        if (MigrationAppJson.Parse(Encoding.UTF8.GetString(content)) is not { } json
+            || json["dependencies"] is not JsonArray dependencies)
+        {
+            return content;
+        }
+        var changed = false;
+        foreach (var dependency in dependencies.OfType<JsonObject>())
+        {
+            if (dependency["id"] is not JsonValue value || !value.TryGetValue<string>(out var raw)
+                || !Guid.TryParse(raw, out var id) || !standIns.TryGetValue(id, out var moved))
+            {
+                continue;
+            }
+            dependency["id"] = moved.Id;
+            dependency["name"] = moved.Name;
+            dependency["publisher"] = moved.Publisher;
+            // The version stays the template's minimum: the moved app may carry
+            // none, and any version of it satisfies the lowest one.
+            changed = true;
+        }
+        return changed ? Encoding.UTF8.GetBytes(WorkspaceZipBuilder.WriteJson(json) + "\n") : content;
     }
 
     // ===== The template =====
