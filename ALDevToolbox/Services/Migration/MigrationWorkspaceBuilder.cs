@@ -307,7 +307,8 @@ public sealed class MigrationWorkspaceBuilder
             dependency["id"] = moved.Id;
             dependency["name"] = moved.Name;
             dependency["publisher"] = moved.Publisher;
-            dependency["version"] = moved.Version;
+            // The version stays the template's minimum: the moved app may carry
+            // none, and any version of it satisfies the lowest one.
             changed = true;
         }
         return changed ? Encoding.UTF8.GetBytes(WorkspaceZipBuilder.WriteJson(json) + "\n") : content;
