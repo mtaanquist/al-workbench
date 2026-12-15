@@ -1,0 +1,77 @@
+@*
+    Switches "Record usage per person" on or off from the Usage page, with a
+    confirmation that says what changes for the people in the organisation. The
+    page around it is static, so it reloads once the setting has changed.
+*@
+@rendermode InteractiveServer
+@using ALDevToolbox.Services.Activity
+@inject ActivityService Activity
+@inject NavigationManager Nav
+@inject ILogger<UsageRecordingControl> Logger
+
+@if (Enabled)
+{
+    <button type="button" class="btn btn--sm" @onclick="StopAsync" disabled="@_busy">
+        <Icon Name="circle-pause" Width="14" Height="14" />
+        <span>Stop recording per person</span>
+    </button>
+    <ConfirmDialog @ref="_confirm" Title="Stop recording usage per person?"
+                   ConfirmLabel="Stop and delete" ConfirmButtonClass="btn--danger">
+        <p>
+            Every per-person figure recorded so far is deleted, and nothing about any one
+            person is recorded from now on. Totals for the whole organisation are kept.
+        </p>
+    </ConfirmDialog>
+}
+else
+{
+    <button type="button" class="btn btn--primary" @onclick="StartAsync" disabled="@_busy">
+        <Icon Name="chart-column" Width="16" Height="16" />
+        <span>Record usage per person</span>
+    </button>
+    <ConfirmDialog @ref="_confirm" Title="Record usage per person?"
+                   ConfirmLabel="Start recording" ConfirmButtonClass="btn--primary" HeadIcon="chart-column">
+        <p>
+            From now on, AL Workbench counts which parts each person opens and which AI
+            assistant tools they use, per day. It does not record what they type or search for,
+            which solution, object or file they look at, or how long they spend. Figures are kept for 13 months.
+        </p>
+        <p>
+            Let your colleagues know before you turn this on. Each person can see their own
+            figures under Account.
+        </p>
+    </ConfirmDialog>
+}
+@if (_error is not null)
+{
+    <Alert Tone="AlertTone.Danger"><span>@_error</span></Alert>
+}
+
+@code {
+    [Parameter] public bool Enabled { get; set; }
+
+    private ConfirmDialog? _confirm;
+    private bool _busy;
+    private string? _error;
+
+    private Task StartAsync() => ChangeAsync(true);
+    private Task StopAsync() => ChangeAsync(false);
+
+    private async Task ChangeAsync(bool enabled)
+    {
+        if (_confirm is null || !await _confirm.OpenAsync()) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            await Activity.SetRecordPerPersonAsync(enabled);
+            Nav.NavigateTo(Nav.Uri, forceLoad: true);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not change per-person usage recording.");
+            _error = "The setting could not be saved. Reload the page and try again.";
+            _busy = false;
+        }
+    }
+}

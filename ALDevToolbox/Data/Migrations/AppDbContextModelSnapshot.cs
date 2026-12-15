@@ -4758,6 +4758,41 @@ namespace ALDevToolbox.Data.Migrations
                     b.ToTable("organizations", (string)null);
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.OrganizationActivityDay", b =>
+                {
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date")
+                        .HasColumnName("day");
+
+                    b.Property<short>("Channel")
+                        .HasColumnType("smallint")
+                        .HasColumnName("channel");
+
+                    b.Property<string>("Area")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("area");
+
+                    b.Property<long>("Count")
+                        .HasColumnType("bigint")
+                        .HasColumnName("count");
+
+                    b.Property<DateTime>("LastAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_at");
+
+                    b.HasKey("OrganizationId", "Day", "Channel", "Area");
+
+                    b.HasIndex("Day")
+                        .HasDatabaseName("ix_organization_activity_days_day");
+
+                    b.ToTable("organization_activity_days", (string)null);
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.OrganizationAsset", b =>
                 {
                     b.Property<int>("Id")
@@ -5118,6 +5153,12 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<int>("OrganizationId")
                         .HasColumnType("integer")
                         .HasColumnName("organization_id");
+
+                    b.Property<bool>("RecordUserActivity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("record_user_activity");
 
                     b.Property<bool>("RequireStrongAuth")
                         .HasColumnType("boolean")
@@ -6795,6 +6836,48 @@ namespace ALDevToolbox.Data.Migrations
                     b.HasIndex("OrganizationId");
 
                     b.ToTable("users", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.UserActivityDay", b =>
+                {
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date")
+                        .HasColumnName("day");
+
+                    b.Property<short>("Channel")
+                        .HasColumnType("smallint")
+                        .HasColumnName("channel");
+
+                    b.Property<string>("Area")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("area");
+
+                    b.Property<long>("Count")
+                        .HasColumnType("bigint")
+                        .HasColumnName("count");
+
+                    b.Property<DateTime>("LastAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_at");
+
+                    b.HasKey("OrganizationId", "UserId", "Day", "Channel", "Area");
+
+                    b.HasIndex("Day")
+                        .HasDatabaseName("ix_user_activity_days_day");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_user_activity_days_user_id");
+
+                    b.ToTable("user_activity_days", (string)null);
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.UserExternalLogin", b =>
@@ -9066,6 +9149,17 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("ProjectRepository");
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.OrganizationActivityDay", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Organization");
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.OrganizationAsset", b =>
                 {
                     b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
@@ -9547,6 +9641,25 @@ namespace ALDevToolbox.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Organization");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.UserActivityDay", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Organization");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.UserExternalLogin", b =>

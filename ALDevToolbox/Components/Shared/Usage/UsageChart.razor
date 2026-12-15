@@ -1,0 +1,127 @@
+@*
+    "Active per day" as stacked bars: how many people (or organisations) used AL
+    Workbench each day, split by how - browser only, both, assistant only. Drawn
+    in HTML rather than SVG so the bars stretch with the card while the labels
+    keep their size. Each bar's hover text and the table view below it carry the
+    numbers, so nothing depends on colour alone.
+*@
+@using ALDevToolbox.Services.Activity
+
+@if (Bins.Count == 0 || Bins.All(b => b.Total == 0))
+{
+    <EmptyState Quiet="true" Title="No activity in this period">
+        <Text>Bars appear here as soon as someone opens a page or an assistant makes a call.</Text>
+    </EmptyState>
+}
+else
+{
+    <div class="usage-chart" role="img" aria-label="@AriaLabel()">
+        <div class="usage-chart__axis" aria-hidden="true">
+            @foreach (var tick in _ticks.AsEnumerable().Reverse())
+            {
+                <span style="bottom: @Pct(tick)%">@tick</span>
+            }
+        </div>
+        <div class="usage-chart__plot">
+            @foreach (var tick in _ticks)
+            {
+                <span class="usage-chart__grid" style="bottom: @Pct(tick)%" aria-hidden="true"></span>
+            }
+            <div class="usage-chart__bars">
+                @foreach (var bin in Bins)
+                {
+                    <div class="usage-chart__slot" title="@Tooltip(bin)">
+                        <div class="usage-chart__bar">
+                            @if (bin.McpOnly > 0) { <span class="usage-chart__seg usage-chart__seg--mcp" style="height: @Pct(bin.McpOnly)%"></span> }
+                            @if (bin.Both > 0) { <span class="usage-chart__seg usage-chart__seg--both" style="height: @Pct(bin.Both)%"></span> }
+                            @if (bin.WebOnly > 0) { <span class="usage-chart__seg usage-chart__seg--web" style="height: @Pct(bin.WebOnly)%"></span> }
+                        </div>
+                    </div>
+                }
+            </div>
+            <div class="usage-chart__labels" aria-hidden="true">
+                @for (var i = 0; i < Bins.Count; i++)
+                {
+                    if (i == Bins.Count - 1)
+                    {
+                        <span class="is-end">@(ShowLabel(i) ? Bins[i].Start.ToString(LabelFormat) : "")</span>
+                    }
+                    else
+                    {
+                        <span>@(ShowLabel(i) ? Bins[i].Start.ToString(LabelFormat) : "")</span>
+                    }
+                }
+            </div>
+        </div>
+    </div>
+    <details class="usage-chart__table">
+        <summary>Show as a table</summary>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>@(BinDays == 1 ? "Day" : "Week of")</th>
+                    <th class="data-table__num">Browser only</th>
+                    <th class="data-table__num">Browser and AI assistant</th>
+                    <th class="data-table__num">AI assistant only</th>
+                    <th class="data-table__num">Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var bin in Bins.AsEnumerable().Reverse())
+                {
+                    <tr>
+                        <td>@bin.Start.ToString("ddd d MMM yyyy")</td>
+                        <td class="data-table__num">@bin.WebOnly</td>
+                        <td class="data-table__num">@bin.Both</td>
+                        <td class="data-table__num">@bin.McpOnly</td>
+                        <td class="data-table__num">@bin.Total</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </details>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<UsageBin> Bins { get; set; } = Array.Empty<UsageBin>();
+
+    /// <summary>Days per bar: 1, or 7 on the 12-month range.</summary>
+    [Parameter] public int BinDays { get; set; } = 1;
+
+    /// <summary>What is being counted, plural: "people" or "organisations".</summary>
+    [Parameter] public string Noun { get; set; } = "people";
+
+    private int _max;
+    private List<int> _ticks = new();
+
+    private string LabelFormat => BinDays == 1 ? "d MMM" : "MMM";
+
+    protected override void OnParametersSet()
+    {
+        var top = Bins.Count == 0 ? 0 : Bins.Max(b => b.Total);
+        var step = top <= 5 ? 1 : top <= 10 ? 2 : top <= 25 ? 5 : top <= 50 ? 10 : (int)Math.Ceiling(top / 5.0 / 10) * 10;
+        _max = Math.Max(step, (int)Math.Ceiling(top / (double)step) * step);
+        _ticks = Enumerable.Range(0, _max / step + 1).Select(i => i * step).ToList();
+    }
+
+    private string Pct(int value) =>
+        (_max == 0 ? 0 : value * 100.0 / _max).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    private bool ShowLabel(int i)
+    {
+        if (BinDays == 7)
+        {
+            // One label per month: the first week that starts in it.
+            return i == 0 || Bins[i].Start.Month != Bins[i - 1].Start.Month;
+        }
+        var every = Bins.Count <= 10 ? 1 : 7;
+        return (Bins.Count - 1 - i) % every == 0;
+    }
+
+    private string Tooltip(UsageBin bin) =>
+        $"{(BinDays == 1 ? bin.Start.ToString("ddd d MMM") : "Week of " + bin.Start.ToString("d MMM"))}: "
+        + $"{bin.Total} {Noun} - {bin.WebOnly} browser only, {bin.Both} both, {bin.McpOnly} AI assistant only";
+
+    private string AriaLabel() =>
+        $"Active {Noun} per {(BinDays == 1 ? "day" : "week")}, at most {Bins.Max(b => b.Total)}. Open the table below the chart for each {(BinDays == 1 ? "day" : "week")}.";
+}

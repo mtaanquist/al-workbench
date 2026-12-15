@@ -1,0 +1,14 @@
+@*
+    Says what the three colours of the usage chart, strip and calendar mean.
+    Identity is never colour alone: the chart's bars and the strip's days carry
+    the same words in their hover text.
+*@
+<div class="usage-legend" aria-hidden="@(AriaHidden ? "true" : null)">
+    <span class="usage-legend__item"><i class="usage-swatch usage-swatch--web"></i>Browser only</span>
+    <span class="usage-legend__item"><i class="usage-swatch usage-swatch--both"></i>Browser and AI assistant</span>
+    <span class="usage-legend__item"><i class="usage-swatch usage-swatch--mcp"></i>AI assistant only</span>
+</div>
+
+@code {
+    [Parameter] public bool AriaHidden { get; set; }
+}

@@ -1,0 +1,7 @@
+.usage-calendar { contain: inline-size; display: flex; gap: 3px; overflow-x: auto; padding-bottom: var(--space-1); }
+.usage-calendar__week { display: flex; flex-direction: column; gap: 3px; }
+.usage-calendar__day { display: block; width: 11px; height: 11px; border-radius: 2px; background: var(--surface-sunken); }
+.usage-calendar__day--blank { background: transparent; }
+.usage-calendar__day.is-web { background: var(--chart-1); }
+.usage-calendar__day.is-both { background: var(--chart-3); }
+.usage-calendar__day.is-mcp { background: var(--chart-4); }

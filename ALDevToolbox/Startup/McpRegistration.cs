@@ -84,6 +84,18 @@ public static class McpRegistration
                 var services = request.Services ?? throw new InvalidOperationException("MCP call without request services.");
                 await services.GetRequiredService<ALDevToolbox.Services.Mcp.McpToolGate>().EnsureAvailableAsync(name, ct);
 
+                // Counted for the Usage pages once the call is let through the
+                // tool switch; by name only, never its arguments, and only a name
+                // the catalogue knows, so a client cannot fill the table with
+                // made-up ones (.design/usage.md).
+                var caller = request.User ?? services.GetRequiredService<IHttpContextAccessor>().HttpContext?.User;
+                if (ALDevToolbox.Domain.Tools.McpToolCatalog.Find(name) is not null
+                    && ALDevToolbox.Endpoints.ActivityRecording.TryReadIds(caller, out var usageOrgId, out var usageUserId))
+                {
+                    services.GetRequiredService<ALDevToolbox.Services.Activity.ActivityBuffer>()
+                        .Record(usageOrgId, usageUserId, ALDevToolbox.Domain.Entities.ActivityChannel.Mcp, name);
+                }
+
                 // Step-up governs only the tools that change something.
                 if (ALDevToolbox.Domain.Tools.McpToolCatalog.Find(name) is not { Writes: true, Tool: { } key })
                 {

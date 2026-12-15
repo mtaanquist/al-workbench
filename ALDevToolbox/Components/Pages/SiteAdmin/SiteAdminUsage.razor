@@ -1,0 +1,74 @@
+@page "/site-admin/usage"
+@attribute [Authorize(Roles = HttpOrganizationContext.SiteAdminRole)]
+@using ALDevToolbox.Components.Shared.Usage
+@using ALDevToolbox.Services.Activity
+@inject ActivityService Activity
+
+<PageTitle>Usage · Site administration · AL Workbench</PageTitle>
+
+@*
+    Usage across every organisation, one row per organisation and never per
+    person (.design/usage.md). Recorded for every organisation whatever its
+    own per-person setting, because these counts name nobody.
+*@
+
+<div class="page">
+    <PageHead Title="Usage" Trail="@Trail">
+        <SubtitleContent>How much each organisation uses AL Workbench, in the browser and through AI assistants.</SubtitleContent>
+    </PageHead>
+
+    <UsageTabs Active="UsageTabs.Tab.Overview" Days="@_days" BasePath="/site-admin/usage">
+        <UsageRangeTabs BasePath="/site-admin/usage" Days="@_days" />
+    </UsageTabs>
+
+    @if (_overview is null)
+    {
+        <LoadingBlock />
+    }
+    else
+    {
+    <UsageCues Items="@Cues()" />
+
+    <section class="card">
+        <div class="card__head">
+            <h2 class="card__title">Active organisations per @(_overview.BinDays == 1 ? "day" : "week")</h2>
+            <UsageLegend />
+        </div>
+        <div class="card__body"><UsageChart Bins="@_overview.Bins" BinDays="@_overview.BinDays" Noun="organisations" /></div>
+    </section>
+
+    <section class="card card--flush">
+        <div class="card__head"><h2 class="card__title">Organisations</h2></div>
+        <UsageTable Rows="@_overview.Rows" StripFrom="@_overview.To.AddDays(-(ActivityService.StripDays - 1))" NameHeader="Organisation" />
+    </section>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "days")] public int? Days { get; set; }
+
+    private static readonly IReadOnlyList<Crumb> Trail = new[] { new Crumb("Site administration"), new Crumb("Usage") };
+
+    private int _days;
+    private UsageOverview? _overview;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _days = UsageRanges.Normalise(Days);
+        _overview = await Activity.GetOrganizationsOverviewAsync(_days);
+    }
+
+    private IReadOnlyList<UsageCues.UsageCue> Cues()
+    {
+        var t = _overview!.Totals;
+        return new UsageCues.UsageCue[]
+        {
+            new("Active organisations", t.Active.ToString("N0"),
+                t.Total - t.Active is var idle and > 0 ? $"{idle} not active in this period" : "All were active",
+                $"of {t.Total}"),
+            new("Pages opened", t.Pages.ToString("N0"), UsageCues.Change(t.Pages, t.PagesBefore, _days)),
+            new("AI assistant calls", t.Calls.ToString("N0"),
+                t.TopCall is { } top ? $"Most used: {top}" : "None in this period"),
+        };
+    }
+}

@@ -1,0 +1,50 @@
+@*
+    One person's figures: facts, a year of days, and what they used. Shared by
+    the admin's drill-down and the person's own Account tab, so both see the
+    same thing.
+*@
+@using ALDevToolbox.Services.Activity
+
+<div class="meta-row">
+    <div class="meta-item">
+        <span class="meta-item__label">Last active</span>
+        <span class="meta-item__value"><Timestamp Value="@Person.LastAt" Relative="true" Placeholder="Not yet" /></span>
+    </div>
+    <div class="meta-item">
+        <span class="meta-item__label">Active days, last @UsageRanges.Label(Days)</span>
+        <span class="meta-item__value">@Person.ActiveDays</span>
+    </div>
+    <div class="meta-item">
+        <span class="meta-item__label">Pages opened, last @UsageRanges.Label(Days)</span>
+        <span class="meta-item__value">@Person.Pages.ToString("N0")</span>
+    </div>
+    <div class="meta-item">
+        <span class="meta-item__label">AI assistant calls, last @UsageRanges.Label(Days)</span>
+        <span class="meta-item__value">@Person.Calls.ToString("N0")</span>
+    </div>
+</div>
+
+<section class="card">
+    <div class="card__head">
+        <h2 class="card__title">Every day, last 12 months</h2>
+        <UsageLegend />
+    </div>
+    <div class="card__body"><UsageCalendar Days="@Person.Calendar" /></div>
+</section>
+
+<div class="usage-person-cols">
+    <section class="card">
+        <div class="card__head"><h2 class="card__title">Pages opened, by area</h2></div>
+        <UsageCountList Items="@Person.Areas" EmptyTitle="No pages opened in this period" />
+    </section>
+    <section class="card">
+        <div class="card__head"><h2 class="card__title">AI assistant tools</h2></div>
+        <UsageCountList Items="@Person.Tools" EmptyTitle="No assistant calls in this period" />
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public UsagePerson Person { get; set; } = default!;
+    /// <summary>The range the figures and lists cover; the calendar always shows a year.</summary>
+    [Parameter] public int Days { get; set; } = UsageRanges.Default;
+}

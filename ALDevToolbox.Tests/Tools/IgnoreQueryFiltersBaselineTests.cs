@@ -83,6 +83,10 @@ public sealed class IgnoreQueryFiltersBaselineTests
         {
             ["UseStrongAuthGate"] = 3,
         },
+        ["ALDevToolbox/Services/Activity/ActivityService.cs"] = new()
+        {
+            ["AllOrganizationFacts"] = 1,
+        },
         ["ALDevToolbox/Services/Account/AccountService.cs"] = new()
         {
             ["CommitCredentialChangeAsync"] = 1,
