@@ -1,0 +1,67 @@
+@page "/admin/usage/areas"
+@attribute [Authorize(Roles = "Admin")]
+@using ALDevToolbox.Components.Shared.Usage
+@using ALDevToolbox.Domain.Entities
+@using ALDevToolbox.Services.Activity
+@inject ActivityService Activity
+
+<PageTitle>Usage by area · AL Workbench</PageTitle>
+
+@* People down, areas across (.design/usage.md). Needs per-person recording. *@
+
+<div class="page">
+    <PageHead Title="Usage" Trail="@Trail">
+        <SubtitleContent>Which parts of AL Workbench each person uses.</SubtitleContent>
+    </PageHead>
+
+    <UsageTabs Active="UsageTabs.Tab.Areas" Days="@_days">
+        <UsageRangeTabs BasePath="/admin/usage/areas" Days="@_days" ExtraQuery="@KindQuery" />
+    </UsageTabs>
+
+    @if (!_loaded)
+    {
+        <LoadingBlock />
+    }
+    else if (!_perPerson)
+    {
+        <section class="card">
+            <EmptyState Icon="chart-column" Title="Usage per person is not recorded">
+                <Text>Turn it on to see which parts each person uses.</Text>
+                <Action><UsageRecordingControl Enabled="false" /></Action>
+            </EmptyState>
+        </section>
+    }
+    else
+    {
+        <UsageKindTabs BasePath="/admin/usage/areas" Days="@_days" Channel="@_channel" />
+        <section class="card card--flush">
+            <UsageMatrixTable Matrix="@(_matrix!)"
+                              RowHref="@(r => $"/admin/usage/people/{r.Id}?days={_days}")"
+                              EmptyTitle="@(_channel == ActivityChannel.Web ? "No pages opened in this period" : "No assistant calls in this period")" />
+        </section>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "days")] public int? Days { get; set; }
+    [SupplyParameterFromQuery(Name = "kind")] public string? Kind { get; set; }
+
+    private static readonly IReadOnlyList<Crumb> Trail = new[] { new Crumb("Admin", "/admin"), new Crumb("Usage", "/admin/usage"), new Crumb("By area") };
+
+    private int _days;
+    private ActivityChannel _channel;
+    private bool _perPerson;
+    private UsageMatrix? _matrix;
+    private bool _loaded;
+
+    private string? KindQuery => _channel == ActivityChannel.Mcp ? "&kind=assistant" : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _days = UsageRanges.Normalise(Days);
+        _channel = UsageKindTabs.Parse(Kind);
+        _perPerson = await Activity.IsRecordingPerPersonAsync();
+        if (_perPerson) _matrix = await Activity.GetPeopleMatrixAsync(_days, _channel);
+        _loaded = true;
+    }
+}

@@ -1,0 +1,20 @@
+.usage-chart { contain: inline-size; display: grid; grid-template-columns: auto 1fr; gap: var(--space-2); padding: var(--space-2) 0; }
+.usage-chart__axis { position: relative; height: 180px; width: 2.5ch; font-size: var(--text-2xs); color: var(--ink-4); font-variant-numeric: tabular-nums; }
+.usage-chart__axis span { position: absolute; right: 0; transform: translateY(50%); }
+.usage-chart__plot { position: relative; min-width: 0; }
+.usage-chart__grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--border); }
+.usage-chart__bars { position: relative; display: flex; align-items: flex-end; gap: 2px; height: 180px; }
+.usage-chart__slot { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; justify-content: center; }
+.usage-chart__slot:hover .usage-chart__bar { filter: brightness(1.08); }
+.usage-chart__bar { width: min(100%, 28px); height: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; }
+.usage-chart__seg { display: block; width: 100%; min-height: 2px; }
+.usage-chart__seg:first-child { border-radius: 4px 4px 0 0; }
+.usage-chart__seg--web { background: var(--chart-1); }
+.usage-chart__seg--both { background: var(--chart-3); }
+.usage-chart__seg--mcp { background: var(--chart-4); }
+.usage-chart__labels { display: flex; gap: 2px; margin-top: var(--space-1); font-size: var(--text-2xs); color: var(--ink-4); }
+.usage-chart__labels span { flex: 1 1 0; min-width: 0; overflow: visible; white-space: nowrap; }
+.usage-chart__table { margin-top: var(--space-2); font-size: var(--text-sm); }
+.usage-chart__table summary { cursor: pointer; color: var(--ink-3); font-size: var(--text-xs); }
+.usage-chart__table table { margin-top: var(--space-2); }
+.usage-chart__labels span.is-end { display: flex; justify-content: flex-end; }

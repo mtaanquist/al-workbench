@@ -186,6 +186,8 @@ public class AppDbContext : DbContext
     public DbSet<Backup> Backups => Set<Backup>();
     public DbSet<PerTenantBackup> PerTenantBackups => Set<PerTenantBackup>();
     public DbSet<OrganizationUsageSnapshot> OrganizationUsageSnapshots => Set<OrganizationUsageSnapshot>();
+    public DbSet<OrganizationActivityDay> OrganizationActivityDays => Set<OrganizationActivityDay>();
+    public DbSet<UserActivityDay> UserActivityDays => Set<UserActivityDay>();
     // AL repositories the discovery sweep found in the connected GitHub
     // organisation that no solution tracks yet — see .design/github-integration-phase2.md.
     public DbSet<GitHubRepositoryCandidate> GitHubRepositoryCandidates => Set<GitHubRepositoryCandidate>();
@@ -421,6 +423,11 @@ public class AppDbContext : DbContext
         ScopeToOrganization<SealedLink>(modelBuilder);
         ScopeToOrganization<SealedLinkEvent>(modelBuilder);
         ScopeToOrganization<RepositoryMigration>(modelBuilder);
+        // Usage counts (.design/usage.md). Written off-request by ActivityWriter
+        // with raw SQL pinned to each counted row's own org; read through the
+        // filter, except the SiteAdmin usage view (fence category 2).
+        ScopeToOrganization<OrganizationActivityDay>(modelBuilder);
+        ScopeToOrganization<UserActivityDay>(modelBuilder);
         // AuditLogEntry carries a *nullable* organization_id: startup seed and
         // bootstrap-admin inserts happen before any org context exists. The
         // filter therefore admits null-org rows alongside the current org's,

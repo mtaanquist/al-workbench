@@ -1,0 +1,46 @@
+@*
+    A year of one person's days, a column per week, Monday at the top: which
+    days they used AL Workbench and how. The hover text names the day.
+*@
+@using ALDevToolbox.Services.Activity
+
+<div class="usage-calendar" role="img" aria-label="@($"Active on {Days.Count(d => d.Kind != UsageDayKind.None)} of the last {Days.Count} days")">
+    @foreach (var week in _weeks)
+    {
+        <div class="usage-calendar__week">
+            @foreach (var cell in week)
+            {
+                if (cell is { } d)
+                {
+                    <i class="usage-calendar__day @UsageStrip.KindClass(d.Kind)" title="@($"{d.Day:ddd d MMM yyyy}: {UsageStrip.KindWord(d.Kind)}")"></i>
+                }
+                else
+                {
+                    <i class="usage-calendar__day usage-calendar__day--blank"></i>
+                }
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<(DateOnly Day, UsageDayKind Kind)> Days { get; set; } = Array.Empty<(DateOnly, UsageDayKind)>();
+
+    private List<List<(DateOnly Day, UsageDayKind Kind)?>> _weeks = new();
+
+    protected override void OnParametersSet()
+    {
+        _weeks = new();
+        List<(DateOnly Day, UsageDayKind Kind)?>? week = null;
+        foreach (var d in Days)
+        {
+            var dow = ((int)d.Day.DayOfWeek + 6) % 7; // Monday = 0
+            if (week is null || dow == 0)
+            {
+                week = Enumerable.Repeat<(DateOnly, UsageDayKind)?>(null, 7).ToList();
+                _weeks.Add(week);
+            }
+            week[dow] = d;
+        }
+    }
+}

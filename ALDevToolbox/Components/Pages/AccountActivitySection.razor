@@ -1,0 +1,43 @@
+@*
+    The "Your activity" tab on Account: the person's own usage figures, the same
+    view their organisation's admins see of them (.design/usage.md). While the
+    organisation does not record usage per person, it says so plainly.
+*@
+@using ALDevToolbox.Components.Shared.Usage
+@using ALDevToolbox.Services.Activity
+@inject ActivityService Activity
+
+@if (_loading)
+{
+    <LoadingBlock />
+}
+else if (_person is null)
+{
+    <section class="card">
+        <EmptyState Icon="chart-column" Title="Your organisation does not record usage per person">
+            <Text>
+                Only organisation-wide totals are kept, and nothing names you. If your admins
+                turn per-person figures on, yours will show here.
+            </Text>
+        </EmptyState>
+    </section>
+}
+else
+{
+    <p class="u-muted">
+        Your organisation's admins can see which parts of AL Workbench you use: the figures below,
+        counted per day for the last 12 months. What you type or search for, and which solution, object or file you look at, is not recorded.
+    </p>
+    <UsagePersonView Person="@_person" Days="365" />
+}
+
+@code {
+    private bool _loading = true;
+    private UsagePerson? _person;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _person = await Activity.IsRecordingPerPersonAsync() ? await Activity.GetMyActivityAsync(365) : null;
+        _loading = false;
+    }
+}

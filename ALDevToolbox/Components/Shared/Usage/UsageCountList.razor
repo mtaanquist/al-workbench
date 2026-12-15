@@ -1,0 +1,41 @@
+@*
+    A short ranked list of what was used, each with a thin bar for its share:
+    the pages areas someone opened, or the assistant tools they called.
+*@
+@using ALDevToolbox.Services.Activity
+
+@if (Items.Count == 0)
+{
+    <EmptyState Quiet="true" Title="@EmptyTitle" />
+}
+else
+{
+    <ul class="usage-counts">
+        @foreach (var item in Items.Take(Limit))
+        {
+            <li class="usage-counts__row" title="@item.Hint">
+                <span class="usage-counts__label">
+                    @item.Label
+                    @if (!string.IsNullOrEmpty(item.Group))
+                    {
+                        <span class="usage-counts__group">@item.Group</span>
+                    }
+                </span>
+                <span class="usage-counts__value">@item.Count.ToString("N0")</span>
+                <span class="usage-counts__bar" aria-hidden="true"><span style="width: @Pct(item.Count)%"></span></span>
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<UsageCount> Items { get; set; } = Array.Empty<UsageCount>();
+    [Parameter] public int Limit { get; set; } = 10;
+    [Parameter] public string EmptyTitle { get; set; } = "Nothing yet";
+
+    private string Pct(long value)
+    {
+        var max = Items.Count == 0 ? 0 : Items.Max(i => i.Count);
+        return (max == 0 ? 0 : value * 100.0 / max).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+    }
+}
