@@ -178,6 +178,23 @@ public sealed class ActivityTests : IDisposable
     }
 
     [Fact]
+    public async Task The_year_chart_ends_on_a_whole_week_and_Home_is_never_the_area_used_most()
+    {
+        var anna = await SeedUserAsync("anna.year@cronus.example", TestDb.DefaultOrgId, "Anna Year");
+        await NewService().SetRecordPerPersonAsync(true);
+        await SeedUserRowsAsync(
+            (anna, Today, ActivityChannel.Web, "Home", 50),
+            (anna, Today.AddDays(-6), ActivityChannel.Web, "Translator", 1));
+
+        var overview = await NewService().GetPeopleOverviewAsync(365);
+
+        overview.BinDays.Should().Be(7);
+        overview.Bins[^1].Start.Should().Be(Today.AddDays(-6), "the newest bar covers the last seven days");
+        overview.Bins[^1].WebOnly.Should().Be(1);
+        overview.Rows.Single(r => r.Id == anna).TopArea.Should().Be("Translator");
+    }
+
+    [Fact]
     public async Task The_grid_has_a_column_per_area_used_and_a_row_per_person()
     {
         var anna = await SeedUserAsync("anna@cronus.example", TestDb.DefaultOrgId, "Anna Holm");

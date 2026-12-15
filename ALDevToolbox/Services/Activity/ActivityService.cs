@@ -55,6 +55,12 @@ public sealed class ActivityService
     public async Task SetRecordPerPersonAsync(bool enabled, CancellationToken ct = default)
     {
         var orgId = RequireOrganizationId();
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        // Waits for a flush that has already locked this row FOR SHARE to commit, so
+        // the delete below sees the per-person rows it inserted; a flush that comes
+        // later waits for this one and then reads "off" (ActivityWriter.FlushAsync).
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM organization_settings WHERE organization_id = {orgId} FOR UPDATE", ct);
         var row = await _db.OrganizationSettings.FirstOrDefaultAsync(s => s.OrganizationId == orgId, ct);
         if (row is null)
         {
@@ -62,7 +68,6 @@ public sealed class ActivityService
             _db.OrganizationSettings.Add(row);
         }
         if (row.RecordUserActivity == enabled) return;
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
         row.RecordUserActivity = enabled;
         row.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
         await _db.SaveChangesAsync(ct);
@@ -341,9 +346,11 @@ public sealed class ActivityService
 
         var binDays = days > 90 ? 7 : 1;
         var bins = new List<UsageBin>();
-        for (var start = from; start <= to; start = start.AddDays(binDays))
+        // Counted back from the last day, so the newest bar is a whole week and any
+        // short bin falls at the old end of the range.
+        for (var end = to; end >= from; end = end.AddDays(-binDays))
         {
-            var end = start.AddDays(binDays - 1);
+            var start = end.AddDays(1 - binDays) < from ? from : end.AddDays(1 - binDays);
             int web = 0, both = 0, mcp = 0;
             foreach (var s in subjects)
             {
@@ -364,6 +371,7 @@ public sealed class ActivityService
             }
             bins.Add(new UsageBin(start, web, both, mcp));
         }
+        bins.Reverse();
 
         return new UsageOverview(days, from, to, totals, bins, binDays, rows);
     }

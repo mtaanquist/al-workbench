@@ -46,9 +46,12 @@ public sealed class RawSqlBaselineTests
     private static readonly IReadOnlyDictionary<string, Reviewed> Baseline =
         new Dictionary<string, Reviewed>(StringComparer.Ordinal)
     {
+        ["ALDevToolbox/Services/Activity/ActivityService.cs"] = new(
+            "Row lock only: SELECT 1 ... FOR UPDATE on the current organisation's own organization_settings row (organization_id = RequireOrganizationId()), so switching per-person recording off cannot miss rows a concurrent flush is inserting. Reads nothing back.",
+            new() { ["SetRecordPerPersonAsync"] = 1 }),
         ["ALDevToolbox/Services/Activity/ActivityWriter.cs"] = new(
-            "Scheduler with no request in scope (fence category 3): the upserts write each counted row under the organisation id the signed-in principal carried when the use was counted, joined to that organisation, to a user who still belongs to it and to its own per-person setting; the retention deletes name no organisation and apply to all alike. Reads nothing back.",
-            new() { ["FlushAsync"] = 2, ["SweepAsync"] = 2 }),
+            "Scheduler with no request in scope (fence category 3): the upserts write each counted row under the organisation id the signed-in principal carried when the use was counted, joined to that organisation, to a user who still belongs to it and to its own per-person setting, after locking those organisations' own settings rows FOR SHARE; the retention deletes name no organisation and apply to all alike. Reads nothing back.",
+            new() { ["FlushAsync"] = 3, ["SweepAsync"] = 2 }),
         ["ALDevToolbox/Services/Account/AccountService.cs"] = new(
             "An advisory lock keyed on the typed signup address; reads and writes no rows.",
             new() { ["SignupAsync"] = 1 }),

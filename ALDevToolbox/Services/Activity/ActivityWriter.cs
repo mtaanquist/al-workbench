@@ -96,6 +96,7 @@ public sealed class ActivityWriter : PolledScheduler
     {
         var batch = _buffer.TakeAll();
         if (batch.Count == 0) return 0;
+        var committing = false;
         try
         {
             await using var scope = _services.CreateAsyncScope();
@@ -114,6 +115,13 @@ public sealed class ActivityWriter : PolledScheduler
                     last_at = GREATEST(organization_activity_days.last_at, EXCLUDED.last_at)
                 """,
                 Parameters(batch, includeUsers: false), ct);
+            // Holds every recording organisation's setting row until commit, so
+            // switching per-person recording off either waits for this batch (and
+            // then deletes it) or goes first and this batch stores nothing for it
+            // (ActivityService.SetRecordPerPersonAsync).
+            await db.Database.ExecuteSqlRawAsync(
+                "SELECT 1 FROM organization_settings WHERE organization_id = ANY(@lockOrgs) AND record_user_activity ORDER BY organization_id FOR SHARE",
+                new object[] { Array("lockOrgs", NpgsqlDbType.Integer, batch.Select(c => c.Key.OrganizationId).Distinct().Order().ToArray()) }, ct);
             await db.Database.ExecuteSqlRawAsync(
                 """
                 INSERT INTO user_activity_days (organization_id, user_id, day, channel, area, count, last_at)
@@ -127,13 +135,16 @@ public sealed class ActivityWriter : PolledScheduler
                     last_at = GREATEST(user_activity_days.last_at, EXCLUDED.last_at)
                 """,
                 Parameters(batch, includeUsers: true), ct);
+            committing = true;
             await tx.CommitAsync(ct);
             _failures = 0;
             return batch.Count;
         }
         catch (Exception ex)
         {
-            _buffer.Return(batch);
+            // Once the commit has been sent the counts may be stored; giving them
+            // back then could count them twice, so a rare loss is the lesser harm.
+            if (!committing) _buffer.Return(batch);
             if (ex is OperationCanceledException && ct.IsCancellationRequested) throw;
             if (++_failures == 1)
             {
