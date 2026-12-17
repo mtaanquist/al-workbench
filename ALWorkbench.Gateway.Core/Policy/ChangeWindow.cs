@@ -17,7 +17,8 @@ namespace ALWorkbench.Gateway.Core.Policy;
 /// </summary>
 public sealed partial record ChangeWindow(TimeOnly Start, TimeOnly End)
 {
-    [GeneratedRegex(@"^(?<sh>\d{2}):(?<sm>\d{2})-(?<eh>\d{2}):(?<em>\d{2})$")]
+    // [0-9], not \d: \d takes any Unicode digit, which int.Parse below then throws on.
+    [GeneratedRegex(@"^(?<sh>[0-9]{2}):(?<sm>[0-9]{2})-(?<eh>[0-9]{2}):(?<em>[0-9]{2})$")]
     private static partial Regex Pattern();
 
     /// <summary>True when <paramref name="localTime"/> is inside the window.</summary>

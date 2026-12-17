@@ -36,8 +36,14 @@ public sealed class GatewaySettingsTier
     /// <summary>What the gateway last reported about the tier, for the form's caption; null for one typed in here.</summary>
     public GatewayInstanceRow? Reported { get; set; }
 
-    /// <summary>The tier's key within the form, <c>machine/instance</c> in lower case, as databases name it.</summary>
+    /// <summary>The tier's key, <c>machine/instance</c> in lower case: what makes two tiers the same one.</summary>
     public string Key => GatewaySettingsBuilder.TierKey(Machine, Instance);
+
+    /// <summary>
+    /// How databases refer to the tier within the form. Not <see cref="Key"/>: a tier typed in
+    /// here changes its key with every keystroke, and a database must keep pointing at it.
+    /// </summary>
+    public string Id { get; } = Guid.NewGuid().ToString("N");
 }
 
 /// <summary>One <c>[[database]]</c> section: tiers that share a database.</summary>
@@ -45,10 +51,10 @@ public sealed class GatewaySettingsDatabase
 {
     public string Name { get; set; } = string.Empty;
 
-    /// <summary>The <see cref="GatewaySettingsTier.Key"/> of the tier that publishes for the database.</summary>
+    /// <summary>The <see cref="GatewaySettingsTier.Id"/> of the tier that publishes for the database.</summary>
     public string PublishOn { get; set; } = string.Empty;
 
-    /// <summary>The keys of the tiers restarted after an install or a licence import; the publishing tier is always one.</summary>
+    /// <summary>The ids of the other tiers restarted after an install or a licence import. The publishing tier always restarts and is not listed here.</summary>
     public HashSet<string> Restart { get; set; } = new(StringComparer.Ordinal);
 
     public string RestartMode { get; set; } = "stop-all-then-start-all";
@@ -165,7 +171,8 @@ public static partial class GatewaySettingsBuilder
     public static readonly IReadOnlyList<string> LicenceTargets = ["NavDatabase", "Master", "Default", "Tenant"];
     public static readonly IReadOnlyList<string> MachineMethods = ["service-manager", "powershell-remoting"];
 
-    [GeneratedRegex(@"^([01]\d|2[0-3]):[0-5]\d$")]
+    // [0-9], not \d: \d takes any Unicode digit, which the gateway's own reading refuses.
+    [GeneratedRegex(@"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
     private static partial Regex TimePattern();
 
     // The parser's rule: a .ps1 on a local drive, no [ or ] and no : after the drive.
@@ -226,17 +233,17 @@ public static partial class GatewaySettingsBuilder
             });
         }
 
+        string IdOf(GatewayPolicyTier t) =>
+            draft.Tiers.FirstOrDefault(x => x.Key == TierKey(t.Machine, t.Instance))?.Id ?? string.Empty;
         foreach (var database in report?.Databases ?? [])
         {
-            var publishOn = TierKey(database.PublishOn.Machine, database.PublishOn.Instance);
-            var restart = database.Restart.Count == 0
-                ? [publishOn]
-                : database.Restart.Select(t => TierKey(t.Machine, t.Instance));
+            var publishOn = IdOf(database.PublishOn);
+            var restart = database.Restart.Select(IdOf).Where(id => id.Length > 0 && id != publishOn);
             draft.Databases.Add(new GatewaySettingsDatabase
             {
                 Name = database.Name,
                 PublishOn = publishOn,
-                Restart = new HashSet<string>(restart.Append(publishOn), StringComparer.Ordinal),
+                Restart = new HashSet<string>(restart, StringComparer.Ordinal),
                 RestartMode = RestartModes.Contains(database.RestartMode) ? database.RestartMode : RestartModes[0],
                 SharedRestart = database.SharedRestart,
                 LicenceTarget = database.LicenceTarget is { } target && LicenceTargets.Contains(target) ? target : string.Empty,
@@ -277,8 +284,8 @@ public static partial class GatewaySettingsBuilder
         return new GatewaySettingsDatabase
         {
             Name = unique,
-            PublishOn = publisher.Key,
-            Restart = new HashSet<string>(members.Select(t => t.Key), StringComparer.Ordinal),
+            PublishOn = publisher.Id,
+            Restart = new HashSet<string>(members.Where(t => t != publisher).Select(t => t.Id), StringComparer.Ordinal),
         };
     }
 
@@ -357,7 +364,7 @@ public static partial class GatewaySettingsBuilder
             if (tier.PowerShell.Length > 0 && !PowerShells.Contains(tier.PowerShell)) Add($"{at}.powerShell", "Choose 5.1, 7 or let the gateway choose.");
         }
 
-        var tierKeys = draft.Tiers.Select(t => t.Key).ToHashSet(StringComparer.Ordinal);
+        var tierKeys = draft.Tiers.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var owner = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 0; i < draft.Databases.Count; i++)
@@ -372,7 +379,7 @@ public static partial class GatewaySettingsBuilder
             {
                 if (owner.TryGetValue(key, out var other) && other != at)
                 {
-                    var tier = draft.Tiers.First(t => t.Key == key);
+                    var tier = draft.Tiers.First(t => t.Id == key);
                     Add($"{at}.restart", $"{TierName(draft, tier)} is already in another database. A service tier belongs to one database.");
                 }
                 else
@@ -408,7 +415,7 @@ public static partial class GatewaySettingsBuilder
         }
         foreach (var tier in draft.Tiers.Where(t => t.Allow.Contains("licence")))
         {
-            var database = draft.Databases.FirstOrDefault(d => d.PublishOn == tier.Key || d.Restart.Contains(tier.Key));
+            var database = draft.Databases.FirstOrDefault(d => d.PublishOn == tier.Id || d.Restart.Contains(tier.Id));
             var name = TierName(draft, tier);
             if (database is null)
             {
@@ -418,9 +425,9 @@ public static partial class GatewaySettingsBuilder
             {
                 notes.Add($"{name} may import a licence, but its database \"{database.Name.Trim()}\" has no place to import licences into. Choose one there.");
             }
-            else if (database.PublishOn != tier.Key)
+            else if (database.PublishOn != tier.Id)
             {
-                var publisher = draft.Tiers.FirstOrDefault(t => t.Key == database.PublishOn);
+                var publisher = draft.Tiers.FirstOrDefault(t => t.Id == database.PublishOn);
                 if (publisher is not null && !publisher.Allow.Contains("licence"))
                 {
                     notes.Add($"Licences for \"{database.Name.Trim()}\" are imported on {TierName(draft, publisher)}, which may not import a licence.");
@@ -429,7 +436,7 @@ public static partial class GatewaySettingsBuilder
         }
         foreach (var database in draft.Databases.Where(d => d.Before.Trim().Length > 0 || d.After.Trim().Length > 0))
         {
-            var publisher = draft.Tiers.FirstOrDefault(t => t.Key == database.PublishOn);
+            var publisher = draft.Tiers.FirstOrDefault(t => t.Id == database.PublishOn);
             if (publisher is not null && !publisher.Allow.Contains("scripts"))
             {
                 notes.Add($"\"{database.Name.Trim()}\" names scripts, but {TierName(draft, publisher)} may not run them, so deployments there will be refused. Tick \"Run the database's scripts\" on it, or clear the scripts.");
@@ -481,10 +488,10 @@ public static partial class GatewaySettingsBuilder
 
         foreach (var database in draft.Databases)
         {
-            var publishOn = draft.Tiers.First(t => t.Key == database.PublishOn);
+            var publishOn = draft.Tiers.First(t => t.Id == database.PublishOn);
             // The publishing tier first, then the others in the file's order.
-            var restart = draft.Tiers.Where(t => t.Key == database.PublishOn || database.Restart.Contains(t.Key))
-                .OrderBy(t => t.Key != database.PublishOn)
+            var restart = draft.Tiers.Where(t => t.Id == database.PublishOn || database.Restart.Contains(t.Id))
+                .OrderBy(t => t.Id != database.PublishOn)
                 .ToList();
             Line();
             Line("[[database]]");

@@ -125,7 +125,7 @@
                                 <div class="field">
                                     <label class="field__label" for="@($"gws-{index}-preset")">Permissions</label>
                                     <SelectBox>
-                                        <select class="select" id="@($"gws-{index}-preset")" value="@(GatewaySettingsBuilder.PresetOf(tier)?.Key ?? "")"
+                                        <select class="select" id="@($"gws-{index}-preset")" @key="@($"{tier.Id}-{_presetRenders}")" value="@(GatewaySettingsBuilder.PresetOf(tier)?.Key ?? "")"
                                                 @onchange="e => ApplyPreset(tier, e)">
                                             <option value="">Custom</option>
                                             @foreach (var preset in GatewaySettingsBuilder.Presets)
@@ -267,13 +267,13 @@
                                             <label class="field__label" for="@($"gws-db-{dIndex}-publish")">Publishes and imports licences</label>
                                             <SelectBox>
                                                 <select class="select" id="@($"gws-db-{dIndex}-publish")" value="@database.PublishOn" @onchange="e => SetPublishOn(database, e)">
-                                                    @if (!_draft.Tiers.Any(t => t.Key == database.PublishOn))
+                                                    @if (!_draft.Tiers.Any(t => t.Id == database.PublishOn))
                                                     {
                                                         <option value="">Choose a service tier</option>
                                                     }
                                                     @foreach (var t in _draft.Tiers)
                                                     {
-                                                        <option value="@t.Key">@TierName(t)</option>
+                                                        <option value="@t.Id">@TierName(t)</option>
                                                     }
                                                 </select>
                                             </SelectBox>
@@ -284,8 +284,8 @@
                                         <legend class="field__label">Restarted together</legend>
                                         @foreach (var t in _draft.Tiers)
                                         {
-                                            var publishes = t.Key == database.PublishOn;
-                                            var on = publishes || database.Restart.Contains(t.Key);
+                                            var publishes = t.Id == database.PublishOn;
+                                            var on = publishes || database.Restart.Contains(t.Id);
                                             <label class="check @(on ? "is-checked" : "")">
                                                 <input type="checkbox" checked="@on" disabled="@publishes" @onchange="e => ToggleRestart(database, t, e)" />
                                                 <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
@@ -439,6 +439,7 @@
     private Dictionary<string, string> _errors = [];
     private string? _text;
     private List<string> _notes = [];
+    private int _presetRenders;
     private bool _loaded;
 
     protected override async Task OnParametersSetAsync()
@@ -496,8 +497,8 @@
         _draft.Tiers.Remove(tier);
         foreach (var database in _draft.Databases)
         {
-            database.Restart.Remove(tier.Key);
-            if (database.PublishOn == tier.Key) database.PublishOn = string.Empty;
+            database.Restart.Remove(tier.Id);
+            if (database.PublishOn == tier.Id) database.PublishOn = string.Empty;
         }
         MachinesChanged();
     }
@@ -508,6 +509,9 @@
         {
             GatewaySettingsBuilder.Apply(tier, preset);
         }
+        // Choosing Custom changes nothing, so the select would keep showing it while the boxes
+        // still match a preset; drawing it afresh shows the preset they match.
+        _presetRenders++;
         Changed();
     }
 
@@ -520,20 +524,17 @@
 
     private void AddDatabase()
     {
-        var inNone = _draft.Tiers.FirstOrDefault(t => !_draft.Databases.Any(d => d.PublishOn == t.Key || d.Restart.Contains(t.Key)));
+        bool Taken(string id) => _draft.Databases.Any(d => d.PublishOn == id || d.Restart.Contains(id));
+        var inNone = _draft.Tiers.FirstOrDefault(t => !Taken(t.Id));
         var suggested = inNone is null ? null : GatewaySettingsBuilder.SuggestDatabase(_draft, inNone);
         if (suggested is not null)
         {
             // Only tiers no other database has, so the suggestion is valid as it stands.
-            suggested.Restart.RemoveWhere(k => _draft.Databases.Any(d => d.PublishOn == k || d.Restart.Contains(k)));
-            if (!suggested.Restart.Contains(suggested.PublishOn)) suggested.PublishOn = inNone!.Key;
-            suggested.Restart.Add(suggested.PublishOn);
+            suggested.Restart.RemoveWhere(Taken);
+            if (Taken(suggested.PublishOn)) suggested.PublishOn = inNone!.Id;
+            suggested.Restart.Remove(suggested.PublishOn);
         }
-        _draft.Databases.Add(suggested ?? new GatewaySettingsDatabase
-        {
-            PublishOn = inNone?.Key ?? string.Empty,
-            Restart = inNone is null ? [] : [inNone.Key],
-        });
+        _draft.Databases.Add(suggested ?? new GatewaySettingsDatabase { PublishOn = inNone?.Id ?? string.Empty });
         Changed();
     }
 
@@ -545,15 +546,17 @@
 
     private void SetPublishOn(GatewaySettingsDatabase database, ChangeEventArgs e)
     {
+        // The publishing tier always restarts, so it is never in the ticked list itself; the
+        // one it replaces goes back to unticked rather than staying in by accident.
         database.PublishOn = e.Value as string ?? string.Empty;
-        if (database.PublishOn.Length > 0) database.Restart.Add(database.PublishOn);
+        database.Restart.Remove(database.PublishOn);
         Changed();
     }
 
     private void ToggleRestart(GatewaySettingsDatabase database, GatewaySettingsTier tier, ChangeEventArgs e)
     {
-        if (e.Value is true) database.Restart.Add(tier.Key);
-        else database.Restart.Remove(tier.Key);
+        if (e.Value is true) database.Restart.Add(tier.Id);
+        else database.Restart.Remove(tier.Id);
         Changed();
     }
 

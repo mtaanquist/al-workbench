@@ -123,8 +123,8 @@ public sealed class GatewaySettingsBuilderTests
         var database = GatewaySettingsBuilder.SuggestDatabase(draft, draft.Tiers[0])!;
         draft.Databases.Add(database);
 
-        database.PublishOn.Should().Be(draft.Tiers[1].Key, "the first tier that may publish publishes");
-        database.Restart.Should().BeEquivalentTo([draft.Tiers[0].Key, draft.Tiers[1].Key]);
+        database.PublishOn.Should().Be(draft.Tiers[1].Id, "the first tier that may publish publishes");
+        database.Restart.Should().BeEquivalentTo([draft.Tiers[0].Id]);
         var written = Parse(GatewaySettingsBuilder.Write(draft)).Databases.Single();
         written.PublishOn.Instance.Should().Be("BC250NAS");
         written.Restart.Select(t => t.Instance).Should().Equal("BC250NAS", "BC250");
@@ -140,8 +140,7 @@ public sealed class GatewaySettingsBuilderTests
         draft.Databases.Add(new GatewaySettingsDatabase
         {
             Name = "CRONUS-SQL/BC250",
-            PublishOn = draft.Tiers[0].Key,
-            Restart = [draft.Tiers[0].Key],
+            PublishOn = draft.Tiers[0].Id,
             Before = @"C:\Scripts\O'Brien\before.ps1",
             After = @"C:\ALWorkbench\after.ps1",
         });
@@ -166,7 +165,7 @@ public sealed class GatewaySettingsBuilderTests
         draft.Tiers[1].ChangeFrom = "24:00";
         draft.Tiers[1].ChangeTo = "06:00";
         draft.Tiers[0].Tenants = " ";
-        var first = draft.Tiers[0].Key;
+        var first = draft.Tiers[0].Id;
         draft.Databases.Add(new GatewaySettingsDatabase { Name = "SQL/BC", PublishOn = first, Restart = [first], Before = @"\\share\before.ps1" });
         draft.Databases.Add(new GatewaySettingsDatabase { Name = "sql/bc", PublishOn = "nowhere/bc", Restart = [first], LicenceTarget = "Everywhere" });
 
@@ -193,8 +192,8 @@ public sealed class GatewaySettingsBuilderTests
         GatewaySettingsBuilder.Apply(draft.Tiers[0], GatewaySettingsBuilder.Presets.Single(p => p.Key == "extensions"));
         GatewaySettingsBuilder.Notes(draft).Should().ContainSingle().Which.Should().Contain("isn't in any database");
 
-        var key = draft.Tiers[0].Key;
-        draft.Databases.Add(new GatewaySettingsDatabase { Name = "SQL/BC250", PublishOn = key, Restart = [key], Before = @"C:\ALWorkbench\before.ps1" });
+        var key = draft.Tiers[0].Id;
+        draft.Databases.Add(new GatewaySettingsDatabase { Name = "SQL/BC250", PublishOn = key, Before = @"C:\ALWorkbench\before.ps1" });
         GatewaySettingsBuilder.Notes(draft).Should().HaveCount(2)
             .And.Contain(n => n.Contains("no place to import licences"))
             .And.Contain(n => n.Contains("may not run them"));
@@ -213,5 +212,30 @@ public sealed class GatewaySettingsBuilderTests
 
         GatewaySettingsBuilder.Notes(draft).Should().ContainSingle()
             .Which.Should().StartWith("BC250 on CRONUS-BC02 may publish apps");
+    }
+
+    [Fact]
+    public void A_database_keeps_its_tier_when_the_tier_is_renamed()
+    {
+        var draft = GatewaySettingsBuilder.FromReport(Local, null, []);
+        var tier = new GatewaySettingsTier { Machine = Local };
+        draft.Tiers.Add(tier);
+        draft.Databases.Add(new GatewaySettingsDatabase { Name = "SQL/BC250", PublishOn = tier.Id, LicenceTarget = "NavDatabase" });
+        tier.Instance = "BC250";
+
+        GatewaySettingsBuilder.Validate(draft).Should().BeEmpty();
+        Parse(GatewaySettingsBuilder.Write(draft)).Databases.Single().PublishOn.Instance.Should().Be("BC250");
+    }
+
+    [Fact]
+    public void Change_hours_take_only_ascii_digits()
+    {
+        var draft = GatewaySettingsBuilder.FromReport(Local, null, [Row(Local, "BC250")]);
+        draft.Tiers[0].ChangeFrom = "0\u0661:00";
+        draft.Tiers[0].ChangeTo = "06:00";
+
+        GatewaySettingsBuilder.Validate(draft).Should().ContainKey("tiers[0].changeHours");
+        GatewayPolicyParser.Parse("[[instance]]\nmachine = \"CRONUS-BC01\"\nname = \"BC250\"\nchange_hours = \"0\u0661:00-06:00\"\n", Local)
+            .Errors.Should().ContainSingle(e => e.Contains("change_hours"), "the gateway reports it rather than throwing");
     }
 }
