@@ -14,19 +14,65 @@ using NpgsqlTypes;
 namespace ALDevToolbox.Data.Migrations
 {
     [DbContext(typeof(AppDbContext))]
-    [Migration("20270313000000_AddGatewayPolicyStale")]
-    partial class AddGatewayPolicyStale
+    [Migration("20270413000000_MoveSessionUsersToTenants")]
+    partial class MoveSessionUsersToTenants
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.12")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.AppLogEntry", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("category");
+
+                    b.Property<string>("Exception")
+                        .HasColumnType("text")
+                        .HasColumnName("exception");
+
+                    b.Property<int>("Level")
+                        .HasColumnType("integer")
+                        .HasColumnName("level");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("message");
+
+                    b.Property<DateTime>("Timestamp")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("timestamp");
+
+                    b.Property<string>("Worker")
+                        .HasColumnType("text")
+                        .HasColumnName("worker");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Timestamp");
+
+                    b.HasIndex("Level", "Id");
+
+                    b.HasIndex("Worker", "Id");
+
+                    b.ToTable("app_log_entries", (string)null);
+                });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ApplicationVersion", b =>
                 {
@@ -196,6 +242,11 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<DateTime?>("OffsiteUploadedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("offsite_uploaded_at");
+
+                    b.Property<string>("RecoveredFromDeploymentId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("recovered_from_deployment_id");
 
                     b.HasKey("Id");
 
@@ -710,6 +761,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("organization_id");
 
+                    b.Property<int?>("ProjectBuildArtifactId")
+                        .HasColumnType("integer")
+                        .HasColumnName("project_build_artifact_id");
+
                     b.Property<string>("Sha256")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -726,7 +781,404 @@ namespace ALDevToolbox.Data.Migrations
 
                     b.HasIndex("OrganizationId");
 
+                    b.HasIndex("ProjectBuildArtifactId");
+
                     b.ToTable("gateway_command_files", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstance", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int?>("ClientServicesPort")
+                        .HasColumnType("integer")
+                        .HasColumnName("client_services_port");
+
+                    b.Property<string>("DatabaseInstance")
+                        .HasColumnType("text")
+                        .HasColumnName("database_instance");
+
+                    b.Property<string>("DatabaseName")
+                        .HasColumnType("text")
+                        .HasColumnName("database_name");
+
+                    b.Property<string>("DatabaseServer")
+                        .HasColumnType("text")
+                        .HasColumnName("database_server");
+
+                    b.Property<int?>("DeveloperServicesPort")
+                        .HasColumnType("integer")
+                        .HasColumnName("developer_services_port");
+
+                    b.Property<string>("Environment")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("environment");
+
+                    b.Property<DateTime>("FirstReportedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("first_reported_at");
+
+                    b.Property<int>("GatewayId")
+                        .HasColumnType("integer")
+                        .HasColumnName("gateway_id");
+
+                    b.Property<string>("Machine")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("machine");
+
+                    b.Property<int?>("ManagementServicesPort")
+                        .HasColumnType("integer")
+                        .HasColumnName("management_services_port");
+
+                    b.Property<DateTime?>("MissingSince")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("missing_since");
+
+                    b.Property<bool?>("Multitenant")
+                        .HasColumnType("boolean")
+                        .HasColumnName("multitenant");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("name");
+
+                    b.Property<int?>("ODataServicesPort")
+                        .HasColumnType("integer")
+                        .HasColumnName("odata_services_port");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("PowerShell")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("powershell");
+
+                    b.Property<string>("PublicWebBaseUrl")
+                        .HasColumnType("text")
+                        .HasColumnName("public_web_base_url");
+
+                    b.Property<DateTime?>("ReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at");
+
+                    b.Property<string>("ReadError")
+                        .HasColumnType("text")
+                        .HasColumnName("read_error");
+
+                    b.Property<DateTime>("ReportedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reported_at");
+
+                    b.Property<string>("ServerSettingsJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("server_settings");
+
+                    b.Property<string>("ServiceAccount")
+                        .HasColumnType("text")
+                        .HasColumnName("service_account");
+
+                    b.Property<string>("ServiceStartMode")
+                        .HasColumnType("text")
+                        .HasColumnName("service_start_mode");
+
+                    b.Property<string>("ServiceState")
+                        .HasColumnType("text")
+                        .HasColumnName("service_state");
+
+                    b.Property<int?>("SessionCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("session_count");
+
+                    b.Property<int?>("SoapServicesPort")
+                        .HasColumnType("integer")
+                        .HasColumnName("soap_services_port");
+
+                    b.Property<string>("State")
+                        .HasColumnType("text")
+                        .HasColumnName("state");
+
+                    b.Property<bool>("TenantsTruncated")
+                        .HasColumnType("boolean")
+                        .HasColumnName("tenants_truncated");
+
+                    b.Property<string>("UnavailableJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("unavailable");
+
+                    b.Property<string>("Version")
+                        .HasColumnType("text")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.HasIndex("GatewayId", "Machine", "Name")
+                        .IsUnique();
+
+                    b.ToTable("gateway_instances", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceApp", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("AppId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("app_id");
+
+                    b.Property<string>("DataVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("data_version");
+
+                    b.Property<bool?>("IsInstalled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_installed");
+
+                    b.Property<bool?>("IsPublished")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_published");
+
+                    b.Property<DateTime?>("MissingSince")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("missing_since");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("Publisher")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("publisher");
+
+                    b.Property<string>("Scope")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("scope");
+
+                    b.Property<string>("SyncState")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("sync_state");
+
+                    b.Property<int>("TenantRowId")
+                        .HasColumnType("integer")
+                        .HasColumnName("tenant_row_id");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.HasIndex("TenantRowId", "AppId", "Version")
+                        .IsUnique();
+
+                    b.ToTable("gateway_instance_apps", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceLicence", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateOnly?>("ExpiresOn")
+                        .HasColumnType("date")
+                        .HasColumnName("expires_on");
+
+                    b.Property<int>("InstanceId")
+                        .HasColumnType("integer")
+                        .HasColumnName("instance_id");
+
+                    b.Property<string>("Licensee")
+                        .HasColumnType("text")
+                        .HasColumnName("licensee");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("ParseProblems")
+                        .HasColumnType("text")
+                        .HasColumnName("parse_problems");
+
+                    b.Property<DateTime>("ReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at");
+
+                    b.Property<string>("SerialNumber")
+                        .HasColumnType("text")
+                        .HasColumnName("serial_number");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("text");
+
+                    b.Property<string>("TextSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("text_sha256");
+
+                    b.Property<bool>("Truncated")
+                        .HasColumnType("boolean")
+                        .HasColumnName("truncated");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InstanceId")
+                        .IsUnique();
+
+                    b.HasIndex("OrganizationId");
+
+                    b.ToTable("gateway_instance_licences", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceLicenceRange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("FromId")
+                        .HasColumnType("integer")
+                        .HasColumnName("from_id");
+
+                    b.Property<int>("LicenceId")
+                        .HasColumnType("integer")
+                        .HasColumnName("licence_id");
+
+                    b.Property<string>("ObjectType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("object_type");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("Permissions")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("permissions");
+
+                    b.Property<int>("ToId")
+                        .HasColumnType("integer")
+                        .HasColumnName("to_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.HasIndex("LicenceId", "ObjectType");
+
+                    b.ToTable("gateway_instance_licence_ranges", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceTenant", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime?>("AppsReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("apps_read_at");
+
+                    b.Property<bool>("AppsTruncated")
+                        .HasColumnType("boolean")
+                        .HasColumnName("apps_truncated");
+
+                    b.Property<string>("DatabaseName")
+                        .HasColumnType("text")
+                        .HasColumnName("database_name");
+
+                    b.Property<int>("InstanceId")
+                        .HasColumnType("integer")
+                        .HasColumnName("instance_id");
+
+                    b.Property<DateTime?>("MissingSince")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("missing_since");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<DateTime>("ReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at");
+
+                    b.Property<int?>("SessionCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("session_count");
+
+                    b.Property<string>("SessionUsersJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("session_users");
+
+                    b.Property<string>("State")
+                        .HasColumnType("text")
+                        .HasColumnName("state");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("tenant_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.HasIndex("InstanceId", "TenantId")
+                        .IsUnique();
+
+                    b.ToTable("gateway_instance_tenants", (string)null);
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayRegistrationCode", b =>
@@ -900,6 +1352,43 @@ namespace ALDevToolbox.Data.Migrations
                     b.ToTable("github_repository_candidates", (string)null);
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubRepositoryCheck", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Application")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("application");
+
+                    b.Property<DateTime>("CheckedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("checked_at");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("Repository")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("repository");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId", "Repository")
+                        .IsUnique()
+                        .HasDatabaseName("ux_github_repository_checks_org_repo");
+
+                    b.ToTable("github_repository_checks", (string)null);
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubRepositoryDrift", b =>
                 {
                     b.Property<int>("Id")
@@ -967,6 +1456,57 @@ namespace ALDevToolbox.Data.Migrations
                         .HasDatabaseName("ux_github_repository_drift_org_repo_path_field");
 
                     b.ToTable("github_repository_drift", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubRepositoryFileCheck", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.PrimitiveCollection<List<string>>("ChangedPaths")
+                        .IsRequired()
+                        .HasColumnType("text[]")
+                        .HasColumnName("changed_paths");
+
+                    b.Property<DateTime>("CheckedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("checked_at");
+
+                    b.PrimitiveCollection<List<string>>("MissingPaths")
+                        .IsRequired()
+                        .HasColumnType("text[]")
+                        .HasColumnName("missing_paths");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<int?>("PullRequestNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("pull_request_number");
+
+                    b.Property<string>("PullRequestUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("pull_request_url");
+
+                    b.Property<string>("Repository")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("repository");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId", "Repository")
+                        .IsUnique()
+                        .HasDatabaseName("ux_github_repository_file_checks_org_repo");
+
+                    b.ToTable("github_repository_file_checks", (string)null);
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubRepositoryStandardFile", b =>
@@ -1211,6 +1751,50 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<int>("OrganizationId")
                         .HasColumnType("integer")
                         .HasColumnName("organization_id");
+
+                    b.Property<DateTime?>("SourceCheckedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("source_checked_at");
+
+                    b.Property<string>("SourceCommitSha")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("source_commit_sha");
+
+                    b.Property<string>("SourceDependenciesJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("source_dependencies_json");
+
+                    b.Property<string>("SourceError")
+                        .HasColumnType("text")
+                        .HasColumnName("source_error");
+
+                    b.Property<DateTime?>("SourceFetchedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("source_fetched_at");
+
+                    b.Property<int?>("SourceIdRangeSize")
+                        .HasColumnType("integer")
+                        .HasColumnName("source_id_range_size");
+
+                    b.Property<string>("SourcePath")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("source_path");
+
+                    b.Property<string>("SourceRef")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("source_ref");
+
+                    b.Property<string>("SourceRepository")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("source_repository");
+
+                    b.Property<string>("SourceSkippedJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("source_skipped_json");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -1675,6 +2259,12 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("created_by_user_id");
 
+                    b.Property<bool>("MoveDateAfterUpdate")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("move_date_after_update");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -1729,6 +2319,12 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(250)")
                         .HasColumnName("app_name");
 
+                    b.Property<bool>("Automatic")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("automatic");
+
                     b.Property<Guid?>("BatchId")
                         .HasColumnType("uuid")
                         .HasColumnName("package_batch_id");
@@ -1769,6 +2365,10 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<DateTime>("ExecuteAfter")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("execute_after");
+
+                    b.Property<long?>("GatewayCommandId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("gateway_command_id");
 
                     b.Property<string>("Kind")
                         .IsRequired()
@@ -1815,6 +2415,11 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("requested_by_user_id");
 
+                    b.Property<string>("ScheduledByWindow")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("scheduled_by_window");
+
                     b.Property<DateTime?>("SentAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("sent_at");
@@ -1830,6 +2435,15 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(32)")
                         .HasColumnName("target_version");
 
+                    b.Property<DateTime?>("UpdateCheckedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("update_checked_at");
+
+                    b.Property<string>("UpdateResult")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("update_result");
+
                     b.Property<int?>("UpgradeId")
                         .HasColumnType("integer")
                         .HasColumnName("upgrade_id");
@@ -1843,6 +2457,10 @@ namespace ALDevToolbox.Data.Migrations
                     b.HasIndex("ProjectId");
 
                     b.HasIndex("RequestedByUserId");
+
+                    b.HasIndex("SentAt")
+                        .HasDatabaseName("ix_oe_env_upgrade_actions_follow")
+                        .HasFilter("kind = 'RunNow' AND status = 'Sent' AND update_result IS NULL");
 
                     b.HasIndex("UpgradeId")
                         .HasDatabaseName("ix_oe_env_upgrade_actions_upgrade");
@@ -3116,6 +3734,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("head_sha");
 
+                    b.Property<string>("LicenceCheckJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("licence_check");
+
                     b.Property<int>("OrganizationId")
                         .HasColumnType("integer")
                         .HasColumnName("organization_id");
@@ -3277,6 +3899,11 @@ namespace ALDevToolbox.Data.Migrations
                         .HasMaxLength(250)
                         .HasColumnType("character varying(250)")
                         .HasColumnName("author");
+
+                    b.Property<string>("AuthorEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)")
+                        .HasColumnName("author_email");
 
                     b.Property<DateTime?>("CommittedAt")
                         .HasColumnType("timestamp with time zone")
@@ -3674,6 +4301,20 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("finished_at");
 
+                    b.Property<long?>("GatewayCommandId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("gateway_command_id");
+
+                    b.Property<int>("GatewayLogOffset")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("gateway_log_offset");
+
+                    b.Property<string>("GatewayStepsJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("gateway_steps");
+
                     b.Property<DateTime?>("InstallStartedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("install_started_at");
@@ -3735,6 +4376,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
                         .HasColumnName("status");
+
+                    b.Property<bool?>("TiersRestarted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("tiers_restarted");
 
                     b.Property<int?>("TriggeredByUserId")
                         .HasColumnType("integer")
@@ -3955,6 +4600,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("friendly_name");
 
+                    b.Property<int?>("GatewayInstanceId")
+                        .HasColumnType("integer")
+                        .HasColumnName("gateway_instance_id");
+
                     b.Property<string>("GeoName")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
@@ -3967,6 +4616,22 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<DateTime?>("HardDeletePendingOn")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("hard_delete_pending_on");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Online")
+                        .HasColumnName("kind");
+
+                    b.Property<int?>("LicenseExpiryNoticeDays")
+                        .HasColumnType("integer")
+                        .HasColumnName("license_expiry_notice_days");
+
+                    b.Property<DateOnly?>("LicenseExpiryNoticeFor")
+                        .HasColumnType("date")
+                        .HasColumnName("license_expiry_notice_for");
 
                     b.Property<string>("LocationName")
                         .HasMaxLength(100)
@@ -4009,11 +4674,20 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("status_fetched_at");
 
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("tenant_id");
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
                         .HasColumnName("type");
+
+                    b.Property<short>("UpdateWindowDays")
+                        .HasColumnType("smallint")
+                        .HasColumnName("update_window_days");
 
                     b.Property<TimeOnly?>("UpdateWindowEnd")
                         .HasColumnType("time without time zone")
@@ -4035,11 +4709,23 @@ namespace ALDevToolbox.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("GatewayInstanceId")
+                        .HasDatabaseName("ix_oe_project_environments_gateway_instance_id");
+
                     b.HasIndex("OrganizationId");
+
+                    b.HasIndex("ProjectId")
+                        .HasDatabaseName("ix_oe_project_environments_project_id");
+
+                    b.HasIndex("GatewayInstanceId", "TenantId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_oe_project_environments_gateway_tenant")
+                        .HasFilter("kind = 'OnPremises' AND missing_since IS NULL");
 
                     b.HasIndex("ProjectId", "Name")
                         .IsUnique()
-                        .HasDatabaseName("ix_oe_project_environments_project_name");
+                        .HasDatabaseName("ix_oe_project_environments_project_name")
+                        .HasFilter("missing_since IS NULL OR kind = 'Online'");
 
                     b.ToTable("oe_project_environments", (string)null);
                 });
@@ -4127,6 +4813,87 @@ namespace ALDevToolbox.Data.Migrations
                     b.ToTable("oe_project_integrations", (string)null);
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectLicense", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<byte[]>("Content")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("content");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("file_name");
+
+                    b.Property<long?>("GatewayCommandId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("gateway_command_id");
+
+                    b.Property<string>("LicenceTarget")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("licence_target");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<int?>("ProjectEnvironmentId")
+                        .HasColumnType("integer")
+                        .HasColumnName("project_environment_id");
+
+                    b.Property<int>("ProjectId")
+                        .HasColumnType("integer")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("sha256");
+
+                    b.Property<int>("Size")
+                        .HasColumnType("integer")
+                        .HasColumnName("size");
+
+                    b.Property<string>("Tenant")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("tenant");
+
+                    b.Property<DateTime>("UploadedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("uploaded_at");
+
+                    b.Property<int?>("UploadedByUserId")
+                        .HasColumnType("integer")
+                        .HasColumnName("uploaded_by_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.HasIndex("ProjectId")
+                        .HasDatabaseName("ix_oe_project_licenses_project_id");
+
+                    b.HasIndex("UploadedByUserId")
+                        .HasDatabaseName("ix_oe_project_licenses_uploaded_by_user_id");
+
+                    b.HasIndex("ProjectEnvironmentId", "UploadedAt")
+                        .HasDatabaseName("ix_oe_project_licenses_environment_uploaded");
+
+                    b.ToTable("oe_project_licenses", (string)null);
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectModule", b =>
                 {
                     b.Property<int>("Id")
@@ -4200,11 +4967,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("project_id");
 
-                    b.Property<string>("Role")
+                    b.PrimitiveCollection<string[]>("Roles")
                         .IsRequired()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)")
-                        .HasColumnName("role");
+                        .HasColumnType("character varying(30)[]")
+                        .HasColumnName("roles");
 
                     b.Property<int>("UserId")
                         .HasColumnType("integer")
@@ -4530,6 +5296,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(255)")
                         .HasColumnName("allowed_branch");
 
+                    b.Property<DateTime?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("archived_at");
+
                     b.Property<string>("ArtifactSource")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -4612,6 +5382,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(50)")
                         .HasColumnName("schema_sync_mode");
 
+                    b.Property<bool>("UnpublishPrevious")
+                        .HasColumnType("boolean")
+                        .HasColumnName("unpublish_previous");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -4635,7 +5409,10 @@ namespace ALDevToolbox.Data.Migrations
                     b.HasIndex("ProjectId")
                         .HasDatabaseName("ix_oe_release_pipelines_project");
 
-                    b.ToTable("oe_release_pipelines", (string)null);
+                    b.ToTable("oe_release_pipelines", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_oe_release_pipelines_archived_is_disabled", "archived_at IS NULL OR disabled_at IS NOT NULL");
+                        });
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeRepositoryBranchHead", b =>
@@ -5123,6 +5900,12 @@ namespace ALDevToolbox.Data.Migrations
                         .HasDefaultValue(false)
                         .HasColumnName("entra_enabled");
 
+                    b.Property<int>("EnvironmentRefreshIntervalMinutes")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1440)
+                        .HasColumnName("environment_refresh_interval_minutes");
+
                     b.Property<string>("ExtensionPrefix")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
@@ -5209,6 +5992,14 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
+
+                    b.Property<string>("UpgradePermissionScope")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("AssignedTeams")
+                        .HasColumnName("upgrade_permission_scope");
 
                     b.HasKey("Id");
 
@@ -5788,6 +6579,107 @@ namespace ALDevToolbox.Data.Migrations
                     b.ToTable("recipe_suggestion_files", (string)null);
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.RepositoryMigration", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<bool>("AddTemplateExtensions")
+                        .HasColumnType("boolean")
+                        .HasColumnName("add_template_extensions");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<int?>("CreatedByUserId")
+                        .HasColumnType("integer")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<string>("CustomerName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("customer_name");
+
+                    b.Property<string>("Message")
+                        .HasColumnType("text")
+                        .HasColumnName("message");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<int?>("ProjectId")
+                        .HasColumnType("integer")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("RepositoryFullName")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("repository_full_name");
+
+                    b.Property<long?>("RepositoryGitHubId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("repository_github_id");
+
+                    b.Property<string>("RepositoryUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("repository_url");
+
+                    b.Property<string>("ShortName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("short_name");
+
+                    b.Property<string>("SourceProject")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("source_project");
+
+                    b.Property<string>("SourceProjectUrl")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("source_project_url");
+
+                    b.Property<string>("SourceRepositoryIds")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("source_repository_ids");
+
+                    b.Property<string>("Sources")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("sources");
+
+                    b.Property<bool>("Succeeded")
+                        .HasColumnType("boolean")
+                        .HasColumnName("succeeded");
+
+                    b.Property<string>("TemplateKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("template_key");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("OrganizationId", "CreatedAt");
+
+                    b.ToTable("repository_migrations", (string)null);
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.RuntimeTemplate", b =>
                 {
                     b.Property<int>("Id")
@@ -6007,6 +6899,148 @@ namespace ALDevToolbox.Data.Migrations
                     b.ToTable("runtime_template_root_folders", (string)null);
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.SealedLink", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<byte[]>("Ciphertext")
+                        .HasColumnType("bytea")
+                        .HasColumnName("ciphertext");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("closed_at");
+
+                    b.Property<string>("ClosedReason")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("closed_reason");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<int>("CreatedByUserId")
+                        .HasColumnType("integer")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<int>("FailedPassphraseAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("failed_passphrase_attempts");
+
+                    b.Property<byte[]>("Iv")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("iv");
+
+                    b.Property<string>("Label")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("label");
+
+                    b.Property<byte[]>("LinkCheckHash")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("link_check_hash");
+
+                    b.Property<bool>("LockoutNotified")
+                        .HasColumnType("boolean")
+                        .HasColumnName("lockout_notified");
+
+                    b.Property<int>("MaxViews")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_views");
+
+                    b.Property<int>("NotifiedViewCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("notified_view_count");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<byte[]>("PassphraseCheckHash")
+                        .HasColumnType("bytea")
+                        .HasColumnName("passphrase_check_hash");
+
+                    b.Property<byte[]>("PassphraseSalt")
+                        .HasColumnType("bytea")
+                        .HasColumnName("passphrase_salt");
+
+                    b.Property<string>("Token")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("token");
+
+                    b.Property<int>("ViewCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("view_count");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("Token")
+                        .IsUnique();
+
+                    b.HasIndex("OrganizationId", "ExpiresAt");
+
+                    b.HasIndex("OrganizationId", "CreatedByUserId", "CreatedAt");
+
+                    b.ToTable("sealed_links", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.SealedLinkEvent", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("IpAddress")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("ip_address");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("kind");
+
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<int>("SealedLinkId")
+                        .HasColumnType("integer")
+                        .HasColumnName("sealed_link_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.HasIndex("SealedLinkId", "OccurredAt");
+
+                    b.ToTable("sealed_link_events", (string)null);
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.SignupRequest", b =>
                 {
                     b.Property<int>("Id")
@@ -6135,6 +7169,18 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<decimal>("IndexSizeMultiplier")
                         .HasColumnType("numeric(6,3)")
                         .HasColumnName("index_size_multiplier");
+
+                    b.Property<int>("LogMinimumLevel")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(2)
+                        .HasColumnName("log_minimum_level");
+
+                    b.Property<int>("LogRetentionDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(7)
+                        .HasColumnName("log_retention_days");
 
                     b.Property<bool>("McpEnabled")
                         .HasColumnType("boolean")
@@ -6413,12 +7459,12 @@ namespace ALDevToolbox.Data.Migrations
                     NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("TargetText"), "gin");
                     NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex("TargetText"), new[] { "gin_trgm_ops" });
 
-                    b.HasIndex("OrganizationId", "Score", "HitCount")
-                        .IsDescending(false, true, true)
-                        .HasDatabaseName("ix_translation_memory_rank");
-
                     b.HasIndex("OrganizationId", "SourceLanguage", "TargetLanguage", "SourceHash")
                         .HasDatabaseName("ix_translation_memory_lookup");
+
+                    b.HasIndex("OrganizationId", "Score", "HitCount", "LastSeenAt", "Id")
+                        .IsDescending(false, true, true, true, true)
+                        .HasDatabaseName("ix_translation_memory_rank");
 
                     b.HasIndex("OrganizationId", "SourceLanguage", "TargetLanguage", "SourceHash", "TargetHash")
                         .IsUnique()
@@ -6969,6 +8015,10 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<DateTime?>("LastUsedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_used_at");
+
+                    b.Property<long?>("LastUsedTimeStep")
+                        .HasColumnType("bigint")
+                        .HasColumnName("last_used_time_step");
 
                     b.Property<string>("SecretEncrypted")
                         .IsRequired()
@@ -7611,7 +8661,99 @@ namespace ALDevToolbox.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifact", "ProjectBuildArtifact")
+                        .WithMany()
+                        .HasForeignKey("ProjectBuildArtifactId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Command");
+
+                    b.Navigation("ProjectBuildArtifact");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstance", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Gateway", "Gateway")
+                        .WithMany()
+                        .HasForeignKey("GatewayId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Gateway");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceApp", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.GatewayInstanceTenant", "Tenant")
+                        .WithMany("Apps")
+                        .HasForeignKey("TenantRowId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceLicence", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.GatewayInstance", "Instance")
+                        .WithOne("Licence")
+                        .HasForeignKey("ALDevToolbox.Domain.Entities.GatewayInstanceLicence", "InstanceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Instance");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceLicenceRange", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.GatewayInstanceLicence", "Licence")
+                        .WithMany("Ranges")
+                        .HasForeignKey("LicenceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Licence");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceTenant", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.GatewayInstance", "Instance")
+                        .WithMany("Tenants")
+                        .HasForeignKey("InstanceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Instance");
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayRegistrationCode", b =>
@@ -7667,6 +8809,17 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("Organization");
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubRepositoryCheck", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Organization");
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubRepositoryDrift", b =>
                 {
                     b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectEnvironment", "Environment")
@@ -7691,6 +8844,17 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("Organization");
 
                     b.Navigation("Release");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubRepositoryFileCheck", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Organization");
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubRepositoryStandardFile", b =>
@@ -8608,6 +9772,11 @@ namespace ALDevToolbox.Data.Migrations
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectEnvironment", b =>
                 {
+                    b.HasOne("ALDevToolbox.Domain.Entities.GatewayInstance", "GatewayInstance")
+                        .WithMany()
+                        .HasForeignKey("GatewayInstanceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
                         .WithMany()
                         .HasForeignKey("OrganizationId")
@@ -8619,6 +9788,8 @@ namespace ALDevToolbox.Data.Migrations
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("GatewayInstance");
 
                     b.Navigation("Organization");
 
@@ -8669,6 +9840,39 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("Organization");
 
                     b.Navigation("Project");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectLicense", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectEnvironment", "ProjectEnvironment")
+                        .WithMany()
+                        .HasForeignKey("ProjectEnvironmentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProject", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.User", "UploadedByUser")
+                        .WithMany()
+                        .HasForeignKey("UploadedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Organization");
+
+                    b.Navigation("Project");
+
+                    b.Navigation("ProjectEnvironment");
+
+                    b.Navigation("UploadedByUser");
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectModule", b =>
@@ -9164,6 +10368,31 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("Suggestion");
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.RepositoryMigration", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.User", "CreatedByUser")
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProject", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("CreatedByUser");
+
+                    b.Navigation("Organization");
+
+                    b.Navigation("Project");
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.RuntimeTemplate", b =>
                 {
                     b.HasOne("ALDevToolbox.Domain.Entities.ApplicationVersion", "DefaultApplicationVersion")
@@ -9253,6 +10482,42 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("Organization");
 
                     b.Navigation("RuntimeTemplate");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.SealedLink", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.User", "CreatedByUser")
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CreatedByUser");
+
+                    b.Navigation("Organization");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.SealedLinkEvent", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.SealedLink", "SealedLink")
+                        .WithMany("Events")
+                        .HasForeignKey("SealedLinkId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SealedLink");
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.SignupRequest", b =>
@@ -9575,6 +10840,23 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("Files");
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstance", b =>
+                {
+                    b.Navigation("Licence");
+
+                    b.Navigation("Tenants");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceLicence", b =>
+                {
+                    b.Navigation("Ranges");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayInstanceTenant", b =>
+                {
+                    b.Navigation("Apps");
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.Module", b =>
                 {
                     b.Navigation("Dependencies");
@@ -9674,6 +10956,11 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("RootFolders");
 
                     b.Navigation("WorkspaceExtensions");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.SealedLink", b =>
+                {
+                    b.Navigation("Events");
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.Team", b =>
