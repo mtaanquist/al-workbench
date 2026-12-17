@@ -472,8 +472,8 @@ public sealed class RestartGroupTests : IDisposable
             .ExecuteAsync(await CommandAsync(), CancellationToken.None);
 
         outcome.Succeeded.Should().BeFalse();
-        outcome.FailureMessage.Should().StartWith("All apps were installed, but the customer's gateway settings no longer allow it:")
-            .And.EndWith("So the service tiers were not restarted.");
+        outcome.FailureMessage.Should().StartWith("All apps were installed, but outside the hours set on the customer's gateway:")
+            .And.EndWith(", so the service tiers were not restarted.");
         _server.Timeline.Should().NotContain(s => s.StartsWith("stop", StringComparison.Ordinal));
         _server.Timeline.Should().NotContain($"script {After}");
     }
@@ -493,19 +493,15 @@ public sealed class RestartGroupTests : IDisposable
     }
 
     [Fact]
-    public async Task Settings_that_no_longer_allow_scripts_when_the_apps_are_in_stop_the_restart_and_the_after_script()
+    public async Task Settings_that_no_longer_allow_scripts_when_the_apps_are_in_skip_the_after_script()
     {
-        // The deployment as a whole is checked again before the restart, and it names an
-        // after script, so a tier that no longer allows scripts is not restarted either.
         var changed = new TextPolicy(Policy(bc01Allow: """["inventory", "publish", "restart", "service_control"]"""));
         var outcome = await new PublishInstallVerb(new FlippingPolicy(_policy, changed), _server.Runner(),
             new FixedTierLocator(@"C:\BC\Service", new Version(14, 0, 0, 0)), "CRONUS-BC01", _server.Restarts(), _server.ScriptRunner(_files))
             .ExecuteAsync(await CommandAsync(), CancellationToken.None);
 
         outcome.Succeeded.Should().BeFalse();
-        outcome.FailureMessage.Should().StartWith("All apps were installed, but the customer's gateway settings no longer allow it:")
-            .And.Contain("'scripts'");
-        _server.Timeline.Should().NotContain(s => s.StartsWith("stop", StringComparison.Ordinal));
+        outcome.FailureMessage.Should().Be($"All apps were installed and the service tiers restarted, but the after script {After} was not run: the customer's gateway settings no longer allow 'scripts' on CRONUS-BC01 / BC140.");
         _server.Timeline.Should().NotContain($"script {After}");
         Result(outcome).Scripts.Last().Outcome.Should().Be(GatewayScriptOutcomes.NotRun);
     }
@@ -563,18 +559,12 @@ public sealed class RestartGroupTests : IDisposable
             return then.Refresh();
         }
 
-        private bool _checked;
+        public ALWorkbench.Gateway.Core.Policy.PolicyDecision Check(GatewayCommandMessage command) => first.Check(command);
 
-        /// <summary>The first check is the one before the apps; any later one reads the new file.</summary>
-        public ALWorkbench.Gateway.Core.Policy.PolicyDecision Check(GatewayCommandMessage command)
+        public ALWorkbench.Gateway.Core.Policy.PolicyDecision CheckRestart(ALWorkbench.Gateway.Core.Policy.TierRef tier, bool startedByAgent)
         {
-            if (!_checked)
-            {
-                _checked = true;
-                return first.Check(command);
-            }
             _flipped = true;
-            return then.Check(command);
+            return then.CheckRestart(tier, startedByAgent);
         }
     }
 

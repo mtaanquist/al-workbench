@@ -34,6 +34,14 @@ public interface IGatewayPolicy
     PolicyDecision Check(GatewayCommandMessage command);
 
     /// <summary>
+    /// Whether a deployment that has installed its apps may now restart the group of
+    /// <paramref name="tier"/>: <see cref="PolicyEnforcer.CheckRestart"/> on the file as it
+    /// is now. Refreshes first; the decision carries the policy it was made on, which the
+    /// restart then uses.
+    /// </summary>
+    PolicyDecision CheckRestart(TierRef tier, bool startedByAgent);
+
+    /// <summary>
     /// The policy in force since the last <see cref="Refresh"/>: which tiers the
     /// inventory reads, and with which permissions.
     /// </summary>
@@ -210,6 +218,25 @@ public sealed class GatewayPolicySource : IGatewayPolicy
             return PolicyDecision.Refuse(decision.Reason + " The customer's gateway.toml has mistakes or could not be read, so only reading is allowed until that is fixed.") with { Policy = policy };
         }
         return decision with { Policy = policy };
+    }
+
+    public PolicyDecision CheckRestart(TierRef tier, bool startedByAgent)
+    {
+        ArgumentNullException.ThrowIfNull(tier);
+        Refresh();
+        GatewayPolicy policy;
+        string state;
+        lock (_lock)
+        {
+            policy = _inForce;
+            state = _state;
+        }
+        if (state != GatewayPolicyStates.Valid)
+        {
+            return PolicyDecision.Refuse(
+                "the customer's gateway settings changed while the apps were installed and now only allow reading") with { Policy = policy };
+        }
+        return PolicyEnforcer.CheckRestart(policy, tier, startedByAgent, _clock.UtcNow, _zone) with { Policy = policy };
     }
 
     /// <summary>Reads and parses the file when its content changed. Called under the lock.</summary>

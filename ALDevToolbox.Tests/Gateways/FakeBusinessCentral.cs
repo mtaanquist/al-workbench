@@ -459,4 +459,7 @@ internal sealed class TextPolicy : IGatewayPolicy
             ? PolicyDecision.Refuse(problem!)
             : PolicyEnforcer.Check(InForce, request, DateTimeOffset.UtcNow, TimeZoneInfo.Utc)) with { Policy = InForce };
     }
+
+    public PolicyDecision CheckRestart(TierRef tier, bool startedByAgent) =>
+        PolicyEnforcer.CheckRestart(InForce, tier, startedByAgent, DateTimeOffset.UtcNow, TimeZoneInfo.Utc) with { Policy = InForce };
 }

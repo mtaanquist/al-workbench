@@ -543,12 +543,18 @@ public sealed class GatewayService
         }, ct);
         if (updated == 0) return null;
 
+        // Revoked between the update and this read: answer as if the update had missed.
+        var state = await live.AsNoTracking().Select(g => (GatewayState?)g.State).FirstOrDefaultAsync(ct);
+        if (state is null) return null;
+
         // The policy only from an approved gateway: a pending one may be a rotation code in
         // the wrong hands, and the settings builder starts from what is stored here. The
-        // gateway sends it again with every heartbeat until it is approved.
-        if (policyJson is not null || policyStale)
+        // gateway sends it again with every heartbeat until one is answered as approved, and
+        // the answer comes from the same read as this decision, so an approval landing in
+        // between makes the gateway send it once more rather than lose it.
+        if (state == GatewayState.Approved && (policyJson is not null || policyStale))
         {
-            await live.Where(g => g.State == GatewayState.Approved).ExecuteUpdateAsync(s =>
+            await live.ExecuteUpdateAsync(s =>
             {
                 if (policyJson is not null)
                 {
@@ -562,10 +568,6 @@ public sealed class GatewayService
                 }
             }, ct);
         }
-
-        // Revoked between the update and this read: answer as if the update had missed.
-        var state = await live.AsNoTracking().Select(g => (GatewayState?)g.State).FirstOrDefaultAsync(ct);
-        if (state is null) return null;
 
         // The replay table only needs a row until its token could no longer be
         // accepted; each heartbeat clears this gateway's spent ones, and

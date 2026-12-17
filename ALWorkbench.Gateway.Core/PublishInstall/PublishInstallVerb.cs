@@ -217,17 +217,15 @@ public sealed class PublishInstallVerb : ICommandExecutor
 
         progress("All apps are installed. Restarting the service tiers, so nobody keeps running the previous version.");
         // The settings as they are now: the group, the after script and the permissions
-        // all come from this read, never from the one before the apps.
-        var snapshot = _policy.Refresh();
-        var policy = snapshot.Policy ?? _policy.InForce;
+        // all come from this one read, never from the one before the apps. What a restart
+        // needs is checked again too, change hours above all: the apps may have taken
+        // hours, and a restart signs everyone out.
+        var again = _policy.CheckRestart(tier.Tier, command.StartedByAgent);
+        var policy = again.Policy ?? _policy.InForce;
         var current = policy.Find(tier.Tier);
         var database = policy.DatabaseOf(tier.Tier);
         string? refusal = null;
-        if (snapshot.Report.State != GatewayPolicyStates.Valid)
-        {
-            refusal = "the customer's gateway settings changed while the apps were installed and now only allow reading, so the service tiers were not restarted.";
-        }
-        else if (current is null)
+        if (current is null)
         {
             refusal = $"{tier.Tier} is no longer listed in the customer's gateway settings, so the service tiers were not restarted.";
         }
@@ -235,11 +233,10 @@ public sealed class PublishInstallVerb : ICommandExecutor
         {
             refusal = $"the customer's gateway settings no longer allow 'restart' on {notAllowed}, so the service tiers were not restarted.";
         }
-        else if (_policy.Check(command) is { Allowed: false } again)
+        else if (!again.Allowed)
         {
-            // The whole check again, as for a licence import: change hours above all, since
-            // the apps may have taken hours and a restart signs everyone out.
-            refusal = "the customer's gateway settings no longer allow it: " + (again.Reason ?? "no reason given").TrimEnd('.') + ". So the service tiers were not restarted.";
+            refusal = (again.Reason ?? "the customer's gateway settings no longer allow it").TrimEnd('.') + ", so the service tiers were not restarted.";
+            refusal = char.ToLowerInvariant(refusal[0]) + refusal[1..];
         }
         if (refusal is not null)
         {
@@ -480,9 +477,11 @@ public sealed class PublishInstallVerb : ICommandExecutor
         report.From = plan.From;
 
         var steps = plan.ToRun.ToList();
-        // Not stopped by the command's token: cancelling would kill PowerShell in the middle
-        // of a sync or data upgrade, which is worse than letting the step run to its end
-        // (or its timeout). A stop is honoured between apps instead, as the restart runner does.
+        // Not stopped by the command's token: AL Workbench closing the command would kill
+        // PowerShell in the middle of a sync or data upgrade, which is worse than letting
+        // the step run to its end (or its timeout); that stop is honoured between apps. A
+        // service stop still ends it once the host's shutdown time runs out, when the job
+        // object closes: the next start reports the command as interrupted.
         var applied = await _runner.RunAsync(PublishInstallScript.Apply, target,
             PublishInstallScript.ApplyParameters(tier.Tier.Instance, request.Tenant, app, report.Path!, steps),
             PublishInstallScript.ApplyTimeout, progress, CancellationToken.None).ConfigureAwait(false);
