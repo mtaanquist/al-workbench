@@ -888,21 +888,34 @@ public sealed class ProjectServiceTests : IDisposable
         loaded.Repositories.Should().OnlyContain(r => r.OrganizationId == TestDb.DefaultOrgId);
     }
 
-    [Theory]
-    [InlineData(ProjectHostingType.MicrosoftCloud)]
-    [InlineData(ProjectHostingType.CustomerHardware)]
-    public async Task Create_stores_where_the_solution_is_hosted(ProjectHostingType hosting)
+    [Fact]
+    public async Task Create_stores_where_the_solution_is_hosted()
     {
         // Asked on the create form (#1780), so an on-premises solution has its
         // Environments tab from the start.
         await using var ctx = _db.NewContext();
         var svc = Svc(ctx);
 
-        var id = await svc.CreateProjectAsync(NewInput("CRONUS A/S") with { HostingType = hosting });
+        var id = await svc.CreateProjectAsync(NewInput("CRONUS A/S") with { HostingType = ProjectHostingType.CustomerHardware });
 
         var loaded = await svc.GetProjectAsync(id);
-        loaded!.HostingType.Should().Be(hosting);
-        loaded.IsOnPremises.Should().Be(hosting != ProjectHostingType.MicrosoftCloud);
+        loaded!.HostingType.Should().Be(ProjectHostingType.CustomerHardware);
+        loaded.IsOnPremises.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Create_leaves_the_default_hosting_unset()
+    {
+        // The form preselects Microsoft's cloud. Stored as a choice, it would make the
+        // Customer tab of every new solution look filled in.
+        await using var ctx = _db.NewContext();
+        var svc = Svc(ctx);
+
+        var id = await svc.CreateProjectAsync(NewInput("CRONUS A/S") with { HostingType = ProjectHostingType.MicrosoftCloud });
+
+        var loaded = await svc.GetProjectAsync(id);
+        loaded!.HostingType.Should().BeNull();
+        loaded.IsOnPremises.Should().BeFalse();
     }
 
     [Fact]
