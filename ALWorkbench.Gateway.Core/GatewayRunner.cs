@@ -158,6 +158,7 @@ public sealed class GatewayRunner
             return GatewayRunOutcome.NotRegistered;
         }
         _fingerprint = settings.KeyFingerprint;
+        ClearLeftoverWork();
         // The policy source logs what is wrong, in words for customer IT.
         if (_policy.Start().Count > 0) return GatewayRunOutcome.PolicyUnsafe;
         // Service tiers a restart group stopped and the last run never started again
@@ -349,7 +350,9 @@ public sealed class GatewayRunner
             InterruptedCommandIds = interrupted,
             Policy = sendPolicy ? policy.Report : null,
         }, ct).ConfigureAwait(false);
-        if (sendPolicy)
+        // AL Workbench keeps a pending gateway's policy out of what Admins build settings
+        // from, so it is sent again with every heartbeat until one is answered as approved.
+        if (sendPolicy && answer.Approved)
         {
             // An edited gateway.toml can list a tier the last round did not read, or
             // stop listing one: read them again now rather than at the next round,
@@ -689,6 +692,16 @@ public sealed class GatewayRunner
     {
         var files = new Dictionary<long, string>();
         if (command.Files.Count == 0) return (files, null);
+        // AL Workbench caps an upload at 50 MB; anything far past that is not a file it
+        // would send, and filling the disk is not something a server should be able to do.
+        if (command.Files.FirstOrDefault(f => f.Size is < 0 or > MaxFileBytes) is not null
+            || command.Files.Sum(f => f.Size) > MaxCommandBytes)
+        {
+            var which = command.Files.FirstOrDefault(f => f.Size is < 0 or > MaxFileBytes)?.Name;
+            return (files, GatewayCommandOutcome.Failure(which is null
+                ? $"The command's files add up to more than the gateway accepts ({MaxCommandBytes / 1024 / 1024} MB). Nothing was run."
+                : $"The file '{which}' is larger than the gateway accepts ({MaxFileBytes / 1024 / 1024} MB). Nothing was run."));
+        }
         Directory.CreateDirectory(folder);
         try
         {
@@ -815,14 +828,34 @@ public sealed class GatewayRunner
         }
     }
 
-    /// <summary>The file's own name with anything Windows would not accept replaced, and never a path.</summary>
+    /// <summary>The most one downloaded file may be.</summary>
+    public const long MaxFileBytes = 256L * 1024 * 1024;
+
+    /// <summary>The most all of one command's files may add up to.</summary>
+    public const long MaxCommandBytes = 1024L * 1024 * 1024;
+
+    /// <summary>
+    /// The file's own name with anything Windows would not accept replaced, and never a path.
+    /// Square brackets go too: PowerShell's <c>-Path</c> reads them as a wildcard.
+    /// </summary>
     public static string SafeFileName(string name)
     {
         var leaf = Path.GetFileName(name.Replace('\\', '/'));
-        var invalid = Path.GetInvalidFileNameChars().Concat(['<', '>', ':', '"', '|', '?', '*', '/', '\\']).ToHashSet();
+        var invalid = Path.GetInvalidFileNameChars().Concat(['<', '>', ':', '"', '|', '?', '*', '/', '\\', '[', ']']).ToHashSet();
         var safe = new string(leaf.Select(c => invalid.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim('.', ' ');
         if (safe.Length > 100) safe = safe[^100..];
         return safe.Length == 0 ? "file" : safe;
+    }
+
+    /// <summary>
+    /// A command's folder is deleted when it ends, but not when the service was killed in
+    /// the middle of one. No command runs yet at this point, so whatever is there is left
+    /// over, and it may hold a licence file.
+    /// </summary>
+    private void ClearLeftoverWork()
+    {
+        if (!Directory.Exists(_options.WorkDirectory)) return;
+        foreach (var folder in Directory.EnumerateDirectories(_options.WorkDirectory)) TryDelete(folder);
     }
 
     private void TryDelete(string folder)

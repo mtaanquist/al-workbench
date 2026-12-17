@@ -460,6 +460,25 @@ public sealed class RestartGroupTests : IDisposable
     }
 
     [Fact]
+    public async Task Change_hours_that_closed_while_the_apps_were_installed_stop_the_restart()
+    {
+        // The apps can take hours, and a restart signs everyone out: the whole check runs
+        // again before it, change hours included (as it does for a licence import).
+        var now = DateTime.UtcNow;
+        var closed = $"change_hours = \"{now.AddHours(2):HH}:00-{now.AddHours(3):HH}:00\"";
+        var changed = new TextPolicy(Policy().Replace("allow_unsigned = true", "allow_unsigned = true\n" + closed, StringComparison.Ordinal));
+        var outcome = await new PublishInstallVerb(new FlippingPolicy(_policy, changed), _server.Runner(),
+            new FixedTierLocator(@"C:\BC\Service", new Version(14, 0, 0, 0)), "CRONUS-BC01", _server.Restarts(), _server.ScriptRunner(_files))
+            .ExecuteAsync(await CommandAsync(), CancellationToken.None);
+
+        outcome.Succeeded.Should().BeFalse();
+        outcome.FailureMessage.Should().StartWith("All apps were installed, but outside the hours set on the customer's gateway:")
+            .And.EndWith(", so the service tiers were not restarted.");
+        _server.Timeline.Should().NotContain(s => s.StartsWith("stop", StringComparison.Ordinal));
+        _server.Timeline.Should().NotContain($"script {After}");
+    }
+
+    [Fact]
     public async Task The_after_script_comes_from_the_settings_read_again_before_the_restart()
     {
         const string NewAfter = @"C:\ALWorkbench\after-restart-v2.ps1";
@@ -541,6 +560,12 @@ public sealed class RestartGroupTests : IDisposable
         }
 
         public ALWorkbench.Gateway.Core.Policy.PolicyDecision Check(GatewayCommandMessage command) => first.Check(command);
+
+        public ALWorkbench.Gateway.Core.Policy.PolicyDecision CheckRestart(ALWorkbench.Gateway.Core.Policy.TierRef tier, bool startedByAgent)
+        {
+            _flipped = true;
+            return then.CheckRestart(tier, startedByAgent);
+        }
     }
 
     // ---------------------------------------------------------------- scripts

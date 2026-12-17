@@ -160,6 +160,19 @@ public sealed class OnPremisesLicenceServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task The_import_plan_is_only_shown_to_someone_who_can_see_the_solution()
+    {
+        await SetPolicyAsync();
+        await SetVisibilityAsync(ProjectVisibility.Private);
+        ActAs(_stranger);
+
+        await using var ctx = _db.NewContext();
+        var act = () => Service(ctx).GetImportPlanAsync(_environmentId);
+
+        await act.Should().ThrowAsync<ProjectAccessDeniedException>();
+    }
+
+    [Fact]
     public async Task Someone_who_cannot_manage_the_solution_cannot_upload()
     {
         await SetPolicyAsync();

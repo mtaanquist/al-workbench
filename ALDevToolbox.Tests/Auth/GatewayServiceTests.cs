@@ -515,11 +515,41 @@ public sealed class GatewayServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_pending_gateway_cannot_put_a_policy_in_front_of_the_admins()
+    {
+        // Pending may mean a leaked rotation code: what it says its settings are is not
+        // stored for the settings builder to start from. Its computer name is cleaned of
+        // control and formatting characters, since it names the gateway in lists and emails.
+        await SeedAsync();
+        using var key = GatewayTestKit.NewKey();
+        var registered = await GatewayTestKit.RegisterAsync(_db, _clock, TestDb.DefaultOrgId, _admin.Id, key);
+        var asGateway = new AmbientOrganizationContext { CurrentOrganizationId = TestDb.DefaultOrgId };
+        var report = new GatewayPolicyReport
+        {
+            State = GatewayPolicyStates.Valid,
+            Instances = [new GatewayPolicyInstance { Machine = "CRONUS-BC01", Name = "BC140", Allow = ["inventory", "publish"] }],
+        };
+
+        await using (var ctx = _db.NewContext(asGateway))
+        {
+            (await GatewayTestKit.NewService(ctx, asGateway, _clock).HeartbeatAsync(registered.GatewayId,
+                new GatewayHeartbeatRequest { Version = "1.3.0\u0007", MachineName = "CRONUS-\u202EBC01\n", Policy = report }))!.Approved.Should().BeFalse();
+        }
+
+        await using var read = _db.NewContext();
+        var gateway = await read.Gateways.AsNoTracking().SingleAsync();
+        gateway.EffectivePolicyJson.Should().BeNull();
+        gateway.PolicyReportedAt.Should().BeNull();
+        gateway.MachineName.Should().Be("CRONUS-BC01");
+        gateway.ReportedVersion.Should().Be("1.3.0");
+    }
+
+    [Fact]
     public async Task Heartbeat_stores_the_policy_report_when_it_carries_one_and_keeps_it_when_it_does_not()
     {
         await SeedAsync();
         using var key = GatewayTestKit.NewKey();
-        var registered = await GatewayTestKit.RegisterAsync(_db, _clock, TestDb.DefaultOrgId, _admin.Id, key);
+        var registered = await GatewayTestKit.RegisterAsync(_db, _clock, TestDb.DefaultOrgId, _admin.Id, key, approve: true);
         var asGateway = new AmbientOrganizationContext { CurrentOrganizationId = TestDb.DefaultOrgId };
         var report = new GatewayPolicyReport
         {
@@ -566,7 +596,7 @@ public sealed class GatewayServiceTests : IDisposable
     {
         await SeedAsync();
         using var key = GatewayTestKit.NewKey();
-        var registered = await GatewayTestKit.RegisterAsync(_db, _clock, TestDb.DefaultOrgId, _admin.Id, key);
+        var registered = await GatewayTestKit.RegisterAsync(_db, _clock, TestDb.DefaultOrgId, _admin.Id, key, approve: true);
         var asGateway = new AmbientOrganizationContext { CurrentOrganizationId = TestDb.DefaultOrgId };
         var good = new GatewayPolicyReport
         {

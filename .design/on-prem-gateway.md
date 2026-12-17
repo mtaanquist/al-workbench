@@ -205,7 +205,10 @@ its own count from receipt, never by comparing clocks. A due deployment whose ga
 therefore fails at its expiry with "The gateway was offline", and never starts after its window.
 Once claimed, a command is not timed out while the gateway keeps heartbeating it as running, because
 a data upgrade can legitimately take a long time. A claimed command whose gateway stops heartbeating
-is failed after 10 minutes of silence.
+is failed after 10 minutes of silence. Silence only counts once AL Workbench itself has been
+running for those 10 minutes: after a deploy or an outage every report is old, yet the command may
+still be running and reports again once the gateway reconnects. Gateways are not announced offline
+in that first stretch either.
 
 Silence is measured per command (`last_reported_at`, moved by the claim, each progress post and each
 heartbeat that lists it), not only per gateway. That also catches a command whose claim answer never
@@ -537,7 +540,7 @@ mode and account (`Win32_Service`); ten whitelisted configuration keys (database
 and name, multitenant, the five ports, the public web base URL), and the whole configuration only
 where the tier allows `server_settings` (#1795): every key and value, except that a key naming a
 secret is sent as withheld with no value, decided by the gateway before it sends anything
-(`InventoryNormaliser.IsSecret`, by whole PascalCase words: password, passphrase, SAS, a
+(`GatewayServerSettingSecrets.IsSecret` in the contract, which AL Workbench applies again on arrival so an older or hand-changed gateway still cannot store a secret; by whole PascalCase words: password, passphrase, SAS, a
 `Protected` prefix, connection string, private/access/account/shared/encryption key, or ending in
 secret, key, token, credential or signature; plus a harmless-looking key whose value carries
 `Password=`, `AccountKey=`, `sig=` and the like). The gateway is the trust boundary here: the app
@@ -1080,7 +1083,7 @@ kind.
   off instead, and the follower appends the gateway's lines to the deployment log, which is what the
   page polls; the gateway target's `StartInstallAsync` and `WaitForInstallAsync` are never called.
 
-**Migration** `20270316000000_DeployToOnPremises`: `oe_release_pipelines.unpublish_previous`
+**Migration** `20270407000000_DeployToOnPremises`: `oe_release_pipelines.unpublish_previous`
 (default true), `oe_project_deliveries.tiers_restarted`, `gateway_command_id` (no foreign key, as
 above) and `gateway_log_offset` (default 0), and
 `gateway_command_files.project_build_artifact_id` with its index and foreign key.
@@ -1278,8 +1281,15 @@ published.". An app that fails records the after script as not run and restarts 
 app was already installed nothing changed, so nothing is restarted and the after script does not
 run either. The settings are read again just before the restart, and the group, the after script
 and the permissions all come from that read: if they no longer allow `restart` on a group tier, the
-command fails with the apps installed and nothing restarted; if they no longer allow `scripts` on the
-publishing tier, the after script is "not run" and the command fails with the tiers restarted.
+command fails with the apps installed and nothing restarted. What a restart needs is then checked
+again on that same read (`PolicyEnforcer.CheckRestart`: the production rule for AI assistants and
+`change_hours` on every tier of the group), so a restart that would now land outside the change
+hours fails the same way (staging review, 2026-12): the apps can take hours, and a restart signs
+everyone out. If the settings no longer allow `scripts` on the publishing tier, the tiers are still
+restarted, the after script is "not run" and the command fails. AL Workbench closing the command
+never kills PowerShell in the middle of an app's steps: it is honoured before the next app, which
+is reported as not started. A service stop still ends a step once the host's shutdown time runs
+out, and the next start reports the command as interrupted.
 Everything before that comes from the settings the policy check judged (`PolicyDecision.Policy`),
 never from a later read, so what runs is what was allowed.
 
@@ -1370,7 +1380,7 @@ mode, `restarted`, a message when nothing was restarted, and each tier with `res
 
 **AL Workbench.** The follower (`DeliveryService.FollowGatewayDeliveryAsync`) reads the steps out of
 the result (`DeliveryGatewaySteps.From`) and stores them on the deployment as
-`oe_project_deliveries.gateway_steps` (jsonb, migration `20270317000000_RecordGatewaySteps`): the
+`oe_project_deliveries.gateway_steps` (jsonb, migration `20270408000000_RecordGatewaySteps`): the
 before script, one line per tier, the after script, each `done`, `failed` or `not-done`. A group
 nothing was done to (nothing installed, the settings changed) is one line naming its tiers. A
 command that failed though no app did fails the deployment with the step's own sentence: "The
@@ -1560,7 +1570,7 @@ gateway settings did not allow this import ... Ask the customer's IT to check th
 raw text stays in the command's log on the gateway's page; a restart the settings stopped is said the
 same way.
 
-**Storage and audit.** `oe_project_licenses` (migration `20270318000000_AddProjectLicenses`) keeps
+**Storage and audit.** `oe_project_licenses` (migration `20270409000000_AddProjectLicenses`) keeps
 each upload once, never changed afterwards, so its one audit row (`ProjectLicense`, "Licence file")
 is the upload itself. It stores the target and, for a Tenant import, the tenant as sent, so "Last
 upload ... into the tenant X" names where it went even if the environment is later linked elsewhere; the bytes are recorded as `ContentSha256`, never copied. How the import went is
@@ -1663,7 +1673,7 @@ pull-request builds alike, before it prepares or makes any automatic deployment;
 skipped (it is never deployed). It checks each linked, not-missing on-premises environment of the
 Solution that is **Production, or that a deployment pipeline drawing from the build's pipeline
 targets** (a test tier included), each on its own, and stores the answers as
-`oe_project_builds.licence_check` (jsonb, migration `20270319000000_RecordBuildLicenceCheck`): per
+`oe_project_builds.licence_check` (jsonb, migration `20270410000000_RecordBuildLicenceCheck`): per
 environment the outcome (`passed`, `outside_licence`, `not_checked`), the reason, the findings (at most
 200 kept, the count whole), how many objects were asked about, the tier's version, when it was checked
 and when the licence it was compared with was read. It is best-effort: anything thrown is logged and
@@ -1791,7 +1801,7 @@ confirm button stays disabled until the plan has loaded without a refusal.
 other tiers come from the customer's settings file. In one transaction it queues the command,
 writes an `oe_environment_upgrade_actions` row (`RestartServiceTier`, `RestartServiceTiers`,
 `StopServiceTier`, `StartServiceTier`) linked by the new nullable `gateway_command_id` (migration
-`20270320000000_LinkServiceTierActionsToCommands`, no foreign key, as `oe_project_licenses`), and an
+`20270411000000_LinkServiceTierActionsToCommands`, no foreign key, as `oe_project_licenses`), and an
 audit row on the environment (who, when, the action, the tiers, the command id). That table is not
 audited by the interceptor, so the audit row is written by hand, as `ProjectConnectionService`
 does for its environment actions. The gateway is woken after the commit. If the save fails after the

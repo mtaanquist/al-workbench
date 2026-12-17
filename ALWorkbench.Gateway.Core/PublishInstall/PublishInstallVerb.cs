@@ -166,6 +166,16 @@ public sealed class PublishInstallVerb : ICommandExecutor
         for (var i = 0; i < reports.Count; i++)
         {
             var report = reports[i];
+            if (ct.IsCancellationRequested)
+            {
+                foreach (var later in reports.Skip(i))
+                {
+                    later.Outcome = GatewayPublishInstallOutcomes.Skipped;
+                    later.Message = "Not started, because the command was stopped.";
+                }
+                if (database?.After is { } stoppedAfter) scripts.Add(CustomerScripts.NotRun(GatewayScriptStages.After, stoppedAfter, "Not run, because the command was stopped."));
+                return Finish(reports, "The command was stopped (the gateway service is stopping, or AL Workbench closed the command) before every app was installed.", scripts);
+            }
             context.Progress($"App {i + 1} of {reports.Count}: {report.Title} on tenant '{request.Tenant}'.");
             var failure = await InstallAsync(report, request, tier, target, syncMode, context.Progress, ct).ConfigureAwait(false);
             if (failure is null) continue;
@@ -180,7 +190,7 @@ public sealed class PublishInstallVerb : ICommandExecutor
             return Finish(reports, failure + after, scripts);
         }
 
-        return await RestartGroupAsync(reports, tier, judged, scripts, command.Id, context.Progress, ct).ConfigureAwait(false);
+        return await RestartGroupAsync(reports, tier, judged, scripts, command, context.Progress, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -193,7 +203,7 @@ public sealed class PublishInstallVerb : ICommandExecutor
     /// still reported as installed.
     /// </summary>
     private async Task<GatewayCommandOutcome> RestartGroupAsync(List<AppReport> reports, EffectiveInstance tier, GatewayPolicy judged,
-        List<GatewayScriptResult> scripts, long commandId, Action<string> progress, CancellationToken ct)
+        List<GatewayScriptResult> scripts, GatewayCommandMessage command, Action<string> progress, CancellationToken ct)
     {
         const string NotRestarted = "Not run, because the service tiers were not restarted.";
         var changed = reports.Any(r => r.Outcome is GatewayPublishInstallOutcomes.Installed or GatewayPublishInstallOutcomes.Upgraded);
@@ -207,23 +217,26 @@ public sealed class PublishInstallVerb : ICommandExecutor
 
         progress("All apps are installed. Restarting the service tiers, so nobody keeps running the previous version.");
         // The settings as they are now: the group, the after script and the permissions
-        // all come from this read, never from the one before the apps.
-        var snapshot = _policy.Refresh();
-        var policy = snapshot.Policy ?? _policy.InForce;
+        // all come from this one read, never from the one before the apps. What a restart
+        // needs is checked again too, change hours above all: the apps may have taken
+        // hours, and a restart signs everyone out.
+        var again = _policy.CheckRestart(tier.Tier, command.StartedByAgent);
+        var policy = again.Policy ?? _policy.InForce;
         var current = policy.Find(tier.Tier);
         var database = policy.DatabaseOf(tier.Tier);
         string? refusal = null;
-        if (snapshot.Report.State != GatewayPolicyStates.Valid)
-        {
-            refusal = "the customer's gateway settings changed while the apps were installed and now only allow reading, so the service tiers were not restarted.";
-        }
-        else if (current is null)
+        if (current is null)
         {
             refusal = $"{tier.Tier} is no longer listed in the customer's gateway settings, so the service tiers were not restarted.";
         }
         else if (RestartGroupRunner.GroupOf(policy, tier.Tier).Tiers.FirstOrDefault(t => policy.Find(t)?.Allows(PolicyPermission.Restart) != true) is { } notAllowed)
         {
             refusal = $"the customer's gateway settings no longer allow 'restart' on {notAllowed}, so the service tiers were not restarted.";
+        }
+        else if (!again.Allowed)
+        {
+            refusal = (again.Reason ?? "the customer's gateway settings no longer allow it").TrimEnd('.') + ", so the service tiers were not restarted.";
+            refusal = char.ToLowerInvariant(refusal[0]) + refusal[1..];
         }
         if (refusal is not null)
         {
@@ -233,7 +246,7 @@ public sealed class PublishInstallVerb : ICommandExecutor
             return GatewayCommandOutcome.Failure($"All apps were installed, but {refusal}", Result(reports, notRun, scripts));
         }
 
-        var restart = await _restarts.RunAsync(policy, tier.Tier, progress, ct, commandId).ConfigureAwait(false);
+        var restart = await _restarts.RunAsync(policy, tier.Tier, progress, ct, command.Id).ConfigureAwait(false);
         if (!restart.Restarted)
         {
             var failed = restart.Tiers.FirstOrDefault(t => t.Outcome == GatewayRestartTierOutcomes.Failed);
@@ -464,9 +477,14 @@ public sealed class PublishInstallVerb : ICommandExecutor
         report.From = plan.From;
 
         var steps = plan.ToRun.ToList();
+        // Not stopped by the command's token: AL Workbench closing the command would kill
+        // PowerShell in the middle of a sync or data upgrade, which is worse than letting
+        // the step run to its end (or its timeout); that stop is honoured between apps. A
+        // service stop still ends it once the host's shutdown time runs out, when the job
+        // object closes: the next start reports the command as interrupted.
         var applied = await _runner.RunAsync(PublishInstallScript.Apply, target,
             PublishInstallScript.ApplyParameters(tier.Tier.Instance, request.Tenant, app, report.Path!, steps),
-            PublishInstallScript.ApplyTimeout, progress, ct).ConfigureAwait(false);
+            PublishInstallScript.ApplyTimeout, progress, CancellationToken.None).ConfigureAwait(false);
         if (!applied.Succeeded)
         {
             // Killed or crashed: which steps finished is unknown, so none is blamed.

@@ -785,7 +785,7 @@ public sealed class GatewayCommandService
     /// drops the content of final commands' files, and clears spent replay-protection rows. Called by
     /// <see cref="GatewayCommandSweep"/> inside the organisation's ambient scope.
     /// </summary>
-    public async Task<GatewayCommandSweepResult> SweepAsync(CancellationToken ct = default)
+    public async Task<GatewayCommandSweepResult> SweepAsync(DateTime? listeningSince = null, CancellationToken ct = default)
     {
         RequireOrganizationId();
         var now = Now;
@@ -814,8 +814,12 @@ public sealed class GatewayCommandService
                 .SetProperty(c => c.FailureMessage, RekeyedMessage), ct);
 
         var quietSince = now - SilenceLimit;
+        // Silence is only counted once this app has been listening for the whole limit:
+        // after a deploy or an outage longer than it, every gateway's last report is old,
+        // yet its commands may still be running and will report once it reconnects.
+        var justStarted = listeningSince is { } since && since > quietSince;
         // The gateway itself went quiet: the likelier reason, and the clearer message.
-        var gatewaySilent = await _db.GatewayCommands
+        var gatewaySilent = justStarted ? 0 : await _db.GatewayCommands
             .Where(c => (c.Status == GatewayCommandStatus.Claimed || c.Status == GatewayCommandStatus.Running)
                         && (c.LastReportedAt == null || c.LastReportedAt < quietSince)
                         && (c.Gateway!.LastSeenAt == null || c.Gateway.LastSeenAt < quietSince))
@@ -825,7 +829,7 @@ public sealed class GatewayCommandService
                 .SetProperty(c => c.FailureMessage, GatewaySilentMessage), ct);
         // The gateway is alive but has stopped listing this one: it never received it
         // (the answer to the claim was lost), or lost track of it.
-        var commandSilent = await _db.GatewayCommands
+        var commandSilent = justStarted ? 0 : await _db.GatewayCommands
             .Where(c => (c.Status == GatewayCommandStatus.Claimed || c.Status == GatewayCommandStatus.Running)
                         && (c.LastReportedAt == null || c.LastReportedAt < quietSince))
             .ExecuteUpdateAsync(s => s

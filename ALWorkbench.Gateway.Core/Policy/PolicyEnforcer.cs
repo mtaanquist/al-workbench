@@ -293,16 +293,39 @@ public static class PolicyEnforcer
                 return PolicyDecision.Refuse($"The gateway's settings have no rule for '{GatewayVerbs.ToWire(request.Verb)}' commands, so it does not run them.");
         }
         if (refusal is not null) return refusal;
+        return WhoAndWhen(touched, request.StartedByAgent, utcNow, zone);
+    }
 
-        foreach (var each in touched.Distinct())
+    /// <summary>
+    /// Whether the restart group of <paramref name="target"/> may be restarted right now as
+    /// the last step of a deployment: every tier in it allows <c>restart</c>, none is
+    /// production when an AI assistant started it, and all are inside their change hours.
+    /// Only what the restart itself needs: a deployment's other rules (publishing, tenants,
+    /// scripts) were judged before its apps went in, and no longer decide anything.
+    /// </summary>
+    public static PolicyDecision CheckRestart(GatewayPolicy policy, TierRef target, bool startedByAgent, DateTimeOffset utcNow, TimeZoneInfo zone)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        ArgumentNullException.ThrowIfNull(target);
+        var tier = policy.Find(target);
+        if (tier is null) return NotListed(target);
+        var group = (policy.DatabaseOf(tier.Tier)?.Restart ?? [tier.Tier]).Select(t => policy.Find(t)!).ToList();
+        return NeedAll(group, PolicyPermission.Restart) ?? WhoAndWhen(group, startedByAgent, utcNow, zone);
+    }
+
+    /// <summary>The rules every touched tier must pass whatever the verb: production and AI assistants, then the change hours.</summary>
+    private static PolicyDecision WhoAndWhen(IEnumerable<EffectiveInstance> touched, bool startedByAgent, DateTimeOffset utcNow, TimeZoneInfo zone)
+    {
+        var tiers = touched.Distinct().ToList();
+        foreach (var each in tiers)
         {
-            if (request.StartedByAgent && each.Environment == PolicyEnvironment.Production)
+            if (startedByAgent && each.Environment == PolicyEnvironment.Production)
             {
                 return PolicyDecision.Refuse(
                     $"{each.Tier} is a production service tier, and AI assistants cannot change on-premises production. Start this from AL Workbench in the browser.");
             }
         }
-        foreach (var each in touched.Distinct())
+        foreach (var each in tiers)
         {
             if (each.ChangeHours is { } window && !window.Contains(utcNow, zone))
             {

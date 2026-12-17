@@ -236,6 +236,12 @@ public sealed class OnPremisesLicenceService
     /// </summary>
     public async Task<LicenceImportPlan?> GetImportPlanAsync(int environmentId, CancellationToken ct = default)
     {
+        var projectId = await _db.OeProjectEnvironments.AsNoTracking()
+            .Where(e => e.Id == environmentId && e.Kind == OeEnvironmentKind.OnPremises)
+            .Select(e => (int?)e.ProjectId)
+            .FirstOrDefaultAsync(ct);
+        if (projectId is null) return null;
+        await _access.EnsureCanViewAsync(projectId.Value, ct);
         var facts = await OnPremisesDeployFacts.LoadAsync(_db, environmentId, ct);
         return facts is null ? null : await PlanAsync(facts, forDialog: true, ct);
     }

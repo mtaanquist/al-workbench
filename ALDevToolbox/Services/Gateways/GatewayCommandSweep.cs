@@ -40,7 +40,17 @@ public sealed class GatewayCommandSweep : PolledScheduler
         _logger = logger;
     }
 
-    protected override Task TickAsync(CancellationToken ct) => SweepAsync(ct);
+    /// <summary>
+    /// When the loop first ran: silence before it says nothing about a gateway. Internal so
+    /// a test can set it without the loop.
+    /// </summary>
+    internal DateTime? ListeningSince { get; set; }
+
+    protected override Task TickAsync(CancellationToken ct)
+    {
+        ListeningSince ??= (_services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        return SweepAsync(ct);
+    }
 
     /// <summary>One pass over every organisation. Internal so a test can drive it without the loop.</summary>
     internal async Task SweepAsync(CancellationToken ct)
@@ -52,8 +62,8 @@ public sealed class GatewayCommandSweep : PolledScheduler
                 using var ambient = AmbientOrganizationScope.Enter(
                     AmbientOrganizationScope.OrganizationIdentity.ForOrganization(orgId, isSystem));
                 await using var scope = _services.CreateAsyncScope();
-                await scope.ServiceProvider.GetRequiredService<GatewayCommandService>().SweepAsync(ct).ConfigureAwait(false);
-                await scope.ServiceProvider.GetRequiredService<GatewayNotifier>().NotifyTransitionsAsync(ct).ConfigureAwait(false);
+                await scope.ServiceProvider.GetRequiredService<GatewayCommandService>().SweepAsync(ListeningSince, ct).ConfigureAwait(false);
+                await scope.ServiceProvider.GetRequiredService<GatewayNotifier>().NotifyTransitionsAsync(ListeningSince, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {

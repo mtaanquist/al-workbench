@@ -513,6 +513,31 @@ public sealed class GatewayCommandServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Silence_is_counted_only_from_when_the_app_started_listening()
+    {
+        // After a deploy or an outage longer than the limit every report is old, yet the
+        // command may still be running on the customer's server.
+        var gateway = await GatewayAsync();
+        var running = await EnqueueAsync(gateway);
+        await ClaimAsync(gateway);
+
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        var started = _clock.GetUtcNow().UtcDateTime;
+        _clock.Advance(TimeSpan.FromSeconds(20));
+        await using (var ctx = _db.NewContext())
+        {
+            (await Service(ctx).SweepAsync(listeningSince: started)).FailedSilent.Should().Be(0);
+        }
+        (await LoadAsync(running)).Status.Should().Be(GatewayCommandStatus.Claimed);
+
+        _clock.Advance(GatewayCommandService.SilenceLimit);
+        await using (var ctx = _db.NewContext())
+        {
+            (await Service(ctx).SweepAsync(listeningSince: started)).FailedSilent.Should().Be(1, "it stayed silent for the whole limit after the app came back");
+        }
+    }
+
+    [Fact]
     public async Task The_sweep_fails_a_running_command_after_ten_minutes_of_silence_and_keeps_one_the_heartbeat_lists()
     {
         var gateway = await GatewayAsync();

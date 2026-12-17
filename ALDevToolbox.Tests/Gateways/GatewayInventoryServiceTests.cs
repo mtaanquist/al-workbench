@@ -286,11 +286,14 @@ public sealed class GatewayInventoryServiceTests : IDisposable
         [
             new() { Key = "SqlCommandTimeout", Value = "00:30:00" },
             new() { Key = "DatabasePassword", Value = "leaked by an old gateway", Withheld = true },
+            // An old or hand-changed gateway that did not withhold it: AL Workbench checks again.
+            new() { Key = "AzureKeyVaultClientSecret", Value = "leaked unmarked" },
         ];
         await ApplyAsync(gateway, Report(Tier("BC250") with { Settings = settings }));
         var stored = (await RowsAsync()).Single().ServerSettingsJson!;
         stored.Should().Contain("SqlCommandTimeout").And.Contain("00:30:00")
-            .And.NotContain("leaked", "a withheld setting is stored without its value whatever was sent");
+            .And.NotContain("leaked", "a secret setting is stored without its value whatever was sent");
+        stored.Should().Contain("AzureKeyVaultClientSecret", "the setting is still listed, as withheld");
 
         await ApplyAsync(gateway, Report(Tier("BC250") with
         {

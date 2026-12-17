@@ -254,6 +254,9 @@ internal sealed class AllowEveryCommandPolicy : ALWorkbench.Gateway.Core.Policy.
 
     public ALWorkbench.Gateway.Core.Policy.PolicySnapshot Refresh() => Snapshot;
 
+    public ALWorkbench.Gateway.Core.Policy.PolicyDecision CheckRestart(ALWorkbench.Gateway.Core.Policy.TierRef tier, bool startedByAgent) =>
+        ALWorkbench.Gateway.Core.Policy.PolicyDecision.Allow with { Policy = InForce };
+
     public ALWorkbench.Gateway.Core.Policy.PolicyDecision Check(GatewayCommandMessage command)
     {
         lock (Checked) Checked.Add(command);

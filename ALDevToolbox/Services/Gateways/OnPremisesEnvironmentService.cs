@@ -252,7 +252,7 @@ public sealed class OnPremisesEnvironmentService
         }
         else
         {
-            instance = await _db.GatewayInstances
+            instance = await _db.GatewayInstances.AsNoTracking()
                 .Include(i => i.Gateway)
                 .Include(i => i.Tenants)
                 .FirstOrDefaultAsync(i => i.Id == instanceId, ct);

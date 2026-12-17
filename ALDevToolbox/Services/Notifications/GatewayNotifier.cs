@@ -41,11 +41,16 @@ public sealed class GatewayNotifier
     /// changes were announced. Never throws, except when <paramref name="ct"/> itself
     /// is cancelled.
     /// </summary>
-    public async Task<int> NotifyTransitionsAsync(CancellationToken ct = default)
+    /// <param name="listeningSince">
+    /// When this app started listening for gateways. Until a heartbeat interval or three
+    /// has passed since then, a gateway that has not checked in is not called offline: it
+    /// may only have been waiting for the app to come back from a deploy or a restart.
+    /// </param>
+    public async Task<int> NotifyTransitionsAsync(DateTime? listeningSince = null, CancellationToken ct = default)
     {
         try
         {
-            return await SendAsync(ct);
+            return await SendAsync(listeningSince, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -54,9 +59,10 @@ public sealed class GatewayNotifier
         }
     }
 
-    private async Task<int> SendAsync(CancellationToken ct)
+    private async Task<int> SendAsync(DateTime? listeningSince, CancellationToken ct)
     {
         var now = _clock.GetUtcNow().UtcDateTime;
+        var justStarted = listeningSince is { } since && now - since < GatewayService.OnlineWindow;
         var gateways = await _db.Gateways.AsNoTracking()
             .Where(g => g.RevokedAt == null && g.State == GatewayState.Approved)
             .Select(g => new { g.Id, g.Name, g.MachineName, g.State, g.LastSeenAt, g.RevokedAt, g.NotifiedOnline })
@@ -72,7 +78,7 @@ public sealed class GatewayNotifier
                 (true, not true) => true,
                 // Offline only counts once it had been online: a gateway never heard
                 // from is still being set up.
-                (false, true) => false,
+                (false, true) when !justStarted => false,
                 _ => null,
             };
             if (next is not { } nowOnline) continue;

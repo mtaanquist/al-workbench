@@ -71,6 +71,30 @@ public sealed class GatewayCommandSweepTests : IDisposable
     }
 
     [Fact]
+    public async Task A_gateway_is_not_called_offline_while_the_app_has_only_just_come_back()
+    {
+        // After a deploy or an outage every gateway's last heartbeat is old; give them the
+        // usual three heartbeats to check in again before telling anyone.
+        var admin = await GatewayTestKit.SeedUserAsync(_db, TestDb.DefaultOrgId, UserRole.Admin, "admin@cronus.example");
+        using var key = GatewayTestKit.NewKey();
+        var gateway = (await GatewayTestKit.RegisterAsync(_db, _clock, TestDb.DefaultOrgId, admin.Id, key, approve: true)).GatewayId;
+        await using var provider = BuildProvider();
+        var sweep = NewSweep(provider);
+        await SetLastSeenAsync(gateway, Now);
+        await sweep.SweepAsync(CancellationToken.None);
+
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        sweep.ListeningSince = Now;
+        _clock.Advance(TimeSpan.FromSeconds(20));
+        await sweep.SweepAsync(CancellationToken.None);
+        (await NotificationsAsync()).Should().BeEmpty();
+
+        _clock.Advance(GatewayService.OnlineWindow);
+        await sweep.SweepAsync(CancellationToken.None);
+        (await NotificationsAsync()).Should().ContainSingle().Which.Title.Should().Be("Gateway offline: CRONUS-BC01");
+    }
+
+    [Fact]
     public async Task Admins_hear_once_when_a_gateway_goes_offline_and_once_when_it_comes_back()
     {
         var admin = await GatewayTestKit.SeedUserAsync(_db, TestDb.DefaultOrgId, UserRole.Admin, "admin@cronus.example");

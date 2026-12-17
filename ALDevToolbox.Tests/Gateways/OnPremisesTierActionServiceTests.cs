@@ -579,6 +579,21 @@ public sealed class OnPremisesTierActionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_booked_restart_is_not_called_off_by_the_general_cancel()
+    {
+        // That cancel takes no tier lock, so it could race the send and be overwritten.
+        await SetPolicyAsync();
+        var id = await BookAsync(ServiceTierAction.Restart, Start.UtcDateTime.AddHours(12));
+
+        await using var ctx = _db.NewContext();
+        var cancel = () => new UpgradeActionService(ctx, _db.OrgContext, new ProjectAccess(ctx, _db.OrgContext), null!, _clock,
+            NullLogger<UpgradeActionService>.Instance).CancelUpgradeActionAsync(id);
+
+        (await cancel.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("Action");
+        (await ctx.OeEnvironmentUpgradeActions.AsNoTracking().SingleAsync()).Status.Should().Be(UpgradeActionStatus.Pending);
+    }
+
+    [Fact]
     public async Task A_booked_restart_waits_with_no_command_and_is_listed_until_it_runs()
     {
         await SetPolicyAsync();

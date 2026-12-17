@@ -83,6 +83,12 @@ internal sealed class FakeBusinessCentral : IProcessRunner
     /// <summary>Each step carried out, as one readable line, e.g. "publish CRONUS Coffee 1.4.0.0 Tenant default skip=True".</summary>
     public List<string> Steps { get; } = [];
 
+    /// <summary>Cancelled while the first apply runs: the gateway stopping, or AL Workbench closing the command.</summary>
+    public CancellationTokenSource? StopWhileApplying { get; set; }
+
+    /// <summary>For each apply run, whether the token it was given could stop it.</summary>
+    public List<bool> ApplyCouldBeStopped { get; } = [];
+
     public void Publish(string name, string version, string? tenant = null, Guid? id = null, Guid? packageId = null) =>
         PublishedApps.Add(new Published(name, id ?? AppFiles.CoffeeId, Version.Parse(version), tenant, packageId ?? Guid.NewGuid()));
 
@@ -106,6 +112,8 @@ internal sealed class FakeBusinessCentral : IProcessRunner
         else if (script == PublishInstallScript.Apply.Script)
         {
             Runs.Add(("apply", parameters));
+            ApplyCouldBeStopped.Add(ct.CanBeCanceled);
+            StopWhileApplying?.Cancel();
             if (ApplyTimesOut) return Task.FromResult(new ProcessOutcome(-1, "Publish-NAVApp, scope Tenant.\nSync-NAVApp, mode Add.\n", string.Empty, true));
             output = Apply(parameters);
         }
@@ -451,4 +459,7 @@ internal sealed class TextPolicy : IGatewayPolicy
             ? PolicyDecision.Refuse(problem!)
             : PolicyEnforcer.Check(InForce, request, DateTimeOffset.UtcNow, TimeZoneInfo.Utc)) with { Policy = InForce };
     }
+
+    public PolicyDecision CheckRestart(TierRef tier, bool startedByAgent) =>
+        PolicyEnforcer.CheckRestart(InForce, tier, startedByAgent, DateTimeOffset.UtcNow, TimeZoneInfo.Utc) with { Policy = InForce };
 }

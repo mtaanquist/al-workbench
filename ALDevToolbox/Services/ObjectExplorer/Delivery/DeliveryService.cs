@@ -252,6 +252,7 @@ public sealed class DeliveryService
         // pipeline's own environment when two share it.
         var env = await _db.OeProjectEnvironments.AsNoTracking()
             .Where(e => e.ProjectId == d.ProjectId && e.Name == d.EnvironmentName)
+            .Where(EnvironmentQueries.HoldsName)
             .OrderBy(e => e.Id == d.PipelineEnvironmentId ? 0 : 1)
             .Select(e => new { e.Id, e.Kind, e.ApplicationFamily })
             .FirstOrDefaultAsync(ct);
@@ -1811,6 +1812,7 @@ public sealed class DeliveryService
         // it - not whatever the pipeline was pointed at since.
         var env = await _db.OeProjectEnvironments.AsNoTracking()
             .Where(e => e.ProjectId == d.ProjectId && e.Name == d.EnvironmentName)
+            .Where(EnvironmentQueries.HoldsName)
             .OrderBy(e => e.Id == d.PipelineEnvironmentId ? 0 : 1)
             .Select(e => new { e.Id, e.UpdateWindowStart, e.UpdateWindowEnd, e.UpdateWindowDays })
             .FirstOrDefaultAsync(ct);
@@ -2205,6 +2207,7 @@ public sealed class DeliveryService
         // The environment it installs to is its snapshot name, the pipeline's own first.
         var window = await _db.OeProjectEnvironments.AsNoTracking()
             .Where(e => e.ProjectId == d.ProjectId && e.Name == d.EnvironmentName)
+            .Where(EnvironmentQueries.HoldsName)
             .OrderBy(e => e.Id == d.PipelineEnvironmentId ? 0 : 1)
             .Select(e => new { e.UpdateWindowStart, e.UpdateWindowEnd, e.UpdateWindowDays })
             .FirstOrDefaultAsync(ct);
