@@ -888,6 +888,34 @@ public sealed class ProjectServiceTests : IDisposable
         loaded.Repositories.Should().OnlyContain(r => r.OrganizationId == TestDb.DefaultOrgId);
     }
 
+    [Theory]
+    [InlineData(ProjectHostingType.MicrosoftCloud)]
+    [InlineData(ProjectHostingType.CustomerHardware)]
+    public async Task Create_stores_where_the_solution_is_hosted(ProjectHostingType hosting)
+    {
+        // Asked on the create form (#1780), so an on-premises solution has its
+        // Environments tab from the start.
+        await using var ctx = _db.NewContext();
+        var svc = Svc(ctx);
+
+        var id = await svc.CreateProjectAsync(NewInput("CRONUS A/S") with { HostingType = hosting });
+
+        var loaded = await svc.GetProjectAsync(id);
+        loaded!.HostingType.Should().Be(hosting);
+        loaded.IsOnPremises.Should().Be(hosting != ProjectHostingType.MicrosoftCloud);
+    }
+
+    [Fact]
+    public async Task Create_refuses_a_hosting_choice_that_does_not_exist()
+    {
+        await using var ctx = _db.NewContext();
+        var svc = Svc(ctx);
+
+        var act = () => svc.CreateProjectAsync(NewInput("CRONUS A/S") with { HostingType = (ProjectHostingType)99 });
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("HostingType");
+    }
+
     [Fact]
     public async Task Create_defaults_display_name_to_repo_slug_when_blank()
     {

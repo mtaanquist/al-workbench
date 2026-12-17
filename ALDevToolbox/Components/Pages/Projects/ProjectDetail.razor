@@ -1027,7 +1027,9 @@
                 // Blank asks the service for one made from the name; on create, the
                 // field is not shown and null does the same.
                 Id is null ? null : _edit.Slug.Trim(),
-                Id is null ? null : _edit.AutoUpdatePullRequests);
+                Id is null ? null : _edit.AutoUpdatePullRequests,
+                // Asked only on create; the Customer tab changes it afterwards.
+                Id is null ? _edit.Hosting : null);
 
             if (Id is null)
             {
@@ -1155,6 +1157,8 @@
         public List<RepoRow> Repos { get; set; } = new();
         /// <summary>Whether update pull requests are opened automatically (#1104). Only an existing solution offers it.</summary>
         public bool AutoUpdatePullRequests { get; set; }
+        /// <summary>Where the solution runs, asked on create only (#1780). Online unless chosen otherwise.</summary>
+        public ProjectHostingType Hosting { get; set; } = ProjectHostingType.MicrosoftCloud;
     }
 
     /// <summary>One row of the Repositories tab's table. Identity, not value, keys its errors.</summary>

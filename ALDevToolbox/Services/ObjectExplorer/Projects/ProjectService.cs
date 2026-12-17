@@ -221,6 +221,13 @@ public sealed class ProjectService
         // .design/teams-and-visibility.md.
         var (visibility, teamIds) = await ValidateAccessAsync(access, ct);
 
+        // Where it runs is asked when it is created (#1780), because it decides which tabs
+        // the solution has. Later it changes on the Customer tab, under that tab's rules.
+        if (input.HostingType is { } hosting && !Enum.IsDefined(hosting))
+        {
+            throw Validation("HostingType", "Choose who hosts the solution.");
+        }
+
         var now = DateTime.UtcNow;
         var project = new OeProject
         {
@@ -229,6 +236,7 @@ public sealed class ProjectService
             ShortName = shortName,
             Slug = slug ?? await FreeSlugAsync(SolutionSlug.Derive(shortName ?? name), existingId: null, ct),
             DefaultArtifactCountry = country,
+            HostingType = input.HostingType,
             // The creator owns the project: they (or an org Admin) manage repos,
             // settings, builds, and deletion. See .design/artifacts.md.
             CreatedByUserId = _orgContext.CurrentUserId,
@@ -1539,7 +1547,8 @@ public sealed record ProjectInput(
     string? DefaultArtifactCountry,
     IReadOnlyList<ProjectRepositoryInput> Repositories,
     string? Slug = null,
-    bool? AutoUpdatePullRequests = null);
+    bool? AutoUpdatePullRequests = null,
+    ProjectHostingType? HostingType = null);
 
 /// <summary>
 /// One solution as the generator's Solution picker sees it: what it searches on
