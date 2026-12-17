@@ -47,7 +47,7 @@ public sealed class EnvironmentSessionsListTests : IDisposable
         });
 
     [Fact]
-    public void Each_session_says_its_id_who_how_they_got_in_since_when_what_it_is_running_and_for_how_long()
+    public void Each_session_says_its_id_who_how_they_got_in_since_when_what_it_is_running_and_its_operation_duration()
     {
         var cut = Render([
             Session(47, "ola@cronus.example", running: TimeSpan.FromMinutes(62), currentObject: "Post Sales Documents"),
