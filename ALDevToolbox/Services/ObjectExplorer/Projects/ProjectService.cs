@@ -209,6 +209,14 @@ public sealed class ProjectService
         ProjectInput input, ProjectAccessSettings? access, bool checkReadAccess, CancellationToken ct)
     {
         var orgId = RequireOrganizationId();
+
+        // Where it runs is asked when it is created (#1780), because it decides which tabs
+        // the solution has. Later it changes on the Customer tab, under that tab's rules.
+        if (input.HostingType is { } hosting && !Enum.IsDefined(hosting))
+        {
+            throw Validation("HostingType", "Choose who hosts the solution.");
+        }
+
         var (name, shortName, country, repos, slug) = await ValidateAsync(input, existingId: null, orgId, ct);
         await EnsureRepositoriesUnclaimedAsync(repos, projectId: null, existing: null, ct);
         if (checkReadAccess) await EnsureRepositoriesReadableAsync(repos, existing: null, ct);
@@ -229,6 +237,10 @@ public sealed class ProjectService
             ShortName = shortName,
             Slug = slug ?? await FreeSlugAsync(SolutionSlug.Derive(shortName ?? name), existingId: null, ct),
             DefaultArtifactCountry = country,
+            // Microsoft's cloud is what an unset value already means, and the form offers it
+            // as the default: stored as unset, so the Customer tab still shows its first-run
+            // state instead of a hosting nobody typed in.
+            HostingType = input.HostingType == ProjectHostingType.MicrosoftCloud ? null : input.HostingType,
             // The creator owns the project: they (or an org Admin) manage repos,
             // settings, builds, and deletion. See .design/artifacts.md.
             CreatedByUserId = _orgContext.CurrentUserId,
@@ -1539,7 +1551,8 @@ public sealed record ProjectInput(
     string? DefaultArtifactCountry,
     IReadOnlyList<ProjectRepositoryInput> Repositories,
     string? Slug = null,
-    bool? AutoUpdatePullRequests = null);
+    bool? AutoUpdatePullRequests = null,
+    ProjectHostingType? HostingType = null);
 
 /// <summary>
 /// One solution as the generator's Solution picker sees it: what it searches on

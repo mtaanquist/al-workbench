@@ -136,7 +136,9 @@ no longer made. `EnsureCanManageAsync` is what the three call sites use. A **Rea
 Solution still keeps its word and is edited by its teams only; a **Private** one is only
 ever seen by them. One field is excepted: **Hosted by** decides which tabs
 the Solution has, so changing it stays with the people who manage the Solution, and the
-editor says so beside the locked field. None of these edits is in the audit trail - a
+editor says so beside the locked field. It is also asked when the Solution is created
+(#1780), because it decides from the start whether the Solution gets the on-premises Environments
+tab or the Business Central tab; it defaults to Microsoft's cloud and changes later on the Customer tab. None of these edits is in the audit trail - a
 contact corrected or a version typed in is too frequent and too small to be worth the noise
 (same decision); the connection and team grants remain what the trail is for.
 

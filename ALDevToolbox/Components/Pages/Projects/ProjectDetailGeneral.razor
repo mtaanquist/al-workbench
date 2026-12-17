@@ -44,6 +44,25 @@
                     <code class="code">CRO Core</code>. Leave blank to use the full name.
                 </small>
             </section>
+            @if (Id is null)
+            {
+                <section class="field">
+                    <label class="field__label" for="proj-hosting">Hosted by</label>
+                    <SelectBox style="max-width: 320px">
+                        <select id="proj-hosting" class="select" @bind="Edit.Hosting" @bind:after="MarkDirty" disabled="@(Saving || !CanManage)">
+                            @foreach (var option in Enum.GetValues<ProjectHostingType>())
+                            {
+                                <option value="@option">@ProjectDetailCustomer.HostingText(option)</option>
+                            }
+                        </select>
+                    </SelectBox>
+                    <FieldError Field="HostingType" Errors="Errors" />
+                    <small class="field__hint">
+                        Decides which tabs the solution has: on-premises service tiers are linked on its
+                        Environments tab. You can change it later on the Customer tab.
+                    </small>
+                </section>
+            }
             @if (Id is not null)
             {
                 <section class="field">
