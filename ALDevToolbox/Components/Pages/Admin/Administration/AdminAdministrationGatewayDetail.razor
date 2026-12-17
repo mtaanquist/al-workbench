@@ -51,6 +51,13 @@
         The Business Central service tiers this gateway can see. Updated every @IntervalMinutes minutes.
     </SubtitleContent>
     <Actions>
+        @if (_view!.Gateway.Status != GatewayStatus.Revoked)
+        {
+            <a class="btn" href="@($"/admin/administration/gateways/{Id}/settings-file")">
+                <Icon Name="file-code" Width="15" Height="15" />
+                <span>Build settings file</span>
+            </a>
+        }
         @if (CanRefresh && _view!.Instances.Count > 0)
         {
             @RefreshButton

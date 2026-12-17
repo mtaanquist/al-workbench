@@ -2051,6 +2051,43 @@ including its install turn. A booked upload the gateway later fails or lets expi
 per batch (`SettleFailedBookingsAsync`), as a booked restart is. There is no MCP upload tool, online
 or on premises; `list_environment_history` shows the rows.
 
+### The settings builder, as built (#1782)
+
+`gateway.toml` is a lot to write by hand, so an Admin can build it in AL Workbench and hand the
+text to customer IT: **Build settings file** on the gateway's page opens
+`/admin/administration/gateways/{id}/settings-file`. **It only ever produces text.** Nothing is
+sent to the gateway and nothing is stored; the gateway still takes its settings from the file
+alone, because the file is the customer's say over what AL Workbench may do. Pushing settings from
+AL Workbench would remove that boundary and needs its own design conversation.
+
+- **Where it starts.** From the file the gateway runs now, as its effective policy report has it,
+  plus any reported tier the file no longer lists. With no report, every reported tier starts
+  read-only, as the file setup writes does. A report from a file with mistakes is read-only by
+  construction (see "Keeping it current"), and the page says so.
+- **What it writes.** Every tier says its own `allow` and `change_hours`; no `[defaults.*]`
+  sections. That is equivalent to a hand-written file with defaults, and keeps what a tier may do in
+  one place. Values equal to the gateway's own default are left out. ASCII with Windows line endings
+  and a header saying where the file goes and to run `check`, as the starter file has.
+- **Presets** (Mads, 2026-12-17) tick a tier's permissions in one click: Read-only (`inventory`),
+  Extension management (`inventory`, `publish`, `unpublish`, `restart`, `licence`: publishing is
+  blocked without the right licence), Service tier management (`inventory`, `restart`,
+  `service_control`) and Full management (all of those). `session_users`, `server_settings` and
+  `scripts` are in none: personal data, server configuration and the customer's own code are each a
+  choice. A preset only fills the form; the file still names every permission, so it can never widen
+  a file later, as an `all` shorthand would.
+- **Databases** are suggested from the inventory (tiers on the same SQL Server database, by
+  `DatabaseKey`), the first tier that may publish publishing. **Other computers** get a
+  `[[machine]]` entry each, kept in step with the tiers.
+- **Checks.** `GatewaySettingsBuilder.Validate` mirrors the parser's rules (text length, change
+  hours, tenant and publisher lists, script paths, one database per tier, limits) and blocks the
+  text until they pass. `Notes` points out a valid file the gateway still cannot act on: a licence
+  with no database or no `licence_target`, scripts on a tier without `scripts`, publishing or
+  licences on a tier on another computer (the verbs refuse those).
+- **The app does not reference `ALWorkbench.Gateway.Core`.** The parser stays in the gateway;
+  `GatewaySettingsBuilderTests` runs it over what the builder writes (a reported file round-trips
+  to the same report, each preset parses to its permissions, hostile text survives), so the two
+  cannot drift apart unnoticed.
+
 ### The Windows service, as built (#1362)
 
 The frame: it registers, keeps its key, heartbeats, polls, downloads and checks files, and reports.
