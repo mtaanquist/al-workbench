@@ -416,6 +416,7 @@ public sealed class BackupService
 
         // Read the whole dump before anything is dropped (#1321).
         await EnsureDumpIsReadableAsync(row, path, ct);
+        await EnsureDumpCanBeUpgradedAsync(row, path, ct);
 
         var inventory = await CaptureInventoryForRestoreAsync(ct);
 
@@ -608,6 +609,66 @@ public sealed class BackupService
     }
 
     /// <summary>
+    /// Refuses, before anything is dropped, a dump whose migration history this
+    /// version cannot bring forward: one taken before v12.4, whose remaining
+    /// migrations were folded into the baseline in v13. Restoring it would leave a
+    /// schema that the migrate after the restore refuses, with the site's own data
+    /// already gone. Reads only the history table's rows out of the dump.
+    /// </summary>
+    private async Task EnsureDumpCanBeUpgradedAsync(Backup row, string path, CancellationToken ct)
+    {
+        var historyFile = Path.Combine(Path.GetTempPath(), $"restore-history-{Guid.NewGuid():N}.sql");
+        try
+        {
+            await RunPgToolAsync(
+                _pgRestorePath,
+                new[] { "-f", historyFile, "--data-only", "--table", "__EFMigrationsHistory", path },
+                ct);
+            var applied = File.Exists(historyFile)
+                ? ReadMigrationIdsFromDump(await File.ReadAllLinesAsync(historyFile, ct))
+                : [];
+            if (MigrationBaseline.CanUpgrade(applied)) return;
+            _logger.LogWarning(
+                "Refusing to restore {FileName}: it was taken before {Version} (last migration {LastMigration}).",
+                row.FileName, MigrationBaseline.RequiredVersion, applied.Max(StringComparer.Ordinal));
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                ["BackupId"] = "This backup was taken by a version of AL Workbench older than "
+                    + MigrationBaseline.RequiredVersion + ", which this version cannot restore directly. Restore it on "
+                    + MigrationBaseline.RequiredVersion + ".x first, then upgrade. Nothing was changed.",
+            });
+        }
+        finally
+        {
+            File.Delete(historyFile);
+        }
+    }
+
+    /// <summary>
+    /// The migration ids in the <c>COPY</c> block of a <c>pg_restore</c> script that
+    /// holds only <c>__EFMigrationsHistory</c>'s data: one tab-separated row per line
+    /// between the <c>COPY</c> line and the closing <c>\.</c>.
+    /// </summary>
+    internal static List<string> ReadMigrationIdsFromDump(IEnumerable<string> lines)
+    {
+        var ids = new List<string>();
+        var inCopy = false;
+        foreach (var line in lines)
+        {
+            if (!inCopy)
+            {
+                inCopy = line.StartsWith("COPY ", StringComparison.Ordinal)
+                    && line.Contains("\"__EFMigrationsHistory\"", StringComparison.Ordinal);
+                continue;
+            }
+            if (line == "\\.") break;
+            var tab = line.IndexOf('\t');
+            ids.Add(tab < 0 ? line : line[..tab]);
+        }
+        return ids;
+    }
+
+    /// <summary>
     /// The <c>backups</c> and <c>per_tenant_backups</c> rows to put back after
     /// this restore. Normally what the tables hold now. After a failed restore,
     /// the list kept from before that failure, plus any row added since (an
@@ -653,6 +714,7 @@ public sealed class BackupService
         _db.Database.SetCommandTimeout(ALDevToolbox.Endpoints.StartupTasks.MigrationCommandTimeout);
         try
         {
+            await MigrationBaseline.AdoptAsync(_db, ct);
             await _db.Database.MigrateAsync(ct);
         }
         finally

@@ -90,6 +90,9 @@ internal static class StartupTasks
         // fast seed/bootstrap work below. See issue with the v7.0.0 trigram
         // indexes (#447/#448).
         db.Database.SetCommandTimeout(MigrationCommandTimeout);
+        // A database from before v13 first moves onto the baseline migration
+        // that replaced its history; one older than v12.4 stops startup here.
+        await MigrationBaseline.AdoptAsync(db, stopping);
         await db.Database.MigrateAsync(stopping);
         db.Database.SetCommandTimeout((int?)null);
 
