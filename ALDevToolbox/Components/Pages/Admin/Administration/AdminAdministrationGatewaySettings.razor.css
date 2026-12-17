@@ -1,0 +1,92 @@
+/* The settings builder (#1782). */
+
+.gws-on {
+    font-weight: 400;
+}
+
+/* Two fields side by side, one under the other on a phone. */
+.gws-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: var(--space-3);
+}
+
+.gws-perms {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    display: grid;
+    gap: var(--space-2);
+}
+
+.gws-hours {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+}
+
+/* Publishing settings sit under the permissions that need them. */
+.gws-sub {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--surface-2);
+}
+
+.gws-more summary {
+    cursor: pointer;
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+}
+
+.gws-more[open] summary {
+    margin-bottom: var(--space-2);
+}
+
+/* One database per block, separated by a rule. */
+.gws-db {
+    display: grid;
+    gap: var(--space-3);
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--border);
+}
+
+.gws-problems {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: var(--space-2);
+}
+
+/* The file itself: kept to the aside's width, scrolled sideways rather than wrapped,
+   since a wrapped line would read as two settings. */
+.gws-text {
+    margin: 0;
+    max-height: 70vh;
+    overflow: auto;
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--surface-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+    white-space: pre;
+}
+
+/* The cards of the form column stand apart, as the aside's do. */
+.gws .gen__form {
+    display: grid;
+    gap: var(--space-4);
+    align-content: start;
+}
+
+.gws-hours .input {
+    width: auto;
+    min-width: 8rem;
+}

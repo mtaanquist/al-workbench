@@ -61,6 +61,18 @@ public sealed record GatewayInventoryView(
     DateTime? RefreshRequestedAt);
 
 /// <summary>
+/// What the settings builder starts from (#1782): the gateway's page, and the settings
+/// file it runs now as it last reported it. <see cref="Report"/> is null when the gateway
+/// never sent one; <see cref="Stale"/> is true when its latest was too large to keep, so
+/// <see cref="Report"/> is an older one.
+/// </summary>
+public sealed record GatewaySettingsSource(
+    GatewayInventoryView View,
+    GatewayPolicyReport? Report,
+    bool Stale,
+    DateTime? ReportedAt);
+
+/// <summary>
 /// The on-premises mirror: stores what a gateway's inventory reports
 /// (<c>POST /gateway/inventory</c>) and reads it back for the gateway's page. See
 /// <c>.design/on-prem-gateway.md</c>, "Data model" and "Inventory, as built".
@@ -621,6 +633,22 @@ public sealed class GatewayInventoryService
                 i.Tenants, i.Apps, i.SessionCount, i.HasLicence, i.Licensee, i.ExpiresOn,
                 i.ReportedAt, i.ReadAt, i.MissingSince, i.ReadError, ReadUnavailable(i.UnavailableJson))).ToList(),
             refresh);
+    }
+
+    /// <summary>
+    /// The gateway's page with the settings file it last reported, for the settings builder
+    /// (#1782). Admin only, as the page is. Null when there is no such gateway here.
+    /// </summary>
+    public async Task<GatewaySettingsSource?> GetSettingsSourceAsync(int gatewayId, CancellationToken ct = default)
+    {
+        var view = await GetViewAsync(gatewayId, ct);
+        if (view is null) return null;
+        var policy = await _db.Gateways.AsNoTracking()
+            .Where(g => g.Id == gatewayId)
+            .Select(g => new { g.EffectivePolicyJson, g.PolicyStale, g.PolicyReportedAt })
+            .FirstAsync(ct);
+        return new GatewaySettingsSource(
+            view, OnPremisesDeployFacts.ParsePolicy(policy.EffectivePolicyJson), policy.PolicyStale, policy.PolicyReportedAt);
     }
 
     /// <summary>
