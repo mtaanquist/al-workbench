@@ -440,7 +440,10 @@ public sealed class UpgradeFleetService
                     e.GatewayInstance.Licence == null ? null : e.GatewayInstance.Licence.ExpiresOn,
                     e.GatewayInstance.Licence == null ? null : e.GatewayInstance.Licence.Licensee,
                     e.WebClientLoginUrl)
-                : null);
+                : null,
+            e.Project!.BcStorageDefaultKb,
+            e.Project!.BcStorageUserLicensesKb,
+            e.Project!.BcStorageAdditionalKb);
 
     // ── Change the next version (issue #960) ────────────────────────────
 
@@ -781,7 +784,13 @@ public sealed record UpgradeFleetRow(
     /// </summary>
     bool IsOnPremises = false,
     /// <summary>What the on-premises mirror knows about the tier behind the row; null for an online one.</summary>
-    OnPremisesTierFacts? OnPremises = null)
+    OnPremisesTierFacts? OnPremises = null,
+    /// <summary>The part of <see cref="TenantQuotaKb"/> every tenant gets by default, in kilobytes.</summary>
+    long? TenantQuotaDefaultKb = null,
+    /// <summary>The part of <see cref="TenantQuotaKb"/> the customer's user licences add, in kilobytes.</summary>
+    long? TenantQuotaUserLicensesKb = null,
+    /// <summary>The part of <see cref="TenantQuotaKb"/> bought as additional capacity, in kilobytes.</summary>
+    long? TenantQuotaAdditionalKb = null)
 {
     /// <summary>
     /// This environment's own page, on <paramref name="tab"/> when given - the readable

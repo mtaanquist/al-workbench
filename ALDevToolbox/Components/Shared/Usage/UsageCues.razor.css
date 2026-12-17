@@ -1,0 +1,2 @@
+.usage-cues { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-3); }
+.usage-cues__of { font-size: var(--text-lg); opacity: .7; }

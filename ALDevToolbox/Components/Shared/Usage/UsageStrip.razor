@@ -1,0 +1,36 @@
+@*
+    The last 30 days in one row of small marks: which days someone used AL
+    Workbench, and how. The hover text on each mark says the day and how.
+*@
+@using ALDevToolbox.Services.Activity
+
+<span class="usage-strip" role="img" aria-label="@($"Active on {Days.Count(d => d != UsageDayKind.None)} of the last {Days.Count} days")">
+    @for (var i = 0; i < Days.Count; i++)
+    {
+        var day = From.AddDays(i);
+        <i class="usage-strip__day @KindClass(Days[i])" title="@($"{day:ddd d MMM}: {KindWord(Days[i])}")"></i>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<UsageDayKind> Days { get; set; } = Array.Empty<UsageDayKind>();
+
+    /// <summary>The day the first mark stands for.</summary>
+    [Parameter, EditorRequired] public DateOnly From { get; set; }
+
+    internal static string KindClass(UsageDayKind kind) => kind switch
+    {
+        UsageDayKind.Web => "is-web",
+        UsageDayKind.Both => "is-both",
+        UsageDayKind.Mcp => "is-mcp",
+        _ => "",
+    };
+
+    internal static string KindWord(UsageDayKind kind) => kind switch
+    {
+        UsageDayKind.Web => "browser",
+        UsageDayKind.Both => "browser and AI assistant",
+        UsageDayKind.Mcp => "AI assistant",
+        _ => "not active",
+    };
+}

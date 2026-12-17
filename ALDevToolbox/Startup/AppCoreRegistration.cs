@@ -30,6 +30,11 @@ public static class AppCoreRegistration
         // MarkdownRenderer builds the Markdig pipeline once on construction and
         // reuses it for every render; safe as a singleton, no per-request state.
         services.AddSingleton<MarkdownRenderer>();
+        // The usage tally: pages opened and assistant tool calls, counted in
+        // memory and written by ActivityWriter. ActivityService reads them back
+        // for the Usage pages. See .design/usage.md.
+        services.AddSingleton<ALDevToolbox.Services.Activity.ActivityBuffer>();
+        services.AddScoped<ALDevToolbox.Services.Activity.ActivityService>();
         // MaintenanceModeState is a process-local flag — singleton lifetime so the
         // middleware and BackupService share the same instance.
         services.AddSingleton<MaintenanceModeState>();

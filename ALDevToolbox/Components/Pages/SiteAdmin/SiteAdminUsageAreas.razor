@@ -1,0 +1,56 @@
+@page "/site-admin/usage/areas"
+@attribute [Authorize(Roles = HttpOrganizationContext.SiteAdminRole)]
+@using ALDevToolbox.Components.Shared.Usage
+@using ALDevToolbox.Domain.Entities
+@using ALDevToolbox.Services.Activity
+@inject ActivityService Activity
+
+<PageTitle>Usage by area · Site administration · AL Workbench</PageTitle>
+
+@* Organisations down, areas across (.design/usage.md). *@
+
+<div class="page">
+    <PageHead Title="Usage" Trail="@Trail">
+        <SubtitleContent>Which parts of AL Workbench each organisation uses.</SubtitleContent>
+    </PageHead>
+
+    <UsageTabs Active="UsageTabs.Tab.Areas" Days="@_days" BasePath="/site-admin/usage">
+        <UsageRangeTabs BasePath="/site-admin/usage/areas" Days="@_days" ExtraQuery="@KindQuery" />
+    </UsageTabs>
+    <UsageKindTabs BasePath="/site-admin/usage/areas" Days="@_days" Channel="@_channel" />
+
+    @if (_matrix is null)
+    {
+        <LoadingBlock />
+    }
+    else
+    {
+    <section class="card card--flush">
+        <UsageMatrixTable Matrix="@_matrix" NameHeader="Organisation"
+                          EmptyTitle="@(_channel == ActivityChannel.Web ? "No pages opened in this period" : "No assistant calls in this period")" />
+    </section>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "days")] public int? Days { get; set; }
+    [SupplyParameterFromQuery(Name = "kind")] public string? Kind { get; set; }
+
+    private static readonly IReadOnlyList<Crumb> Trail = new[]
+    {
+        new Crumb("Site administration"), new Crumb("Usage", "/site-admin/usage"), new Crumb("By area"),
+    };
+
+    private int _days;
+    private ActivityChannel _channel;
+    private UsageMatrix? _matrix;
+
+    private string? KindQuery => _channel == ActivityChannel.Mcp ? "&kind=assistant" : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _days = UsageRanges.Normalise(Days);
+        _channel = UsageKindTabs.Parse(Kind);
+        _matrix = await Activity.GetOrganizationsMatrixAsync(_days, _channel);
+    }
+}

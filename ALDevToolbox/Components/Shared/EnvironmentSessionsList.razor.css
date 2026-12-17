@@ -4,3 +4,4 @@
 .env-sessions__when { white-space: nowrap; }
 .env-sessions__count { font-size: var(--text-sm); }
 .env-sessions__note { display: flex; align-items: center; gap: var(--space-2); color: var(--ink-3); font-size: var(--text-sm); border-bottom: 1px solid var(--border); }
+.env-sessions__scroll { overflow-x: auto; }

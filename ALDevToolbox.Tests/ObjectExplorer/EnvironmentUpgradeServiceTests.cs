@@ -137,6 +137,33 @@ public sealed class EnvironmentUpgradeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task The_summary_counts_how_many_of_its_environments_are_Production()
+    {
+        var (projectId, prodId) = await _f.SeedCustomerAsync();
+        int sandboxId;
+        await using (var ctx = _f.Db.NewContext())
+        {
+            var sandbox = new OeProjectEnvironment
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectId = projectId, Name = "Sandbox",
+                Type = "Sandbox", ApplicationFamily = "BusinessCentral", Status = "Active",
+                Version = "27.5.12345.0", FetchedAt = DateTime.UtcNow,
+            };
+            ctx.OeProjectEnvironments.Add(sandbox);
+            await ctx.SaveChangesAsync();
+            sandboxId = sandbox.Id;
+        }
+        var id = await CreateAsync();
+        await AddAsync(id, prodId);
+        await AddAsync(id, sandboxId);
+
+        await using var read = _f.Db.NewContext();
+        var summary = (await _f.Upgrades(read).ListOpenAsync()).Single();
+        summary.LineCount.Should().Be(2);
+        summary.ProductionCount.Should().Be(1);
+    }
+
+    [Fact]
     public async Task Adding_is_refused_per_environment_without_the_grant()
     {
         var (_, allowed) = await _f.SeedCustomerAsync();

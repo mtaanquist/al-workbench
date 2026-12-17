@@ -437,7 +437,7 @@ public static class BcEnvironmentOperationDisplay
 /// </summary>
 /// <param name="SessionId">Business Central's id for the session, and what a cancel addresses. An integer, not a GUID.</param>
 /// <param name="UserId">Who is signed in, as Business Central reports them - usually their email address.</param>
-/// <param name="ClientType">The wire word for how they got in (<c>WebClient</c>, <c>Background</c>, <c>WebServiceClient</c>, ...). Worded for the screen by <see cref="BcSessionDisplay"/>.</param>
+/// <param name="ClientType">The wire word for how they got in (<c>WebClient</c>, <c>Background</c>, <c>WebService</c>, ...). Worded for the screen by <see cref="BcSessionDisplay"/>.</param>
 /// <param name="LogOnDate">When the session started.</param>
 /// <param name="CurrentOperationDuration">
 /// How long the session has been in the operation it is running now. <b>Microsoft
@@ -496,7 +496,11 @@ public static class BcSessionDisplay
         "tablet" => "Tablet",
         "phone" => "Phone",
         "desktop" or "windows" or "windowsclient" => "Desktop client",
-        "webservice" or "webserviceclient" or "soap" or "soapwebserviceclient" => "Web service (SOAP)",
+        // The sessions API answers plain "WebService" for a web service session without
+        // saying which protocol (seen live, 2026-12), so only an explicit SOAP value is
+        // labelled SOAP.
+        "webservice" or "webserviceclient" => "Web service",
+        "soap" or "soapwebserviceclient" => "Web service (SOAP)",
         "odata" or "odatav4" or "odatav4client" or "odatawebserviceclient" => "Web service (OData)",
         "api" or "apiclient" => "Web service (API)",
         "background" or "backgroundsession" => "Background",
@@ -604,5 +608,13 @@ public static class BcSessionDisplay
 /// <summary>
 /// How much database each of a tenant's environments uses, and what the tenant is allowed
 /// in total. Business Central can go over its allowance, so used may exceed the total.
+/// The allowance comes from three sources the admin center lists under "Storage capacity,
+/// by source": the tenant default, what the user licences add, and capacity bought on top.
+/// Each is null when Business Central left it out.
 /// </summary>
-public sealed record BcTenantStorage(IReadOnlyDictionary<string, long> DatabaseKilobytesByEnvironment, long? AllowedKilobytes);
+public sealed record BcTenantStorage(
+    IReadOnlyDictionary<string, long> DatabaseKilobytesByEnvironment,
+    long? AllowedKilobytes,
+    long? DefaultKilobytes = null,
+    long? UserLicensesKilobytes = null,
+    long? AdditionalCapacityKilobytes = null);

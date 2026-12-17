@@ -132,6 +132,11 @@ app.UseStrongAuthGate();
 // is mid-flight. See Endpoints/MaintenanceModeMiddleware.cs.
 app.UseMaintenanceMode();
 
+// Counts the pages a signed-in person opens, by area, for the Usage pages. Last
+// before the endpoints, so it sees the status the page actually answered with.
+// See Endpoints/ActivityRecording.cs and .design/usage.md.
+app.UseActivityRecording();
+
 app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

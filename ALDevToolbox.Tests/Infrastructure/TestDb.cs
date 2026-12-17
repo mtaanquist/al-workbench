@@ -672,7 +672,8 @@ public sealed class TestDb : IDisposable
     public ALDevToolbox.Services.Migration.RepositoryMigrationPublisher NewRepositoryMigrationPublisher(
         AppDbContext ctx,
         ALDevToolbox.Services.GitHub.GitHubAppClient? client = null,
-        ALDevToolbox.Services.GitHub.GitHubAccessService? access = null)
+        ALDevToolbox.Services.GitHub.GitHubAccessService? access = null,
+        ALDevToolbox.Services.Migration.AzureDevOpsRepositoryLocker? locker = null)
     {
         client ??= NewGitHubAppClient(ctx, new UnreachableHandler());
         access ??= NewGitHubAccessService(ctx, client);
@@ -682,10 +683,24 @@ public sealed class TestDb : IDisposable
             client,
             NewProjectService(ctx, access),
             new ALDevToolbox.Services.ObjectExplorer.ProcessRunner(),
+            locker ?? NewAzureDevOpsRepositoryLocker(ctx, new UnreachableHandler()),
             ctx,
             TimeProvider.System,
             NullLogger<ALDevToolbox.Services.Migration.RepositoryMigrationPublisher>.Instance);
     }
+
+    /// <summary>
+    /// Locks moved Azure DevOps repositories (#1829) with the acting person's
+    /// stored token, talking to Azure DevOps through <paramref name="handler"/>.
+    /// </summary>
+    public ALDevToolbox.Services.Migration.AzureDevOpsRepositoryLocker NewAzureDevOpsRepositoryLocker(
+        AppDbContext ctx, HttpMessageHandler handler) =>
+        new(new ALDevToolbox.Services.Migration.AzureDevOpsClient(
+                new HttpClient(handler) { BaseAddress = new Uri("https://dev.azure.com") },
+                NullLogger<ALDevToolbox.Services.Migration.AzureDevOpsClient>.Instance),
+            new ALDevToolbox.Services.Account.UserRepositoryTokenService(
+                ctx, OrgContext, NullLogger<ALDevToolbox.Services.Account.UserRepositoryTokenService>.Instance, DataProtectionProvider),
+            NullLogger<ALDevToolbox.Services.Migration.AzureDevOpsRepositoryLocker>.Instance);
 
     /// <summary>
     /// The "is this tool switched on for the acting organisation" service. There

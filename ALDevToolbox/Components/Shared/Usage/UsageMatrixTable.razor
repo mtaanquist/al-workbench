@@ -1,0 +1,79 @@
+@*
+    People (or organisations) down, areas across, each cell shaded by how much
+    it was used. The number is printed in the cell, so the shade only helps the
+    eye find the busy and the empty parts.
+*@
+@using ALDevToolbox.Services.Activity
+
+@if (Matrix.Columns.Count == 0)
+{
+    <EmptyState Quiet="true" Title="@EmptyTitle">
+        <Text>@EmptyText</Text>
+    </EmptyState>
+}
+else
+{
+    <div class="usage-matrix">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th class="usage-matrix__corner">@NameHeader</th>
+                    @foreach (var column in Matrix.Columns)
+                    {
+                        <th class="usage-matrix__head">@column</th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Matrix.Rows)
+                {
+                    <tr>
+                        <td class="usage-matrix__name">
+                            @if (RowHref?.Invoke(row) is { } href)
+                            {
+                                <a href="@href">@row.Name</a>
+                            }
+                            else
+                            {
+                                @row.Name
+                            }
+                        </td>
+                        @for (var i = 0; i < row.Values.Count; i++)
+                        {
+                            var value = row.Values[i];
+                            <td class="usage-matrix__cell @LevelClass(row.Values[i])"
+                                title="@($"{row.Name}, {Matrix.Columns[i]}: {value:N0}")">@(value == 0 ? "-" : value.ToString("N0"))</td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public UsageMatrix Matrix { get; set; } = new(Array.Empty<string>(), Array.Empty<UsageMatrixRow>());
+    [Parameter] public string NameHeader { get; set; } = "Person";
+    [Parameter] public Func<UsageMatrixRow, string?>? RowHref { get; set; }
+    [Parameter] public string EmptyTitle { get; set; } = "Nothing used in this period";
+    [Parameter] public string EmptyText { get; set; } = "Try a longer time range.";
+
+    private static readonly string[] LevelClasses =
+    {
+        "usage-matrix__cell--0", "usage-matrix__cell--1", "usage-matrix__cell--2",
+        "usage-matrix__cell--3", "usage-matrix__cell--4", "usage-matrix__cell--5",
+    };
+
+    private string LevelClass(long value) => LevelClasses[Level(value)];
+
+    private long _max;
+
+    protected override void OnParametersSet() => _max = Matrix.Max;
+
+    /// <summary>
+    /// Shade 0 (unused) to 5 (the busiest cell), on a square-root scale so one heavy
+    /// user does not wash every other cell out to the lightest shade.
+    /// </summary>
+    private int Level(long value) =>
+        value <= 0 || _max <= 0 ? 0 : Math.Clamp((int)Math.Ceiling(5 * Math.Sqrt(value / (double)_max)), 1, 5);
+}
