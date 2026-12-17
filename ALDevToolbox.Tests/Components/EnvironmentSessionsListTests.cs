@@ -47,7 +47,7 @@ public sealed class EnvironmentSessionsListTests : IDisposable
         });
 
     [Fact]
-    public void Each_session_says_who_how_they_got_in_since_when_what_it_is_running_and_for_how_long()
+    public void Each_session_says_its_id_who_how_they_got_in_since_when_what_it_is_running_and_for_how_long()
     {
         var cut = Render([
             Session(47, "ola@cronus.example", running: TimeSpan.FromMinutes(62), currentObject: "Post Sales Documents"),
@@ -55,18 +55,19 @@ public sealed class EnvironmentSessionsListTests : IDisposable
         ]);
 
         cut.FindAll("thead th").Select(h => h.TextContent.Trim()).Should().Equal(
-            "Long-running", "Who", "Signed in through", "Signed in since", "Running now",
-            "For how long", "Actions");
+            "Long-running", "Session ID", "Who", "Signed in through", "Signed in since", "Running now",
+            "Operation duration", "Actions");
 
         var rows = cut.FindAll("tbody tr");
-        rows[0].Children[1].TextContent.Should().Be("ola@cronus.example");
-        rows[0].Children[2].TextContent.Should().Be("Web client");
-        rows[0].Children[3].TextContent.Should().Be("20 Sep, 06:30", "times are in the organisation's zone, UTC when it has not picked one");
-        rows[0].Children[4].TextContent.Should().Be("Post Sales Documents (code unit 82)");
-        rows[0].Children[5].TextContent.Should().Be("1 h 2 min");
+        rows[0].Children[1].TextContent.Should().Be("47", "the id Business Central's own session list shows");
+        rows[0].Children[2].TextContent.Should().Be("ola@cronus.example");
+        rows[0].Children[3].TextContent.Should().Be("Web client");
+        rows[0].Children[4].TextContent.Should().Be("20 Sep, 06:30", "times are in the organisation's zone, UTC when it has not picked one");
+        rows[0].Children[5].TextContent.Should().Be("Post Sales Documents (code unit 82)");
+        rows[0].Children[6].TextContent.Should().Be("1 h 2 min");
 
-        rows[1].Children[2].TextContent.Should().Be("Web service (OData)", "never the wire word");
-        rows[1].Children[5].TextContent.Should().Be("3 sec");
+        rows[1].Children[3].TextContent.Should().Be("Web service (OData)", "never the wire word");
+        rows[1].Children[6].TextContent.Should().Be("3 sec");
     }
 
     /// <summary>
@@ -203,10 +204,10 @@ public sealed class EnvironmentSessionsListTests : IDisposable
         var cut = Render([Session(47, string.Empty, "SomeNewClient")]);
 
         var row = cut.Find("tbody tr");
-        row.Children[1].TextContent.Should().Be("Not named");
-        row.Children[2].TextContent.Should().Be("Some new client");
-        row.Children[4].TextContent.Should().Be("Sales Order (page 42)", "it falls back to where the session came in");
-        row.Children[5].TextContent.Should().Be("—");
+        row.Children[2].TextContent.Should().Be("Not named");
+        row.Children[3].TextContent.Should().Be("Some new client");
+        row.Children[5].TextContent.Should().Be("Sales Order (page 42)", "it falls back to where the session came in");
+        row.Children[6].TextContent.Should().Be("—");
         cut.Find(".data-table__actions button").GetAttribute("aria-label")
             .Should().Be("End the session of an unnamed user");
     }

@@ -93,11 +93,12 @@
             <thead>
                 <tr>
                     <th class="data-table__col-state" scope="col"><span class="u-sr">Long-running</span></th>
+                    <th scope="col" class="u-num">Session ID</th>
                     <th scope="col">Who</th>
                     <th scope="col">Signed in through</th>
                     <th scope="col">Signed in since</th>
                     <th scope="col">Running now</th>
-                    <th scope="col">For how long</th>
+                    <th scope="col">Operation duration</th>
                     @if (CanCancel)
                     {
                         <th scope="col" class="data-table__actions">Actions</th>
@@ -116,6 +117,7 @@
                                 <StatusPill Tone="warn">Long-running</StatusPill>
                             }
                         </td>
+                        <td class="u-num">@session.SessionId</td>
                         <td>@(string.IsNullOrWhiteSpace(session.UserId) ? "Not named" : session.UserId)</td>
                         <td>@BcSessionDisplay.ClientTypeWord(session.ClientType)</td>
                         <td class="env-sessions__when"><Timestamp Value="@(session.LogOnDate?.UtcDateTime)" Format="dd MMM, HH:mm" Placeholder="—" /></td>
