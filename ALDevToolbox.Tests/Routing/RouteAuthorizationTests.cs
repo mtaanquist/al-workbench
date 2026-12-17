@@ -53,6 +53,7 @@ public sealed class RouteAuthorizationTests
             ["/s/{Token}"] = "a Sealed link's recipient has no account; shows only the sending organisation's name and spends nothing (.design/sealed.md)",
             // Public, data-free pages.
             ["/docs/mcp"] = "public connect-an-assistant docs; carries an explicit [AllowAnonymous]",
+            ["/docs/gateway-setup"] = "gateway setup guide customer IT reads before they have an account; no org data, explicit [AllowAnonymous]",
             ["/not-found"] = "404 landing page",
             ["/Error"] = "unhandled-error page",
             // Standalone client-side utilities: they inject no services and read no data.

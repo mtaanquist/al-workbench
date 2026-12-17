@@ -85,6 +85,21 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
             // customer's tenant — see the IsAuditableEnvironmentChange gate below. Every
             // other column on it is fetched cache that a Refresh rewrites wholesale.
             [typeof(OeProjectEnvironment)] = AuditEntityType.ProjectEnvironment,
+            // On-premises gateways (.design/on-prem-gateway.md): registering, approving,
+            // renaming, replacing a key and revoking are all trust decisions worth a row.
+            // The heartbeat columns are written with ExecuteUpdateAsync and never get here.
+            [typeof(Gateway)] = AuditEntityType.Gateway,
+            [typeof(GatewayRegistrationCode)] = AuditEntityType.GatewayRegistrationCode,
+            // A licence uploaded to a Solution and imported on its service tiers (#1369):
+            // who changed what a customer's server is licensed for. Written once; the
+            // file's bytes are hashed, not copied (OriginalValuesToDict).
+            [typeof(OeProjectLicense)] = AuditEntityType.ProjectLicense,
+            // Deliberately absent: GatewaySeenToken, the replay table - one row per
+            // gateway request, and nobody's decision.
+            // Deliberately absent: GatewayInstance and its tenants, apps, licence and
+            // ranges (the on-premises mirror, #1365). Every row is what a gateway read
+            // from a customer's server, rewritten by each inventory report; nobody
+            // decides anything there, and auditing it would add rows every 15 minutes.
             // An organisation row is audited only for its security policy and the
             // SiteAdmin's quota override — see the IsAuditableOrganizationChange gate
             // below. Who loosened step-up, or switched MCP back on, has to be
@@ -459,7 +474,7 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         var dict = new Dictionary<string, object?>();
         var hashContent = entry.Entity is WorkspaceExtensionFile or ModuleExtensionFile or OrganizationFile;
         var hashRecipeContent = entry.Entity is RecipeFile or RecipeSuggestionFile;
-        var hashAssetBytes = entry.Entity is OrganizationAsset;
+        var hashAssetBytes = entry.Entity is OrganizationAsset or OeProjectLicense;
         // SystemSettings carries the encrypted SMTP password, the encrypted
         // off-site storage access/secret keys, and the GitHub App's client secret
         // and private key. None of the ciphertext lands in
@@ -577,9 +592,36 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         entry.State == EntityState.Modified
         && entry.Properties.Any(p => p.IsModified && ProjectConnectionColumns.Contains(p.Metadata.Name));
 
-    private static bool IsAuditableEnvironmentChange(EntityEntry entry) =>
-        entry.State == EntityState.Modified
-        && entry.Properties.Any(p => p.IsModified && EnvironmentSettingColumns.Contains(p.Metadata.Name));
+    private static bool IsAuditableEnvironmentChange(EntityEntry entry)
+    {
+        // Linking a service tier to a Solution, linking it again, and unlinking it are an
+        // Admin's decisions (.design/on-prem-gateway.md), unlike everything an inventory
+        // writes onto the same row.
+        if (entry.Entity is OeProjectEnvironment { Kind: OeEnvironmentKind.OnPremises })
+        {
+            if (entry.State == EntityState.Added) return true;
+            if (entry.State == EntityState.Modified
+                && entry.Properties.Any(p => p.IsModified && OnPremisesLinkColumns.Contains(p.Metadata.Name)))
+            {
+                return true;
+            }
+        }
+        return entry.State == EntityState.Modified
+            && entry.Properties.Any(p => p.IsModified && EnvironmentSettingColumns.Contains(p.Metadata.Name));
+    }
+
+    /// <summary>
+    /// The columns of an on-premises environment row that only linking and unlinking
+    /// write: the stamp that says it is no longer linked, and the name and tier an Admin
+    /// chose.
+    /// </summary>
+    private static readonly HashSet<string> OnPremisesLinkColumns = new()
+    {
+        nameof(OeProjectEnvironment.MissingSince),
+        nameof(OeProjectEnvironment.Name),
+        nameof(OeProjectEnvironment.GatewayInstanceId),
+        nameof(OeProjectEnvironment.TenantId),
+    };
 
     private static bool IsAuditableOrganizationChange(EntityEntry entry) =>
         entry.State == EntityState.Modified

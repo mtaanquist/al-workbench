@@ -106,6 +106,7 @@ internal static class TenantTableCatalog
         "oe_project_build_diagnostics",
         "oe_project_deliveries",
         "oe_project_delivery_results",
+        "oe_project_licenses",
         "recipes",
         "recipe_files",
         "recipe_downloads",
@@ -164,6 +165,27 @@ internal static class TenantTableCatalog
         // restored either, so a restore keeps the choices people have now.
         "user_notification_settings",
         "oauth_consents",
+        // On-premises gateways: a gateway row is a credential (its public key) and
+        // an Admin's trust decision, and a code is a one-hour credential. Replaying
+        // either from a snapshot would bring back a key that was rotated or revoked
+        // since. See .design/on-prem-gateway.md.
+        "gateways",
+        "gateway_registration_codes",
+        // The gateway command queue is the record of what was asked of a customer's
+        // servers and what came back, so it is history, not content; restoring it
+        // would hand out old commands again. Its files (.app bodies, licences) are
+        // counted because they are the bulk of it.
+        "gateway_commands",
+        "gateway_command_files",
+        // The on-premises mirror: what each gateway last reported about its service
+        // tiers. Rewritten from the next report every 15 minutes, so a snapshot of it
+        // is only an older reading; and its parent, gateways, is not restored either.
+        // Counted because a hosting server's app lists are not small.
+        "gateway_instances",
+        "gateway_instance_tenants",
+        "gateway_instance_apps",
+        "gateway_instance_licences",
+        "gateway_instance_licence_ranges",
         "audit_log",
         // The record of past migrations (#1701): who moved which customer from
         // where, and into which repository. History, like the audit log, so a
@@ -190,6 +212,7 @@ internal static class TenantTableCatalog
             ["organization_usage_snapshots"] = "Derived storage figures, recomputed on a schedule by UsageSnapshotScheduler. Backing them up would restore stale numbers over fresh ones. Never cascade-deleted by a restore: its only parent is organizations.",
             ["email_outbox"] = "Transactional email in flight. Restoring it would re-send mail the recipient either already got or no longer needs, carrying reset and invite links that expired long before the restore. Rows are pruned within a day of sending anyway, and its organization_id is a label for the SiteAdmin list rather than a tenant link - there is no foreign key to cascade. See issue #790.",
             ["notification_digest_items"] = "Notifications waiting for someone's next daily or weekly digest. Restoring them would send old news again in the next digest, and they are deleted as soon as that digest goes out (or after 30 days). A restore also removes the ones about a solution, by cascade from oe_projects, which is the same outcome. See .design/notifications.md.",
+            ["gateway_seen_tokens"] = "The replay memory for on-premises gateway requests: one row per request, kept for about two minutes and then cleared. Restoring it would bring back rows for tokens that expired long ago, and losing it costs nothing once they have. A restore never cascade-deletes it, since its parents (organizations, gateways) are not restored content. See .design/on-prem-gateway.md.",
             ["sealed_links"] = "Sealed secret links. Restoring one would bring back an encrypted secret its sender revoked, or a link that was already used up, expired or locked. Links close within a week and are deleted 30 days later anyway, and they are tied to users (which are not restored). See .design/sealed.md.",
             ["sealed_link_events"] = "The opens and wrong passphrases of a sealed link, deleted with it. Excluded with sealed_links, for the same reasons. See .design/sealed.md.",
             ["user_notifications"] = "The in-app list of notifications. Restoring it would bring back old news as unread, it is tied to users (which are not restored), and rows are deleted after 30 days anyway. A restore also removes the ones about a solution, by cascade from oe_projects, which is the same outcome. See .design/notifications.md.",

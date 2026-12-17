@@ -33,6 +33,20 @@ public static class BackgroundWorkerRegistration
         // Enqueues scheduled SaaS deliveries when due, and fails restart-orphaned ones on its
         // first sweep.
         services.AddHostedService<ALDevToolbox.Services.ObjectExplorer.Delivery.DeliveryScheduler>();
+        // Expires gateway commands nobody collected, fails ones a gateway went quiet on,
+        // clears spent gateway request tokens and tells Admins when a gateway goes
+        // offline or comes back. See .design/on-prem-gateway.md.
+        services.AddHostedService<ALDevToolbox.Services.Gateways.GatewayCommandSweep>();
+        // Sends service tier restarts booked for later when they come due, and tells the
+        // person who booked one when it did not go through (#1788).
+        services.AddHostedService<ALDevToolbox.Services.Gateways.ServiceTierBookingWorker>();
+        // Follows on-premises deployments once their run has handed them to a gateway
+        // command: copies its progress into the deployment and finishes it when the
+        // command ends. See .design/on-prem-gateway.md.
+        services.AddHostedService<ALDevToolbox.Services.ObjectExplorer.Delivery.GatewayDeliveryFollower>();
+        // Tells a solution's followers 30 and 7 days before an on-premises licence
+        // expires, and when it has (#1369). See .design/on-prem-gateway.md, "Licences".
+        services.AddHostedService<ALDevToolbox.Services.Notifications.LicenceExpiryScheduler>();
         // Nightly preview check: builds each opted-in pipeline against the next minor
         // and next major Business Central previews, as the person who turned it on.
         services.AddHostedService<ALDevToolbox.Services.ObjectExplorer.Projects.PreviewCheckScheduler>();

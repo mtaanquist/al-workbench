@@ -99,6 +99,11 @@ app.UseMcpKillSwitch();
 // See Endpoints/McpAcceptCompatibility.cs.
 app.UseMcpAcceptCompatibility();
 
+// Gateways older than the minimum get a 426 that says how to update, before their
+// token is read: one too old for today's protocol must not see only a 401. See
+// Endpoints/GatewayVersionGate.cs and .design/on-prem-gateway.md.
+app.UseGatewayVersionGate();
+
 app.UseAuthentication();
 
 // Marks a SiteAdmin's /site-admin request for the maintenance database guard,
@@ -158,6 +163,7 @@ app.MapHealthChecks("/healthz/workers", new Microsoft.AspNetCore.Diagnostics.Hea
 // Endpoint groups (see Endpoints/ — one extension per concern).
 app.MapGenerationEndpoints();
 app.MapArtifactEndpoints();
+app.MapLicenceEndpoints();
 app.MapTranslatorEndpoints();
 app.MapAdminEndpoints();
 app.MapAccountEndpoints();
@@ -167,6 +173,7 @@ app.MapStepUpEndpoints();
 app.MapSessionRefresh();
 app.MapGitHubAppEndpoints();
 app.MapGitHubWebhookEndpoints();
+app.MapGatewayEndpoints();
 app.MapAdminUserEndpoints();
 app.MapObjectExplorerEndpoints();
 app.MapCookbookEndpoints();

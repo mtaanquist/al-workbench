@@ -5,9 +5,14 @@
 @attribute [Authorize]
 @rendermode InteractiveServer
 @implements IAsyncDisposable
+@using ALDevToolbox.Services.Gateways
 @inject ALDevToolbox.Services.ObjectExplorer.Bc.UpgradeFleetService Fleet
 @inject ALDevToolbox.Services.ObjectExplorer.Bc.ProjectConnectionService Connection
 @inject ALDevToolbox.Services.ObjectExplorer.Bc.UpgradeActionService UpgradeActions
+@inject ALDevToolbox.Services.Gateways.OnPremisesEnvironmentService OnPremisesLinks
+@inject ALDevToolbox.Services.Gateways.OnPremisesLicenceService Licences
+@inject ALDevToolbox.Services.Gateways.OnPremisesTierActionService TierActions
+@inject ALDevToolbox.Services.Gateways.OnPremisesAppUploadService OnPremisesUploads
 @inject DeliveryService Deliveries
 @inject ALDevToolbox.Services.ObjectExplorer.ProjectAccess Access
 @inject ILogger<EnvironmentDetail> Log
@@ -86,8 +91,17 @@
         <span>@Row.EnvironmentName</span>
     </Crumbs>
     <TitleRow>
-        <StatusPill Tone="@StatusTone()">@StatusWord(Row)</StatusPill>
-        <span class="tag">@Row.EnvironmentType</span>
+        <StatusPill Tone="@StatusTone()">@StatusWord(Row, Clock.GetUtcNow().UtcDateTime)</StatusPill>
+        @if (Row.IsOnPremises)
+        {
+            @* The customer's own word for the tier, and where it runs. *@
+            <span class="tag">@(Row.OnPremises?.EnvironmentLabel ?? Row.EnvironmentType)</span>
+            <span class="tag">On-premises</span>
+        }
+        else
+        {
+            <span class="tag">@Row.EnvironmentType</span>
+        }
     </TitleRow>
     <ChildContent>
         @* Directly under the head, where a reader looks for a page's menu: with the
@@ -117,7 +131,7 @@
                         <span>Admin centre</span>
                     </a>
                 }
-                @if (_canManage && !Row.IsSoftDeleted)
+                @if (_canManage && !Row.IsSoftDeleted && !Row.IsOnPremises)
                 {
                     <button type="button" class="btn btn--sm @(_settingBusy == "copy" ? "btn--loading" : "")"
                             @onclick="CopyAsync" disabled="@_settingSaving">
@@ -128,6 +142,15 @@
             </div>
         </div>
 
+        @if (Row.IsOnPremises)
+        {
+            <OnPremisesEnvironmentSections Row="Row" Head="true" Apps="_onPremisesApps"
+                                           DeliveryWindow="@DeliveryWindowText()" CanSeeGateway="_canSeeGateway"
+                                           CanManage="_canManage" Licence="_licence"
+                                           UploadingLicence="@(_settingBusy == "licence")" OnUploadLicence="UploadLicenceAsync" />
+        }
+        else
+        {
         <div class="freshness @FreshnessClass()">
             <Icon Name="cloud-download" Width="15" Height="15" Css="freshness__icon" />
             <span class="freshness__text">
@@ -178,6 +201,7 @@
                 </span>
             }
         </div>
+        }
 
         @* What the last write did. Up here, not beside the control that did it: the
            writes are spread over a long page (an app, a scheduled install, three
@@ -252,9 +276,82 @@
             </Alert>
         }
 
-        <div class="detail-body">
+        @* An on-premises tier has none of the facts the rail holds (region, storage, the
+           next update): its own sections say what it has, across the full width. *@
+        <div class="detail-body @(Row.IsOnPremises ? "detail-body--wide" : "")">
             <div class="detail-body__main">
-                @if (_tab == Section.Overview)
+                @if (Row.IsOnPremises && _tab != Section.History)
+                {
+                    <OnPremisesEnvironmentSections Row="Row" ShowApps="@(_tab == Section.Apps)" Apps="_onPremisesApps"
+                                                   ShowSettings="@(_tab == Section.Settings)" Settings="_serverSettings"
+                                                   ShowSessions="@(_tab == Section.Sessions)" Sessions="_onPremisesSessions"
+                                                   DeliveryWindow="@DeliveryWindowText()" CanSeeGateway="_canSeeGateway"
+                                                   CanManage="_canManage" Licence="_licence" LicenceError="@_licenceError"
+                                                   UploadingLicence="@(_settingBusy == "licence")" OnUploadLicence="UploadLicenceAsync"
+                                                   TierActions="_tierActions" TierActionBusy="_tierActionBusy" OnTierAction="TierActionAsync"
+                                                   OnBookRestart="BookRestartAsync" OnRunBooking="RunBookingAsync" OnCancelBooking="CancelBookingAsync"
+                                                   BookingBusy="_bookingBusy"
+                                                   OnUploadApps="UploadOnPremisesAsync" UploadingApps="@(_settingBusy == "upload")"
+                                                   HistoryHref="@TabHref(Section.History)" />
+                    @if (_tab == Section.Apps && BookedInstalls.Count > 0)
+                    {
+                        @* Apps uploaded by hand for later (#1786): ours until their time, so they
+                           can be started early or called off, as online. *@
+                        <div class="card">
+                            <div class="card__head">
+                                <div>
+                                    <h2 class="card__title">Scheduled installs</h2>
+                                    <p class="card__sub">Apps booked to install on this environment later.</p>
+                                </div>
+                            </div>
+                            <table class="data-table">
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">App</th>
+                                            <th scope="col">Version</th>
+                                            <th scope="col">Installs</th>
+                                            @if (_canManage)
+                                            {
+                                                <th scope="col" class="data-table__actions">Actions</th>
+                                            }
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var booked in BookedInstalls)
+                                        {
+                                            <tr @key="@($"booked-{booked.Id}")">
+                                                <td>
+                                                    @(booked.AppName ?? booked.PackageFileName ?? "An app")
+                                                    @if (BatchPlace(booked) is { } place)
+                                                    {
+                                                        <span class="u-muted">@place</span>
+                                                    }
+                                                </td>
+                                                <td class="u-num env-detail__mono">@(booked.TargetVersion ?? "-")</td>
+                                                <td>@BookedWhen(booked)</td>
+                                                @if (_canManage)
+                                                {
+                                                    <td class="data-table__actions">
+                                                        @if (booked.SentAt is null)
+                                                        {
+                                                            @if (booked.ExecuteAfter > Clock.GetUtcNow().UtcDateTime)
+                                                            {
+                                                                <button type="button" class="btn btn--sm" disabled="@_settingSaving"
+                                                                        @onclick="() => InstallBookedNowAsync(booked)">Install now</button>
+                                                            }
+                                                            <button type="button" class="btn btn--sm btn--danger" disabled="@_settingSaving"
+                                                                    @onclick="() => CancelBookedInstallAsync(booked)">Cancel install</button>
+                                                        }
+                                                    </td>
+                                                }
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                        </div>
+                    }
+                }
+                else if (_tab == Section.Overview)
                 {
                     <div class="card">
                         <div class="card__head">
@@ -1037,8 +1134,11 @@
                                 <h2 class="card__title">Workbench history</h2>
                                 <p class="card__sub">
                                     What people did to @Row.EnvironmentName from AL Workbench, and what is still booked.
-                                    Everything Business Central itself recorded, whoever started it, is under
-                                    <a href="@TabHref(Section.Operations)">Operations</a>.
+                                    @if (!Row.IsOnPremises)
+                                    {
+                                        <text>Everything Business Central itself recorded, whoever started it, is under
+                                        <a href="@TabHref(Section.Operations)">Operations</a>.</text>
+                                    }
                                 </p>
                             </div>
                         </div>
@@ -1059,6 +1159,8 @@
                markup, so on a narrow screen it lands below the tab it sits beside, and
                the tabs stay next to what they switch. The Overview's Updates card
                repeats the version, the next update and the window for that reader. *@
+            @if (!Row.IsOnPremises)
+            {
             <aside class="detail-body__aside">
                 <section class="card">
                     <div class="card__head"><h2 class="card__title">At a glance</h2></div>
@@ -1097,11 +1199,15 @@
                     </section>
                 }
             </aside>
+            }
         </div>
     </ChildContent>
 </DetailPage>
 
 <ConfirmDialog @ref="_confirm" />
+
+<UploadLicenceDialog @ref="_licenceDialog" />
+<ServiceTierActionDialog @ref="_tierActionDialog" />
 
 @* Its own dialog because it asks a question the others do not: when. It asks it the
    way the upload dialog does, because both are bookings the workbench sends at the
@@ -1144,6 +1250,7 @@
 </ConfirmDialog>
 
 <UploadAppDialog @ref="_uploadDialog" />
+<OnPremisesUploadDialog @ref="_onPremisesUploadDialog" />
 <RescheduleDeploymentDialog @ref="_rescheduleDialog" OnRescheduled="OnPipelineRescheduledAsync" />
 <CopyEnvironmentDialog @ref="_copyDialog" />
 
@@ -1202,6 +1309,7 @@
     private readonly InstallTimingPicker.TimingChoice _updateWhen = new();
 
     private UploadAppDialog? _uploadDialog;
+    private OnPremisesUploadDialog? _onPremisesUploadDialog;
     private CopyEnvironmentDialog? _copyDialog;
 
     /// <summary>What the app in the update dialog waits for, and so what moves with it. Empty for a ready app.</summary>
@@ -1226,10 +1334,10 @@
     /// <summary>Where to go on from an outcome the page cannot finish telling - a copy that is still running.</summary>
     private (string Href, string Text)? _settingDoneLink;
 
-    /// <summary>The tab in the address: "apps", "operations", "sessions" or "history". Absent, or anything else, is Overview.</summary>
+    /// <summary>The tab in the address: "apps", "operations", "sessions", "settings" (on premises) or "history". Absent, or anything else, is Overview.</summary>
     [Parameter] public string? OpenTab { get; set; }
 
-    private enum Section { Overview, Apps, Operations, Sessions, History }
+    private enum Section { Overview, Apps, Operations, Sessions, Settings, History }
     private Section _tab = Section.Overview;
 
     /// <summary>The environment the page last read, so a change of tab does not read it again.</summary>
@@ -1274,14 +1382,39 @@
     [Parameter] public TimeSpan SessionsLiveEvery { get; set; } = TimeSpan.FromSeconds(30);
     [Parameter] public TimeSpan SessionsLiveFor { get; set; } = TimeSpan.FromMinutes(10);
 
-    private List<HeaderTabs.HeaderTabItem> SectionTabs =>
-    [
-        Tab("Overview", Section.Overview),
-        Tab("Apps", Section.Apps),
-        Tab("Operations", Section.Operations),
-        Tab("Sessions", Section.Sessions),
-        Tab("Workbench history", Section.History),
-    ];
+    /// <summary>
+    /// Operations is Business Central online's live read, which an on-premises service tier
+    /// does not have; its apps, sessions and settings come from the gateway's report.
+    /// </summary>
+    private List<HeaderTabs.HeaderTabItem> SectionTabs => _env is not null && Row.IsOnPremises
+        ?
+        [
+            Tab("Overview", Section.Overview),
+            Tab("Apps", Section.Apps),
+            Tab("Sessions", Section.Sessions),
+            Tab("Server settings", Section.Settings),
+            Tab("Workbench history", Section.History),
+        ]
+        :
+        [
+            Tab("Overview", Section.Overview),
+            Tab("Apps", Section.Apps),
+            Tab("Operations", Section.Operations),
+            Tab("Sessions", Section.Sessions),
+            Tab("Workbench history", Section.History),
+        ];
+
+    /// <summary>An on-premises tier's installed apps, from the gateway's report; null until read.</summary>
+    private List<InstalledAppRow>? _onPremisesApps;
+
+    /// <summary>An on-premises tier's server settings, from the gateway's report; null until read.</summary>
+    private ServerSettingsView? _serverSettings;
+
+    /// <summary>Who is signed in on an on-premises tenant, from the gateway's report; null until read.</summary>
+    private OnPremisesSessionsView? _onPremisesSessions;
+
+    /// <summary>True for an Admin, who may open the gateway behind an on-premises tier.</summary>
+    private bool _canSeeGateway;
 
     private HeaderTabs.HeaderTabItem Tab(string label, Section section) =>
         new(label, TabHref(section), IsActive: _tab == section);
@@ -1389,6 +1522,10 @@
             // must not be standing on the other.
             _pickedUpdates.Clear();
             LeaveSessionsTab();
+            StopLicenceWatch();
+            _licence = null;
+            _licenceError = null;
+            _tierActions = null;
             await Zone.EnsureLoadedAsync();
             await LoadEnvironmentAsync();
             _loaded = true;
@@ -1397,6 +1534,22 @@
 
             _canManage = await Read(ct => Access.CanManageAsync(Row.ProjectId, _env.CreatedByUserId, ct));
             _activity = await Read(ct => UpgradeActions.ListEnvironmentActivityAsync(Row.ProjectId, Id, ct));
+            _onPremisesApps = null;
+            _serverSettings = null;
+            _onPremisesSessions = null;
+            if (Row.IsOnPremises)
+            {
+                // Everything an on-premises tier shows is our own mirror: read it now,
+                // the gateway is never asked from here.
+                _onPremisesApps = await Read(ct => Fleet.ListInstalledAppsAsync(Id, ct)) ?? [];
+                _serverSettings = await Read(ct => Fleet.GetServerSettingsAsync(Id, ct))
+                    ?? new ServerSettingsView(false, [], null);
+                _onPremisesSessions = await Read(ct => Fleet.GetOnPremisesSessionsAsync(Id, ct))
+                    ?? new OnPremisesSessionsView(null, null, null);
+                _canSeeGateway = await Read(ct => OnPremisesLinks.CanLinkAsync(ct));
+                await LoadLicenceAsync();
+                await LoadTierActionsAsync();
+            }
             await LoadBookedInstallsAsync();
         }
         if (_env is null) return;
@@ -1408,6 +1561,20 @@
         if (EnvironmentId is not null && Row.ProjectSlug is not null)
         {
             Nav.NavigateTo(SectionHref(_tab == Section.Overview ? null : _tab.ToString().ToLowerInvariant()), replace: true);
+            return;
+        }
+
+        // An on-premises tier has no live half: Operations is Business Central online's,
+        // so an address naming it lands on Overview. Its Sessions tab is the gateway's report.
+        if (Row.IsOnPremises)
+        {
+            if (_tab == Section.Operations) Nav.NavigateTo(SectionHref(null), replace: true);
+            return;
+        }
+        // Server settings are an on-premises tier's: online, the address lands on Overview.
+        if (_tab == Section.Settings)
+        {
+            Nav.NavigateTo(SectionHref(null), replace: true);
             return;
         }
 
@@ -1871,7 +2038,12 @@
 
     // ── Head ────────────────────────────────────────────────────────────
 
-    private string StatusTone() => BcEnvironmentStatus.Classify(Row.Status) switch
+    /// <summary>
+    /// The head pill's colour. An on-premises tier whose gateway has gone quiet is muted
+    /// whatever it last reported: a green "Running" there would vouch for a server nobody
+    /// has heard from. See .design/on-prem-gateway.md.
+    /// </summary>
+    private string StatusTone() => IsOutOfTouch(Row, Clock.GetUtcNow().UtcDateTime) ? "muted" : BcEnvironmentStatus.Classify(Row.Status) switch
     {
         BcEnvironmentReadiness.Ready => "success",
         BcEnvironmentReadiness.Busy => "warn",
@@ -2205,6 +2377,308 @@
         if (booked) _pickedUpdates.Clear();
     }
 
+    // ── An on-premises licence (#1369) ──────────────────────────────────
+
+    private UploadLicenceDialog? _licenceDialog;
+    private OnPremisesLicenceView? _licence;
+    private string? _licenceError;
+    /// <summary>The running watch of a licence import, and the environment it watches; null when none runs.</summary>
+    private CancellationTokenSource? _licenceWatch;
+
+    private async Task LoadLicenceAsync()
+    {
+        try
+        {
+            _licence = await Read(ct => Licences.GetViewAsync(Id, ct));
+            _licenceError = _licence is null ? "This environment is not an on-premises one." : null;
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _licenceError = ex.Message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogError(ex, "Reading the licence for environment {EnvId} failed.", Id);
+            _licenceError = "Couldn't read the licence. Reload the page to try again.";
+        }
+        if (LicencePending(_licence)) WatchLicenceImport();
+    }
+
+    /// <summary>
+    /// Re-reads the licence and the service tier actions every few seconds while a licence
+    /// is being imported or a restart, stop or start is with the gateway (#1371), so the
+    /// cards say how it went without a reload. Stops when the import ends, when the
+    /// page is left, when the page moves on to another environment (which starts its own
+    /// watch if it needs one), or after 30 minutes - a restart group of slow tiers is the
+    /// long case.
+    /// </summary>
+    private void WatchLicenceImport()
+    {
+        if (_licenceWatch is not null || !RendererInfo.IsInteractive) return;
+        var environmentId = Id;
+        var watch = CancellationTokenSource.CreateLinkedTokenSource(_calls.Token);
+        _licenceWatch = watch;
+        _ = Task.Run(async () =>
+        {
+            var until = DateTime.UtcNow.AddMinutes(30);
+            try
+            {
+                while (!watch.IsCancellationRequested && DateTime.UtcNow < until)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5), watch.Token);
+                    var pending = true;
+                    await InvokeAsync(async () =>
+                    {
+                        // The page may have moved to another environment meanwhile.
+                        if (watch.IsCancellationRequested || _loadedId != environmentId) return;
+                        var view = await Read(ct => Licences.GetViewAsync(environmentId, ct));
+                        var actions = await Read(ct => TierActions.GetViewAsync(environmentId, ct));
+                        if (watch.IsCancellationRequested || _loadedId != environmentId) return;
+                        _licence = view;
+                        // A service tier action that just finished belongs in the history too.
+                        if (_tierActions?.InFlight == true && actions?.InFlight != true)
+                        {
+                            _activity = await Read(ct => UpgradeActions.ListEnvironmentActivityAsync(Row.ProjectId, environmentId, ct));
+                        }
+                        _tierActions = actions;
+                        pending = LicencePending(view) || actions?.InFlight == true;
+                        if (!pending)
+                        {
+                            // Imported or not, the tier's own reading moved too.
+                            await LoadEnvironmentAsync();
+                        }
+                        StateHasChanged();
+                    });
+                    if (!pending || _loadedId != environmentId) break;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The page was left, or moved to another environment.
+            }
+            catch (Exception ex)
+            {
+                Log.LogWarning(ex, "Following the licence import for environment {EnvId} stopped.", environmentId);
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _licenceWatch, null, watch);
+                watch.Dispose();
+            }
+        });
+    }
+
+    private static bool LicencePending(OnPremisesLicenceView? view) =>
+        view?.LastUpload is { State: LicenceImportState.Waiting or LicenceImportState.Running };
+
+    /// <summary>Stops the licence import watch, if one runs.</summary>
+    private void StopLicenceWatch()
+    {
+        var watch = Interlocked.Exchange(ref _licenceWatch, null);
+        try
+        {
+            watch?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // It had just finished by itself.
+        }
+    }
+
+    private async Task UploadLicenceAsync()
+    {
+        if (_licenceDialog is null) return;
+        var chosen = await _licenceDialog.OpenAsync(Id, Row.EnvironmentName);
+        if (chosen is null) return;
+
+        _settingSaving = true;
+        _settingBusy = "licence";
+        _settingError = null;
+        _settingDone = null;
+        _settingDoneLink = null;
+        StateHasChanged();
+        try
+        {
+            await Write(() => Licences.UploadAndImportAsync(Id, chosen.FileName, chosen.Bytes, chosen.Restart));
+            _settingDone = chosen.Restart
+                ? $"{chosen.FileName} was sent to the gateway. It imports the licence, then restarts the service tiers; the Licence card shows how it went."
+                : $"{chosen.FileName} was sent to the gateway. It imports the licence; the Licence card shows how it went.";
+        }
+        catch (PlanValidationException ex)
+        {
+            _settingError = ex.Errors.Values.FirstOrDefault() ?? "Couldn't send the licence.";
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _settingError = ex.Message;
+        }
+        catch (OperationCanceledException) when (_calls.IsGone)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "Uploading a licence to environment {EnvId} failed.", Id);
+            _settingError = "Couldn't send the licence. Try again; if it keeps failing, check the gateway under Administration → Gateways.";
+        }
+        finally
+        {
+            _settingSaving = false;
+            _settingBusy = null;
+        }
+        await LoadLicenceAsync();
+    }
+
+    // ── Restarting, stopping and starting an on-premises service tier (#1371) ──
+
+    private ServiceTierActionDialog? _tierActionDialog;
+    private ServiceTierActionsView? _tierActions;
+    private ServiceTierAction? _tierActionBusy;
+
+    private async Task LoadTierActionsAsync()
+    {
+        try
+        {
+            _tierActions = await Read(ct => TierActions.GetViewAsync(Id, ct));
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            _tierActions = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The rest of the page still works; the card simply offers no actions.
+            Log.LogError(ex, "Reading the service tier actions for environment {EnvId} failed.", Id);
+            _tierActions = null;
+        }
+        // The same watch that follows a licence import follows the action until it ends.
+        if (_tierActions?.InFlight == true) WatchLicenceImport();
+    }
+
+    private async Task TierActionAsync(ServiceTierAction action)
+    {
+        if (_tierActionDialog is null || _tierActions is null || _tierActionBusy is not null) return;
+        var confirmed = await _tierActionDialog.OpenAsync(Id, Row.EnvironmentName, _tierActions.TierName, _tierActions.GroupTierCount, action);
+        if (!confirmed) return;
+
+        _tierActionBusy = action;
+        _settingError = null;
+        _settingDone = null;
+        _settingDoneLink = null;
+        StateHasChanged();
+        try
+        {
+            await Write(() => TierActions.RequestAsync(Id, action));
+            _settingDone = action switch
+            {
+                ServiceTierAction.RestartAll => "The restart of every service tier on this database was sent to the gateway. The Service tier card shows how it goes.",
+                ServiceTierAction.Stop => $"The stop of {_tierActions.TierName} was sent to the gateway. The Service tier card shows how it goes.",
+                ServiceTierAction.Start => $"The start of {_tierActions.TierName} was sent to the gateway. The Service tier card shows how it goes.",
+                _ => $"The restart of {_tierActions.TierName} was sent to the gateway. The Service tier card shows how it goes.",
+            };
+        }
+        catch (PlanValidationException ex)
+        {
+            _settingError = ex.Errors.Values.FirstOrDefault() ?? "Couldn't send that to the gateway.";
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _settingError = ex.Message;
+        }
+        catch (OperationCanceledException) when (_calls.IsGone)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "Sending {Action} for environment {EnvId} failed.", action, Id);
+            _settingError = "Couldn't send that to the gateway. Try again; if it keeps failing, check the gateway under Administration → Gateways.";
+        }
+        finally
+        {
+            _tierActionBusy = null;
+        }
+        _activity = await Read(ct => UpgradeActions.ListEnvironmentActivityAsync(Row.ProjectId, Id, ct));
+        await LoadTierActionsAsync();
+    }
+
+    // ── Booking a restart for later (#1788) ──────────────────────────────
+
+    private int? _bookingBusy;
+
+    private async Task BookRestartAsync()
+    {
+        if (_tierActionDialog is null || _tierActions is null || _tierActionBusy is not null) return;
+        var booking = await _tierActionDialog.OpenBookingAsync(Id, _tierActions.TierName, _tierActions.GroupTierCount);
+        if (booking is not { } chosen) return;
+        await TierBookingWriteAsync(
+            () => TierActions.BookAsync(Id, chosen.Action, chosen.RunAtUtc),
+            "The restart is booked. It's listed on the Service tier card until it runs, and you'll be told if it doesn't go through.");
+    }
+
+    /// <summary>
+    /// Runs a booked restart early, behind the same confirmation as an immediate restart:
+    /// who is signed in, and on Production the tick, because it now happens before the agreed time.
+    /// </summary>
+    private async Task RunBookingAsync(int actionId)
+    {
+        if (_tierActionDialog is null || _tierActions is null || _tierActionBusy is not null) return;
+        var booked = _tierActions.Booked?.FirstOrDefault(b => b.Id == actionId);
+        if (booked is null) return;
+        var confirmed = await _tierActionDialog.OpenAsync(Id, Row.EnvironmentName, _tierActions.TierName, _tierActions.GroupTierCount, booked.Action);
+        if (!confirmed) return;
+        await TierBookingWriteAsync(
+            async () =>
+            {
+                _bookingBusy = actionId;
+                await TierActions.RunBookingAsync(actionId, byWorker: false);
+            },
+            "The booked restart was sent to the gateway. The Service tier card shows how it goes.");
+    }
+
+    private Task CancelBookingAsync(int actionId) => TierBookingWriteAsync(
+        async () =>
+        {
+            _bookingBusy = actionId;
+            await TierActions.CancelBookingAsync(Id, actionId);
+        },
+        "The booked restart is cancelled.");
+
+    private async Task TierBookingWriteAsync(Func<Task> write, string done)
+    {
+        _settingError = null;
+        _settingDone = null;
+        _settingDoneLink = null;
+        try
+        {
+            await Write(write);
+            _settingDone = done;
+        }
+        catch (PlanValidationException ex)
+        {
+            _settingError = ex.Errors.Values.FirstOrDefault() ?? "Couldn't do that.";
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _settingError = ex.Message;
+        }
+        catch (OperationCanceledException) when (_calls.IsGone)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "A gateway write (booked restart or app upload) for environment {EnvId} failed.", Id);
+            _settingError = "Couldn't do that. Try again; if it keeps failing, check the gateway under Administration → Gateways.";
+        }
+        finally
+        {
+            _bookingBusy = null;
+        }
+        _activity = await Read(ct => UpgradeActions.ListEnvironmentActivityAsync(Row.ProjectId, Id, ct));
+        await LoadTierActionsAsync();
+    }
+
     // ── Uploading an app ────────────────────────────────────────────────
 
     private async Task UploadAppAsync()
@@ -2222,6 +2696,31 @@
             async () => outcome = await Connection.InstallUploadedAppsAsync(Row.ProjectId, Id, packages, upload.Timing, upload.At),
             "Couldn't book the upload. Check AL Workbench still has admin access in the customer's Business Central admin centre, then try again.",
             () => UploadAppDialog.DoneMessage(upload, outcome!, Row.EnvironmentName, Zone));
+    }
+
+    /// <summary>Uploads apps by hand to an on-premises environment, now or booked (#1786).</summary>
+    private async Task UploadOnPremisesAsync()
+    {
+        if (_onPremisesUploadDialog is null || _settingSaving) return;
+        var upload = await _onPremisesUploadDialog.OpenAsync(Id, Row.EnvironmentName);
+        if (upload is null) return;
+        var what = upload.Count == 1 ? "The app" : $"The {upload.Count} apps";
+        _settingSaving = true;
+        _settingBusy = "upload";
+        try
+        {
+            await TierBookingWriteAsync(
+                () => OnPremisesUploads.InstallAsync(Id, upload.Files, upload.RunAtUtc),
+                upload.RunAtUtc is { } at
+                    ? $"{what} will install on {Row.EnvironmentName} at {BookedSlotText(at)}. Until then you can start or cancel {(upload.Count == 1 ? "it" : "them")} under Scheduled installs, and you'll be told if it doesn't go through."
+                    : $"{what} {(upload.Count == 1 ? "was" : "were")} sent to the gateway. Workbench history shows how {(upload.Count == 1 ? "it goes" : "they go")}.");
+        }
+        finally
+        {
+            _settingSaving = false;
+            _settingBusy = null;
+        }
+        await LoadBookedInstallsAsync();
     }
 
     /// <summary>
@@ -2358,7 +2857,7 @@
         if (!confirmed) return;
 
         await RunSettingWriteAsync("install-now",
-            () => UpgradeActions.RunBookedInstallNowAsync(booked.Id),
+            () => Row.IsOnPremises ? OnPremisesUploads.InstallBookingNowAsync(booked.Id) : UpgradeActions.RunBookedInstallNowAsync(booked.Id),
             update ? $"Couldn't start the update of {name}." : $"Couldn't start the install of {name}.",
             () => update
                 ? batch

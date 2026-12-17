@@ -953,6 +953,7 @@
       "aldevtoolbox": {
         "type": "Project",
         "dependencies": {
+          "ALWorkbench.Gateway.Contracts": "[1.0.0, )",
           "AWSSDK.S3": "[4.1.4.3, )",
           "Azure.Storage.Blobs": "[12.30.2, )",
           "BCrypt.Net-Next": "[4.2.0, )",
@@ -971,6 +972,16 @@
           "OpenIddict.Validation.AspNetCore": "[7.10.1, )",
           "Otp.NET": "[1.4.1, )",
           "Tomlyn": "[2.11.2, )"
+        }
+      },
+      "alworkbench.gateway.contracts": {
+        "type": "Project"
+      },
+      "alworkbench.gateway.core": {
+        "type": "Project",
+        "dependencies": {
+          "ALWorkbench.Gateway.Contracts": "[1.0.0, )",
+          "Tomlyn": "[2.10.1, )"
         }
       }
     }

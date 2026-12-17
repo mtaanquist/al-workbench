@@ -1,0 +1,28 @@
+/* The closing note under the service tier facts. */
+.onprem__note { margin: var(--space-4) 0 0; }
+
+/* The licence card (#1369): the object ranges fold away, there can be dozens. */
+.onprem__ranges { margin-top: var(--space-4); }
+.onprem__ranges summary { cursor: pointer; font-size: var(--text-sm); color: var(--ink-2); }
+.onprem__ranges .data-table { margin-top: var(--space-2); }
+.onprem__upload { border-top: 1px solid var(--border); display: grid; gap: var(--space-2); }
+.onprem__upload-line { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
+.onprem__upload-detail { margin: 0; }
+.onprem__upload-note { color: var(--ink-2); }
+
+/* The expiry warning carries its own Import licence button, beside the text on a wide
+   screen and under it on a phone. */
+.onprem__expiry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); min-width: 0; }
+.onprem__expiry > span { flex: 1 1 24rem; min-width: 0; }
+
+/* The service tier actions (#1371): the last action and how it went, then the buttons the
+   card's head does not carry, wrapping on a phone. */
+.onprem__actions { border-top: 1px solid var(--border); display: grid; gap: var(--space-2); }
+.onprem__action-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+/* Sets Stop apart from the actions that bring the tier back. */
+.onprem__action-sep { align-self: stretch; width: 1px; margin: 0 var(--space-1); background: var(--border); }
+.onprem__shared { border-top: 1px solid var(--border); }
+.onprem__counted { display: flex; align-items: center; gap: var(--space-2); }
+.onprem__filter { width: 220px; }
+.onprem__setting-value { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-xs); }
+.onprem__booking-actions { display: inline-flex; gap: var(--space-2); margin-left: auto; }

@@ -149,6 +149,23 @@ public class AppDbContext : DbContext
     public DbSet<UserRecoveryCode> UserRecoveryCodes => Set<UserRecoveryCode>();
     public DbSet<UserPasskey> UserPasskeys => Set<UserPasskey>();
     public DbSet<PersonalAccessToken> PersonalAccessTokens => Set<PersonalAccessToken>();
+    // On-premises gateways (.design/on-prem-gateway.md). All three are org-scoped;
+    // the credential lookup and the registration-code exchange are the two reads
+    // that cross the filter, both in GatewayService.
+    public DbSet<Gateway> Gateways => Set<Gateway>();
+    public DbSet<GatewayRegistrationCode> GatewayRegistrationCodes => Set<GatewayRegistrationCode>();
+    public DbSet<GatewaySeenToken> GatewaySeenTokens => Set<GatewaySeenToken>();
+    // The command queue (#1361): org-scoped like the rest, and nothing on it crosses
+    // the filter - the sweep visits one organisation at a time.
+    public DbSet<GatewayCommand> GatewayCommands => Set<GatewayCommand>();
+    public DbSet<GatewayCommandFile> GatewayCommandFiles => Set<GatewayCommandFile>();
+    // The on-premises mirror (#1365): what each gateway's inventory reports. Written
+    // from the gateway's reports under its organisation claim; nothing crosses the filter.
+    public DbSet<GatewayInstance> GatewayInstances => Set<GatewayInstance>();
+    public DbSet<GatewayInstanceTenant> GatewayInstanceTenants => Set<GatewayInstanceTenant>();
+    public DbSet<GatewayInstanceApp> GatewayInstanceApps => Set<GatewayInstanceApp>();
+    public DbSet<GatewayInstanceLicence> GatewayInstanceLicences => Set<GatewayInstanceLicence>();
+    public DbSet<GatewayInstanceLicenceRange> GatewayInstanceLicenceRanges => Set<GatewayInstanceLicenceRange>();
     public DbSet<UserRepositoryToken> UserRepositoryTokens => Set<UserRepositoryToken>();
     public DbSet<UserNotificationSetting> UserNotificationSettings => Set<UserNotificationSetting>();
     public DbSet<NotificationDigestItem> NotificationDigestItems => Set<NotificationDigestItem>();
@@ -221,6 +238,7 @@ public class AppDbContext : DbContext
     public DbSet<OeReleasePipeline> OeReleasePipelines => Set<OeReleasePipeline>();
     public DbSet<OeProjectDelivery> OeProjectDeliveries => Set<OeProjectDelivery>();
     public DbSet<OeProjectDeliveryResult> OeProjectDeliveryResults => Set<OeProjectDeliveryResult>();
+    public DbSet<OeProjectLicense> OeProjectLicenses => Set<OeProjectLicense>();
     public DbSet<OeProjectRepository> OeProjectRepositories => Set<OeProjectRepository>();
     public DbSet<OeProjectBuildResult> OeProjectBuildResults => Set<OeProjectBuildResult>();
     public DbSet<OeProjectSymbol> OeProjectSymbols => Set<OeProjectSymbol>();
@@ -365,6 +383,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<OeReleasePipeline>(modelBuilder);
         ScopeToOrganization<OeProjectDelivery>(modelBuilder);
         ScopeToOrganization<OeProjectDeliveryResult>(modelBuilder);
+        ScopeToOrganization<OeProjectLicense>(modelBuilder);
         ScopeToOrganization<OeProjectRepository>(modelBuilder);
         ScopeToOrganization<OeProjectBuildResult>(modelBuilder);
         ScopeToOrganization<OeProjectSymbol>(modelBuilder);
@@ -415,6 +434,16 @@ public class AppDbContext : DbContext
         ScopeToOrganization<RecipeSuggestion>(modelBuilder);
         ScopeToOrganization<RecipeSuggestionFile>(modelBuilder);
         ScopeToOrganization<PersonalAccessToken>(modelBuilder);
+        ScopeToOrganization<Gateway>(modelBuilder);
+        ScopeToOrganization<GatewayRegistrationCode>(modelBuilder);
+        ScopeToOrganization<GatewaySeenToken>(modelBuilder);
+        ScopeToOrganization<GatewayCommand>(modelBuilder);
+        ScopeToOrganization<GatewayCommandFile>(modelBuilder);
+        ScopeToOrganization<GatewayInstance>(modelBuilder);
+        ScopeToOrganization<GatewayInstanceTenant>(modelBuilder);
+        ScopeToOrganization<GatewayInstanceApp>(modelBuilder);
+        ScopeToOrganization<GatewayInstanceLicence>(modelBuilder);
+        ScopeToOrganization<GatewayInstanceLicenceRange>(modelBuilder);
         ScopeToOrganization<UserRepositoryToken>(modelBuilder);
         ScopeToOrganization<UserNotificationSetting>(modelBuilder);
         ScopeToOrganization<NotificationDigestItem>(modelBuilder);

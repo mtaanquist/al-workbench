@@ -77,6 +77,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ALDevToolbox\ALDevToolbox.csproj" />
+    <!-- The gateway's logic library is tested here rather than in a project of its
+         own: one test project is what CI runs and what PROJECT.md maps, and the
+         end-to-end test drives the gateway against the real /gateway routes booted
+         by EndpointFactory. Tests live under Gateways/. -->
+    <ProjectReference Include="..\ALWorkbench.Gateway.Core\ALWorkbench.Gateway.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -103,6 +108,20 @@
     <None Include="Cal\Fixtures\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>Cal\Fixtures\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </None>
+    <!-- What the gateway's inventory script prints for one service tier (#1365).
+         SYNTHETIC until replaced with captures from our own servers: see the
+         README in the folder. -->
+    <None Include="Gateways\InventorySamples\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>Gateways\InventorySamples\%(RecursiveDir)%(Filename)%(Extension)</Link>
+    </None>
+    <!-- What the gateway's publish-install verb reads from a tier, and stand-in
+         administration tools for BC 14 and a current version (#1375). SYNTHETIC
+         until replaced with captures: see the README in the folder. -->
+    <None Include="Gateways\PublishInstallSamples\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>Gateways\PublishInstallSamples\%(RecursiveDir)%(Filename)%(Extension)</Link>
     </None>
   </ItemGroup>
 

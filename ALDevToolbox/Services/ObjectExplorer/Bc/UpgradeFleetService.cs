@@ -3,7 +3,9 @@ using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects.ObjectExplorer;
 using ALDevToolbox.Services.ObjectExplorer;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
+using ALDevToolbox.Services.Gateways;
 using System.Linq.Expressions;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
 namespace ALDevToolbox.Services.ObjectExplorer.Bc;
@@ -66,9 +68,15 @@ public sealed class UpgradeFleetService
     /// is looking for when it gets there.</para>
     /// </summary>
     /// <param name="includeSoftDeleted">Keep environments the customer has deleted but can still restore.</param>
+    /// <param name="includeOnPremises">
+    /// Keep linked on-premises service tiers. The Environments list and the MCP
+    /// environment reads want them; the Upgrades page does not, because Microsoft's
+    /// platform updates are all it is about. See <c>.design/on-prem-gateway.md</c>,
+    /// "Readers of OeProjectEnvironments".
+    /// </param>
     /// <param name="projectId">Only this solution's environments; null for the whole fleet.</param>
     public async Task<List<UpgradeFleetRow>> ListFleetAsync(
-        bool includeSoftDeleted = false, int? projectId = null, CancellationToken ct = default)
+        bool includeSoftDeleted = false, int? projectId = null, CancellationToken ct = default, bool includeOnPremises = false)
     {
         var snapshot = await _access.GetSnapshotAsync(ct);
         var visible = ProjectAccess.VisibleProjectPredicate(snapshot);
@@ -85,6 +93,11 @@ public sealed class UpgradeFleetService
         if (projectId is { } pid)
         {
             query = query.Where(e => e.ProjectId == pid);
+        }
+
+        if (!includeOnPremises)
+        {
+            query = query.Where(EnvironmentQueries.Online);
         }
 
         var rows = await query
@@ -190,9 +203,9 @@ public sealed class UpgradeFleetService
     /// the two halves cannot disagree about which environments exist.
     /// </summary>
     public async Task<List<EnvironmentDetailRow>> ListFleetDetailsAsync(
-        bool includeSoftDeleted = false, int? projectId = null, CancellationToken ct = default)
+        bool includeSoftDeleted = false, int? projectId = null, CancellationToken ct = default, bool includeOnPremises = false)
     {
-        var fleet = await ListFleetAsync(includeSoftDeleted, projectId, ct);
+        var fleet = await ListFleetAsync(includeSoftDeleted, projectId, ct, includeOnPremises);
         if (fleet.Count == 0) return [];
 
         var snapshot = await _access.GetSnapshotAsync(ct);
@@ -278,6 +291,86 @@ public sealed class UpgradeFleetService
     }
 
     /// <summary>
+    /// The server settings of the service tier an on-premises environment is linked to, as
+    /// the gateway last read them (#1795). The same visibility gate as
+    /// <see cref="ListInstalledAppsAsync"/>. Null when the environment is not one this caller
+    /// can see or is not linked to a tier; <see cref="ServerSettingsView.Shared"/> is false
+    /// when the customer's gateway settings do not share them (<c>server_settings</c>).
+    /// </summary>
+    public async Task<ServerSettingsView?> GetServerSettingsAsync(int environmentId, CancellationToken ct = default)
+    {
+        var snapshot = await _access.GetSnapshotAsync(ct);
+        var visible = ProjectAccess.VisibleProjectPredicate(snapshot);
+        var tier = await _db.OeProjectEnvironments.AsNoTracking()
+            .Where(e => e.Id == environmentId && e.MissingSince == null && e.GatewayInstanceId != null)
+            .Where(e => _db.OeProjects.Where(visible)
+                .Any(p => p.Id == e.ProjectId && p.DeletedAt == null))
+            .Select(e => new { e.GatewayInstance!.ServerSettingsJson, e.GatewayInstance.ReadAt, e.GatewayInstance.MissingSince })
+            .FirstOrDefaultAsync(ct);
+        if (tier is null) return null;
+        // A tier the gateway's settings file no longer lists is no longer shared either.
+        if (tier.ServerSettingsJson is not { } json || tier.MissingSince is not null) return new ServerSettingsView(false, [], tier.ReadAt);
+        List<ALWorkbench.Gateway.Contracts.GatewayServerSetting> settings;
+        try
+        {
+            settings = JsonSerializer.Deserialize<List<ALWorkbench.Gateway.Contracts.GatewayServerSetting>>(json) ?? [];
+        }
+        catch (JsonException)
+        {
+            settings = [];
+        }
+        return new ServerSettingsView(true, settings
+            .Where(x => x is not null && !string.IsNullOrWhiteSpace(x.Key))
+            .Select(x => new ServerSettingRow(x.Key, x.Withheld ? null : x.Value, x.Withheld))
+            .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList(), tier.ReadAt);
+    }
+
+    /// <summary>
+    /// Who is signed in on an on-premises environment's tenant, as the gateway last read it
+    /// (#1787). Null when the environment is not a linked tier the caller can see. Names are
+    /// null when the customer's gateway settings do not share them (or the sessions could not
+    /// be read); the count stands on its own then.
+    /// </summary>
+    public async Task<OnPremisesSessionsView?> GetOnPremisesSessionsAsync(int environmentId, CancellationToken ct = default)
+    {
+        var snapshot = await _access.GetSnapshotAsync(ct);
+        var visible = ProjectAccess.VisibleProjectPredicate(snapshot);
+        var tier = await _db.OeProjectEnvironments.AsNoTracking()
+            .Where(e => e.Id == environmentId && e.MissingSince == null && e.GatewayInstanceId != null)
+            .Where(e => _db.OeProjects.Where(visible)
+                .Any(p => p.Id == e.ProjectId && p.DeletedAt == null))
+            .Select(e => new
+            {
+                e.GatewayInstance!.ReadAt,
+                e.GatewayInstance.MissingSince,
+                Tenant = e.GatewayInstance.Tenants
+                    // Without regard to case, as linking and the inventory compare tenant ids.
+                    .Where(t => t.MissingSince == null && e.TenantId != null && t.TenantId.ToLower() == e.TenantId.ToLower())
+                    .Select(t => new { t.SessionCount, t.SessionUsersJson })
+                    .FirstOrDefault(),
+            })
+            .FirstOrDefaultAsync(ct);
+        if (tier is null) return null;
+        if (tier.MissingSince is not null || tier.Tenant is null) return new OnPremisesSessionsView(null, null, tier.ReadAt);
+        List<string>? users = null;
+        if (tier.Tenant.SessionUsersJson is { } json)
+        {
+            try
+            {
+                users = (JsonSerializer.Deserialize<List<string?>>(json) ?? [])
+                    .OfType<string>().Where(u => u.Length > 0)
+                    .Order(StringComparer.OrdinalIgnoreCase).ToList();
+            }
+            catch (JsonException)
+            {
+                users = null;
+            }
+        }
+        return new OnPremisesSessionsView(tier.Tenant.SessionCount, users, tier.ReadAt);
+    }
+
+    /// <summary>
     /// The fleet row for one environment. Shared by the list and the single read so the
     /// two cannot disagree about what a row says; both "may act" answers stay subqueries
     /// either way.
@@ -303,7 +396,9 @@ public sealed class UpgradeFleetService
             e.BcNextUpdateFetchedAt,
             _db.OeProjects.Where(actionable).Any(p => p.Id == e.ProjectId),
             e.FetchedAt,
-            e.AadTenantId ?? e.Project!.BcTenantId,
+            // An on-premises tier is not in Microsoft's cloud, whatever tenant the
+            // customer has there: no link to businesscentral.dynamics.com for it.
+            e.Kind == OeEnvironmentKind.OnPremises ? null : e.AadTenantId ?? e.Project!.BcTenantId,
             e.BcDatabaseKb,
             e.Project!.BcStorageQuotaKb,
             // The allowance is the tenant's, so what counts against it is every
@@ -317,6 +412,35 @@ public sealed class UpgradeFleetService
             e.BcOfferedVersions,
             e.Project!.ShortName,
             e.Project!.Slug,
+            e.Kind == OeEnvironmentKind.OnPremises,
+            e.Kind == OeEnvironmentKind.OnPremises && e.GatewayInstance != null
+                ? new OnPremisesTierFacts(
+                    e.GatewayInstance.GatewayId,
+                    e.GatewayInstance.Gateway!.Name,
+                    e.GatewayInstance.Gateway.State,
+                    e.GatewayInstance.Gateway.LastSeenAt,
+                    e.GatewayInstance.Gateway.RevokedAt,
+                    e.GatewayInstance.Id,
+                    e.GatewayInstance.Machine,
+                    e.GatewayInstance.Name,
+                    e.TenantId ?? OnPremisesEnvironmentService.DefaultTenant,
+                    e.GatewayInstance.Environment,
+                    e.GatewayInstance.Multitenant == true || e.GatewayInstance.Tenants.Count(t => t.MissingSince == null) > 1,
+                    e.GatewayInstance.DatabaseServer,
+                    e.GatewayInstance.DatabaseInstance,
+                    e.GatewayInstance.DatabaseName,
+                    e.GatewayInstance.ServiceState,
+                    e.GatewayInstance.SessionCount,
+                    e.GatewayInstance.ReportedAt,
+                    e.GatewayInstance.ReadAt,
+                    // The tier, or the tenant on it, that the gateway stopped reporting.
+                    e.GatewayInstance.MissingSince
+                        ?? e.GatewayInstance.Tenants.Where(t => t.TenantId == e.TenantId).Select(t => t.MissingSince).FirstOrDefault(),
+                    e.GatewayInstance.ReadError,
+                    e.GatewayInstance.Licence == null ? null : e.GatewayInstance.Licence.ExpiresOn,
+                    e.GatewayInstance.Licence == null ? null : e.GatewayInstance.Licence.Licensee,
+                    e.WebClientLoginUrl)
+                : null,
             e.Project!.BcStorageDefaultKb,
             e.Project!.BcStorageUserLicensesKb,
             e.Project!.BcStorageAdditionalKb);
@@ -653,6 +777,14 @@ public sealed record UpgradeFleetRow(
     string? ProjectShortName = null,
     /// <summary>The solution's key in its web address; see <see cref="SolutionSlug"/>.</summary>
     string? ProjectSlug = null,
+    /// <summary>
+    /// A linked on-premises service tier rather than an online environment. Only the
+    /// fields the gateway reports are filled; Microsoft's (the next update, storage, the
+    /// update window) stay null. See <c>.design/on-prem-gateway.md</c>.
+    /// </summary>
+    bool IsOnPremises = false,
+    /// <summary>What the on-premises mirror knows about the tier behind the row; null for an online one.</summary>
+    OnPremisesTierFacts? OnPremises = null,
     /// <summary>The part of <see cref="TenantQuotaKb"/> every tenant gets by default, in kilobytes.</summary>
     long? TenantQuotaDefaultKb = null,
     /// <summary>The part of <see cref="TenantQuotaKb"/> the customer's user licences add, in kilobytes.</summary>
@@ -690,9 +822,11 @@ public sealed record UpgradeFleetRow(
     /// The environment in Business Central's own web client, or null when the tenant is
     /// not known. The environment name is a path segment, so it is escaped.
     /// </summary>
-    public string? BusinessCentralUrl => TenantId is { } tenant
-        ? $"https://businesscentral.dynamics.com/{tenant:D}/{Uri.EscapeDataString(EnvironmentName)}"
-        : null;
+    public string? BusinessCentralUrl => IsOnPremises
+        ? OnPremises?.WebClientUrl
+        : TenantId is { } tenant
+            ? $"https://businesscentral.dynamics.com/{tenant:D}/{Uri.EscapeDataString(EnvironmentName)}"
+            : null;
 
     /// <summary>
     /// The customer tenant's Business Central admin centre, or null when the tenant is not
@@ -818,6 +952,21 @@ public sealed record EnvironmentDetailRow(
     string? BcUpdateWindowTimeZoneIana,
     DateTime? BcUpdateWindowFetchedAt,
     string? AppSourceAppsUpdateCadence);
+
+/// <summary>An on-premises tier's server settings, as the gateway last read them.</summary>
+/// <param name="Shared">False when the customer's gateway settings do not share them.</param>
+/// <param name="Settings">By key; empty when not shared or not read yet.</param>
+/// <param name="ReadAt">When the gateway last read the tier.</param>
+public sealed record ServerSettingsView(bool Shared, IReadOnlyList<ServerSettingRow> Settings, DateTime? ReadAt);
+
+/// <summary>Who is signed in on an on-premises tenant, as the gateway last read it.</summary>
+/// <param name="Count">Open sessions; null when they could not be counted.</param>
+/// <param name="Users">User names, sorted; null when not shared, empty when nobody was signed in.</param>
+/// <param name="ReadAt">When the gateway last read the tier.</param>
+public sealed record OnPremisesSessionsView(int? Count, IReadOnlyList<string>? Users, DateTime? ReadAt);
+
+/// <summary>One server setting. <paramref name="Withheld"/>: it holds a secret, so the gateway did not send its value.</summary>
+public sealed record ServerSettingRow(string Key, string? Value, bool Withheld);
 
 /// <summary>
 /// One app from the installed-apps mirror. <paramref name="DeliveredFromWorkbench"/> is true

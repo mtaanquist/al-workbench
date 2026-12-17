@@ -266,7 +266,10 @@ public sealed partial class UpgradeActionWorker : BackgroundService
         await using var scope = _services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var installs = db.OeEnvironmentUpgradeActions.AsNoTracking()
-            .Where(a => a.Kind == UpgradeActionKind.UploadApp || a.Kind == UpgradeActionKind.UpdateApp);
+            .Where(a => a.Kind == UpgradeActionKind.UploadApp || a.Kind == UpgradeActionKind.UpdateApp)
+            // An upload to an on-premises environment goes through its gateway (#1786),
+            // sent by ServiceTierBookingWorker; it takes no turn here.
+            .Where(a => a.Environment!.Kind == OeEnvironmentKind.Online);
         // The first due row in the order one organisation sends them (#1568): a move to a
         // window's next opening rewrites ExecuteAfter, so an install that has waited since
         // last night ties with one booked for tonight, and its booking time breaks the tie
@@ -319,6 +322,9 @@ public sealed partial class UpgradeActionWorker : BackgroundService
                 .Where(a => a.Status == UpgradeActionStatus.Pending
                             && a.SentAt == null
                             && a.ExecuteAfter <= now)
+                // Admin Center actions only; nothing books one for an on-premises service
+                // tier, and should a row ever name one it waits rather than being sent.
+                .Where(a => a.Environment!.Kind == OeEnvironmentKind.Online)
                 .Where(a => a.Kind == UpgradeActionKind.UploadApp || a.Kind == UpgradeActionKind.UpdateApp ? uploads : updates)
                 // Platform-update moves first: they are a date the customer agreed and
                 // take seconds, and must not queue behind an app install that takes minutes.

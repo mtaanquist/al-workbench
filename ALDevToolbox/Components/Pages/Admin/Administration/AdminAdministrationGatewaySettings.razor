@@ -1,0 +1,605 @@
+@page "/admin/administration/gateways/{Id:int}/settings-file"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Admin")]
+@rendermode InteractiveServer
+@using ALDevToolbox.Services.Gateways
+@using ALWorkbench.Gateway.Contracts
+@inject GatewayInventoryService Inventory
+
+@*
+    The settings builder (#1782, .design/on-prem-gateway.md "The settings builder, as built").
+
+    Named user: an org Admin setting up a customer's gateway with the customer's IT. They
+    know Business Central service tiers, tenants and licences; they do not want to learn
+    the settings file's syntax. They choose what the gateway may do on each tier and hand
+    the text to whoever has administrator rights on the server.
+
+    The page only produces text. Nothing is sent to the gateway, and the gateway takes its
+    settings from the file alone: the file is the customer's say over what AL Workbench may
+    do on their servers. So the one action is copying the text; there is no Save and no
+    primary button.
+*@
+
+<PageTitle>Settings file · @(_source?.View.Gateway.Name ?? "Gateway") · Gateways · AL Workbench</PageTitle>
+
+<EditPage Title="Settings file"
+          IsLoading="@(!_loaded)"
+          LoadingText="Loading the gateway's settings..."
+          IsNotFound="@(_loaded && _source is null)"
+          ShowActions="false"
+          PageClass="gws"
+          Trail='@([new("Administration", "/admin/administration"), new("Gateways", "/admin/administration/gateways"), new(_source?.View.Gateway.Name ?? "Gateway", $"/admin/administration/gateways/{Id}"), new("Settings file")])'>
+    <SubtitleContent>
+        Choose what the gateway may do on each service tier, then copy the result into
+        gateway.toml on @(_source?.View.Gateway.MachineName ?? "the server"). AL Workbench never changes that file itself,
+        and nothing here is saved, so copy it before you leave the page.
+    </SubtitleContent>
+    <NotFound>
+        <div class="card">
+            <EmptyState Icon="server" Title="That gateway is not here">
+                <Text>It may have been added in another organisation, or the link is wrong.</Text>
+                <Action><a class="btn" href="/admin/administration/gateways">Back to Gateways</a></Action>
+            </EmptyState>
+        </div>
+    </NotFound>
+    <ChildContent>
+        @if (StartNote is { } note)
+        {
+            <Alert Tone="AlertTone.Warn"><span>@note</span></Alert>
+        }
+
+        <div class="gen">
+            <div class="gen__form u-stack">
+                @if (_draft.Tiers.Count == 0)
+                {
+                    <div class="card">
+                        <EmptyState Icon="server" Title="No service tiers yet">
+                            <Text>Add each Business Central service tier the gateway should manage.</Text>
+                            <Action>
+                                <button type="button" class="btn" @onclick="AddTier">
+                                    <Icon Name="plus" Width="14" Height="14" />
+                                    <span>Add a service tier</span>
+                                </button>
+                            </Action>
+                        </EmptyState>
+                    </div>
+                }
+
+                @for (var i = 0; i < _draft.Tiers.Count; i++)
+                {
+                    var index = i;
+                    var tier = _draft.Tiers[index];
+                    var at = $"tiers[{index}]";
+                    <section class="card">
+                        <div class="card__head">
+                            <div>
+                                @if (tier.Reported is { } reported)
+                                {
+                                    <h2 class="card__title">@tier.Instance <span class="u-muted gws-on">on @tier.Machine</span></h2>
+                                    <p class="card__sub">@TierFacts(reported)</p>
+                                }
+                                else
+                                {
+                                    <h2 class="card__title">@(tier.Instance.Trim().Length > 0 ? tier.Instance : "New service tier")</h2>
+                                    <p class="card__sub">Not reported by the gateway yet.</p>
+                                }
+                            </div>
+                            <button type="button" class="btn btn--sm" @onclick="() => RemoveTier(tier)">
+                                <Icon Name="trash-2" Width="12" Height="12" />
+                                <span>Remove</span>
+                            </button>
+                        </div>
+                        <div class="card__body form-sec">
+                            @if (tier.Reported is null)
+                            {
+                                <div class="gws-row">
+                                    <div class="field">
+                                        <label class="field__label" for="@($"gws-{index}-machine")">Computer</label>
+                                        <input class="input" id="@($"gws-{index}-machine")" type="text" maxlength="@GatewaySettingsBuilder.MaxTextLength"
+                                               placeholder="e.g. CRONUS-BC01" @bind="tier.Machine" @bind:event="oninput" @bind:after="MachinesChanged" />
+                                        <FieldError Field="@($"{at}.machine")" Errors="_errors" />
+                                    </div>
+                                    <div class="field">
+                                        <label class="field__label" for="@($"gws-{index}-instance")">Server instance</label>
+                                        <input class="input" id="@($"gws-{index}-instance")" type="text" maxlength="@GatewaySettingsBuilder.MaxTextLength"
+                                               placeholder="e.g. BC250" @bind="tier.Instance" @bind:event="oninput" @bind:after="Changed" />
+                                        <FieldError Field="@($"{at}.instance")" Errors="_errors" />
+                                    </div>
+                                </div>
+                            }
+                            else
+                            {
+                                <FieldError Field="@($"{at}.instance")" Errors="_errors" />
+                            }
+
+                            <div class="gws-row">
+                                <div class="field">
+                                    <label class="field__label" for="@($"gws-{index}-env")">Kind of environment</label>
+                                    <SelectBox>
+                                        <select class="select" id="@($"gws-{index}-env")" @bind="tier.Environment" @bind:after="Changed">
+                                            <option value="production">Production</option>
+                                            <option value="test">Test</option>
+                                            <option value="development">Development</option>
+                                        </select>
+                                    </SelectBox>
+                                </div>
+                                <div class="field">
+                                    <label class="field__label" for="@($"gws-{index}-preset")">Permissions</label>
+                                    <SelectBox>
+                                        <select class="select" id="@($"gws-{index}-preset")" @key="@($"{tier.Id}-{_presetRenders}")" value="@(GatewaySettingsBuilder.PresetOf(tier)?.Key ?? "")"
+                                                @onchange="e => ApplyPreset(tier, e)">
+                                            <option value="">Custom</option>
+                                            @foreach (var preset in GatewaySettingsBuilder.Presets)
+                                            {
+                                                <option value="@preset.Key">@preset.Label</option>
+                                            }
+                                        </select>
+                                    </SelectBox>
+                                </div>
+                            </div>
+
+                            <fieldset class="gws-perms">
+                                <legend class="field__label">It may</legend>
+                                @foreach (var permission in GatewaySettingsBuilder.Permissions)
+                                {
+                                    var on = tier.Allow.Contains(permission);
+                                    <label class="check @(on ? "is-checked" : "")">
+                                        <input type="checkbox" checked="@on" @onchange="e => Toggle(tier, permission, e)" />
+                                        <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                        <span>@PermissionLabel(permission)</span>
+                                    </label>
+                                }
+                            </fieldset>
+
+                            @if (tier.Allow.Any(p => p != GatewaySettingsBuilder.Inventory))
+                            {
+                                <div class="field">
+                                    <span class="field__label" id="@($"gws-{index}-hours")">Only make changes between</span>
+                                    <div class="gws-hours" role="group" aria-labelledby="@($"gws-{index}-hours")">
+                                        <input class="input input--sm" type="time" aria-label="From" value="@tier.ChangeFrom" @onchange="e => SetHours(tier, e, from: true)" />
+                                        <span>to</span>
+                                        <input class="input input--sm" type="time" aria-label="To" value="@tier.ChangeTo" @onchange="e => SetHours(tier, e, from: false)" />
+                                    </div>
+                                    <span class="field__hint">In the server's own time. Leave empty for any time.</span>
+                                    <FieldError Field="@($"{at}.changeHours")" Errors="_errors" />
+                                </div>
+                            }
+
+                            @if (tier.Reported?.Multitenant == true || !IsDefaultTenantOnly(tier))
+                            {
+                                <div class="field">
+                                    <label class="field__label" for="@($"gws-{index}-tenants")">Tenants it may target</label>
+                                    <textarea class="textarea" id="@($"gws-{index}-tenants")" rows="2"
+                                              @bind="tier.Tenants" @bind:event="oninput" @bind:after="Changed"></textarea>
+                                    <span class="field__hint">One per line.</span>
+                                    <FieldError Field="@($"{at}.tenants")" Errors="_errors" />
+                                </div>
+                            }
+
+                            @if (tier.Allow.Contains(GatewaySettingsBuilder.Publish))
+                            {
+                                <div class="gws-sub">
+                                    <span class="section-label">Publishing</span>
+                                    <div class="field">
+                                        <label class="field__label" for="@($"gws-{index}-publishers")">Only apps from these publishers</label>
+                                        <textarea class="textarea" id="@($"gws-{index}-publishers")" rows="2" placeholder="e.g. CRONUS Partner"
+                                                  @bind="tier.Publishers" @bind:event="oninput" @bind:after="Changed"></textarea>
+                                        <span class="field__hint">One per line. Leave empty for any publisher.</span>
+                                        <FieldError Field="@($"{at}.publishers")" Errors="_errors" />
+                                    </div>
+                                    <label class="check @(tier.AllowUnsigned ? "is-checked" : "")">
+                                        <input type="checkbox" @bind="tier.AllowUnsigned" @bind:after="Changed" />
+                                        <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                        <span>Accept apps that are not signed</span>
+                                    </label>
+                                    <div class="field">
+                                        <label class="field__label" for="@($"gws-{index}-signers")">Only signatures from these certificates</label>
+                                        <textarea class="textarea" id="@($"gws-{index}-signers")" rows="2"
+                                                  @bind="tier.Signers" @bind:event="oninput" @bind:after="Changed"></textarea>
+                                        <span class="field__hint">A thumbprint or subject per line. Leave empty to accept any valid signature.</span>
+                                        <FieldError Field="@($"{at}.signers")" Errors="_errors" />
+                                    </div>
+                                    <label class="check @(tier.AllowForceSync ? "is-checked" : "")">
+                                        <input type="checkbox" @bind="tier.AllowForceSync" @bind:after="Changed" />
+                                        <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                        <span>Allow Force sync, which can delete tables and fields with their data</span>
+                                    </label>
+                                    <div class="field">
+                                        <label class="field__label" for="@($"gws-{index}-scope")">Publish apps</label>
+                                        <SelectBox>
+                                            <select class="select" id="@($"gws-{index}-scope")" @bind="tier.Scope" @bind:after="Changed">
+                                                <option value="tenant">Per tenant</option>
+                                                <option value="global">For the whole server</option>
+                                            </select>
+                                        </SelectBox>
+                                    </div>
+                                </div>
+                            }
+
+                            <details class="gws-more">
+                                <summary>More</summary>
+                                <div class="field">
+                                    <label class="field__label" for="@($"gws-{index}-ps")">PowerShell version</label>
+                                    <SelectBox>
+                                        <select class="select" id="@($"gws-{index}-ps")" @bind="tier.PowerShell" @bind:after="Changed">
+                                            <option value="">Let the gateway choose</option>
+                                            <option value="5.1">Windows PowerShell 5.1</option>
+                                            <option value="7">PowerShell 7</option>
+                                        </select>
+                                    </SelectBox>
+                                </div>
+                            </details>
+                        </div>
+                    </section>
+                }
+
+                @if (_draft.Tiers.Count > 0)
+                {
+                    <div class="u-row">
+                        <button type="button" class="btn" @onclick="AddTier">
+                            <Icon Name="plus" Width="14" Height="14" />
+                            <span>Add a service tier</span>
+                        </button>
+                    </div>
+
+                    <section class="card">
+                        <div class="card__head">
+                            <div>
+                                <h2 class="card__title">Tiers that share a database</h2>
+                                <p class="card__sub">Needed to import licences, and to restart several tiers after an install.</p>
+                            </div>
+                        </div>
+                        <div class="card__body form-sec">
+                            @for (var d = 0; d < _draft.Databases.Count; d++)
+                            {
+                                var dIndex = d;
+                                var database = _draft.Databases[dIndex];
+                                var dAt = $"databases[{dIndex}]";
+                                <div class="gws-db">
+                                    <div class="gws-row">
+                                        <div class="field">
+                                            <label class="field__label" for="@($"gws-db-{dIndex}-name")">Name</label>
+                                            <input class="input" id="@($"gws-db-{dIndex}-name")" type="text" maxlength="@GatewaySettingsBuilder.MaxTextLength"
+                                                   placeholder="e.g. CRONUS-SQL/BC250" @bind="database.Name" @bind:event="oninput" @bind:after="Changed" />
+                                            <span class="field__hint">A label for this group, used only in the file.</span>
+                                            <FieldError Field="@($"{dAt}.name")" Errors="_errors" />
+                                        </div>
+                                        <div class="field">
+                                            <label class="field__label" for="@($"gws-db-{dIndex}-publish")">Publishes and imports licences</label>
+                                            <SelectBox>
+                                                <select class="select" id="@($"gws-db-{dIndex}-publish")" value="@database.PublishOn" @onchange="e => SetPublishOn(database, e)">
+                                                    @if (!_draft.Tiers.Any(t => t.Id == database.PublishOn))
+                                                    {
+                                                        <option value="">Choose a service tier</option>
+                                                    }
+                                                    @foreach (var t in _draft.Tiers)
+                                                    {
+                                                        <option value="@t.Id">@TierName(t)</option>
+                                                    }
+                                                </select>
+                                            </SelectBox>
+                                            <FieldError Field="@($"{dAt}.publishOn")" Errors="_errors" />
+                                        </div>
+                                    </div>
+                                    <fieldset class="gws-perms">
+                                        <legend class="field__label">Restarted together</legend>
+                                        @foreach (var t in _draft.Tiers)
+                                        {
+                                            var publishes = t.Id == database.PublishOn;
+                                            var on = publishes || database.Restart.Contains(t.Id);
+                                            <label class="check @(on ? "is-checked" : "")">
+                                                <input type="checkbox" checked="@on" disabled="@publishes" @onchange="e => ToggleRestart(database, t, e)" />
+                                                <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                                <span>@TierName(t)</span>
+                                            </label>
+                                        }
+                                        <FieldError Field="@($"{dAt}.restart")" Errors="_errors" />
+                                    </fieldset>
+                                    <div class="gws-row">
+                                        <div class="field">
+                                            <label class="field__label" for="@($"gws-db-{dIndex}-mode")">Restart</label>
+                                            <SelectBox>
+                                                <select class="select" id="@($"gws-db-{dIndex}-mode")" @bind="database.RestartMode" @bind:after="Changed">
+                                                    <option value="stop-all-then-start-all">Stop all, then start all</option>
+                                                    <option value="one-by-one">One at a time</option>
+                                                </select>
+                                            </SelectBox>
+                                        </div>
+                                        <div class="field">
+                                            <label class="field__label" for="@($"gws-db-{dIndex}-licence")">Import licences into</label>
+                                            <SelectBox>
+                                                <select class="select" id="@($"gws-db-{dIndex}-licence")" @bind="database.LicenceTarget" @bind:after="Changed">
+                                                    <option value="">No licence imports</option>
+                                                    @foreach (var target in GatewaySettingsBuilder.LicenceTargets)
+                                                    {
+                                                        <option value="@target">@target</option>
+                                                    }
+                                                </select>
+                                            </SelectBox>
+                                            <FieldError Field="@($"{dAt}.licenceTarget")" Errors="_errors" />
+                                        </div>
+                                    </div>
+                                    <label class="check @(database.SharedRestart ? "is-checked" : "")">
+                                        <input type="checkbox" @bind="database.SharedRestart" @bind:after="Changed" />
+                                        <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                        <span>Allow restarts even when these tiers also serve other solutions' tenants</span>
+                                    </label>
+                                    <div class="gws-row">
+                                        <div class="field">
+                                            <label class="field__label" for="@($"gws-db-{dIndex}-before")">Script before a deployment</label>
+                                            <input class="input" id="@($"gws-db-{dIndex}-before")" type="text" placeholder="e.g. C:\ALWorkbench\before-deploy.ps1"
+                                                   @bind="database.Before" @bind:event="oninput" @bind:after="Changed" />
+                                            <FieldError Field="@($"{dAt}.before")" Errors="_errors" />
+                                        </div>
+                                        <div class="field">
+                                            <label class="field__label" for="@($"gws-db-{dIndex}-after")">Script after the restart</label>
+                                            <input class="input" id="@($"gws-db-{dIndex}-after")" type="text" placeholder="e.g. C:\ALWorkbench\after-restart.ps1"
+                                                   @bind="database.After" @bind:event="oninput" @bind:after="Changed" />
+                                            <FieldError Field="@($"{dAt}.after")" Errors="_errors" />
+                                        </div>
+                                    </div>
+                                    <span class="field__hint">Scripts are full paths to .ps1 files on @_draft.GatewayMachine.</span>
+                                    <div class="u-row">
+                                        <button type="button" class="btn btn--sm" @onclick="() => RemoveDatabase(database)">
+                                            <Icon Name="trash-2" Width="12" Height="12" />
+                                            <span>Remove database</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                            <div class="u-row">
+                                <button type="button" class="btn btn--sm" @onclick="AddDatabase">
+                                    <Icon Name="plus" Width="12" Height="12" />
+                                    <span>Add a database</span>
+                                </button>
+                            </div>
+                        </div>
+                    </section>
+                }
+
+                @if (_draft.Machines.Count > 0)
+                {
+                    <section class="card">
+                        <div class="card__head">
+                            <div>
+                                <h2 class="card__title">Other computers</h2>
+                                <p class="card__sub">
+                                    How the gateway on @_draft.GatewayMachine restarts tiers on other computers. Windows service control needs
+                                    remote service management allowed on that computer; PowerShell remoting needs remoting (WinRM) enabled there.
+                                </p>
+                            </div>
+                        </div>
+                        <div class="card__body form-sec">
+                            @for (var m = 0; m < _draft.Machines.Count; m++)
+                            {
+                                var mIndex = m;
+                                var machine = _draft.Machines[mIndex];
+                                <div class="field">
+                                    <label class="field__label" for="@($"gws-m-{mIndex}")">@machine.Name</label>
+                                    <SelectBox>
+                                        <select class="select" id="@($"gws-m-{mIndex}")" @bind="machine.Method" @bind:after="Changed">
+                                            <option value="service-manager">Windows service control</option>
+                                            <option value="powershell-remoting">PowerShell remoting</option>
+                                        </select>
+                                    </SelectBox>
+                                </div>
+                            }
+                        </div>
+                    </section>
+                }
+            </div>
+
+            <aside class="gen__aside">
+                <div class="card">
+                    <div class="card__head">
+                        <h2 class="card__title">gateway.toml</h2>
+                        @if (_text is not null)
+                        {
+                            <CopyButton Target="#gws-text" Label="Copy settings" Small="false" />
+                        }
+                    </div>
+                    <div class="card__body form-sec">
+                        @if (_draft.Tiers.Count == 0)
+                        {
+                            <p class="form-sec__cap">The file appears here once you add a service tier.</p>
+                        }
+                        else if (_text is null)
+                        {
+                            <p class="form-sec__cap">Fix these first:</p>
+                            <ul class="gws-problems">
+                                @foreach (var problem in _errors.Select(e => Where(e.Key) + e.Value).Distinct())
+                                {
+                                    <li><FieldError Message="@problem" /></li>
+                                }
+                            </ul>
+                        }
+                        else
+                        {
+                            @foreach (var heads in _notes)
+                            {
+                                <Alert Tone="AlertTone.Warn"><span>@heads</span></Alert>
+                            }
+                            <p class="form-sec__cap">
+                                Replace everything in <code class="code">@GatewaySettingsBuilder.DefaultFilePath</code> on @_draft.GatewayMachine with this, then run
+                                <code class="code">ALWorkbench.Gateway check</code> as administrator to confirm it.
+                            </p>
+                            <pre class="gws-text" id="gws-text">@_text</pre>
+                        }
+                    </div>
+                </div>
+            </aside>
+        </div>
+    </ChildContent>
+</EditPage>
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private GatewaySettingsSource? _source;
+    private GatewaySettingsDraft _draft = new();
+    private Dictionary<string, string> _errors = [];
+    private string? _text;
+    private List<string> _notes = [];
+    private int _presetRenders;
+    private bool _loaded;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _source = await Inventory.GetSettingsSourceAsync(Id);
+        if (_source is not null)
+        {
+            _draft = GatewaySettingsBuilder.FromReport(_source.View.Gateway.MachineName ?? string.Empty, _source.Report, _source.View.Instances);
+        }
+        _loaded = true;
+        Changed();
+    }
+
+    /// <summary>Why the form does not simply show the file the gateway runs now, when it doesn't.</summary>
+    private string? StartNote => _source switch
+    {
+        null => null,
+        { Report: null } when _draft.Tiers.Count == 0 => null,
+        { Report: null } => "The gateway hasn't sent its settings yet, so each service tier starts as read-only.",
+        { Stale: true } => "The gateway's latest settings were too large to receive, so this starts from an earlier version of them.",
+        { Report.State: GatewayPolicyStates.Invalid } =>
+            "The gateway's current settings file has mistakes, so each service tier starts as read-only, as the gateway treats it until the file is fixed.",
+        _ => null,
+    };
+
+    private void Changed()
+    {
+        _errors = GatewaySettingsBuilder.Validate(_draft);
+        _text = _errors.Count == 0 ? GatewaySettingsBuilder.Write(_draft) : null;
+        _notes = GatewaySettingsBuilder.Notes(_draft);
+    }
+
+    private void MachinesChanged()
+    {
+        GatewaySettingsBuilder.SyncMachines(_draft);
+        Changed();
+    }
+
+    private void SetHours(GatewaySettingsTier tier, ChangeEventArgs e, bool from)
+    {
+        var value = e.Value as string ?? string.Empty;
+        if (from) tier.ChangeFrom = value;
+        else tier.ChangeTo = value;
+        Changed();
+    }
+
+    private void AddTier()
+    {
+        _draft.Tiers.Add(new GatewaySettingsTier { Machine = _draft.GatewayMachine });
+        Changed();
+    }
+
+    private void RemoveTier(GatewaySettingsTier tier)
+    {
+        _draft.Tiers.Remove(tier);
+        foreach (var database in _draft.Databases)
+        {
+            database.Restart.Remove(tier.Id);
+            if (database.PublishOn == tier.Id) database.PublishOn = string.Empty;
+        }
+        MachinesChanged();
+    }
+
+    private void ApplyPreset(GatewaySettingsTier tier, ChangeEventArgs e)
+    {
+        if (GatewaySettingsBuilder.Presets.FirstOrDefault(p => p.Key == e.Value as string) is { } preset)
+        {
+            GatewaySettingsBuilder.Apply(tier, preset);
+        }
+        // Choosing Custom changes nothing, so the select would keep showing it while the boxes
+        // still match a preset; drawing it afresh shows the preset they match.
+        _presetRenders++;
+        Changed();
+    }
+
+    private void Toggle(GatewaySettingsTier tier, string permission, ChangeEventArgs e)
+    {
+        if (e.Value is true) tier.Allow.Add(permission);
+        else tier.Allow.Remove(permission);
+        Changed();
+    }
+
+    private void AddDatabase()
+    {
+        bool Taken(string id) => _draft.Databases.Any(d => d.PublishOn == id || d.Restart.Contains(id));
+        var inNone = _draft.Tiers.FirstOrDefault(t => !Taken(t.Id));
+        var suggested = inNone is null ? null : GatewaySettingsBuilder.SuggestDatabase(_draft, inNone);
+        if (suggested is not null)
+        {
+            // Only tiers no other database has, so the suggestion is valid as it stands.
+            suggested.Restart.RemoveWhere(Taken);
+            if (Taken(suggested.PublishOn)) suggested.PublishOn = inNone!.Id;
+            suggested.Restart.Remove(suggested.PublishOn);
+        }
+        _draft.Databases.Add(suggested ?? new GatewaySettingsDatabase { PublishOn = inNone?.Id ?? string.Empty });
+        Changed();
+    }
+
+    private void RemoveDatabase(GatewaySettingsDatabase database)
+    {
+        _draft.Databases.Remove(database);
+        Changed();
+    }
+
+    private void SetPublishOn(GatewaySettingsDatabase database, ChangeEventArgs e)
+    {
+        // The publishing tier always restarts, so it is never in the ticked list itself; the
+        // one it replaces goes back to unticked rather than staying in by accident.
+        database.PublishOn = e.Value as string ?? string.Empty;
+        database.Restart.Remove(database.PublishOn);
+        Changed();
+    }
+
+    private void ToggleRestart(GatewaySettingsDatabase database, GatewaySettingsTier tier, ChangeEventArgs e)
+    {
+        if (e.Value is true) database.Restart.Add(tier.Id);
+        else database.Restart.Remove(tier.Id);
+        Changed();
+    }
+
+    /// <summary>Which tier or database an error in the list is about, so it can be found on the page.</summary>
+    private string Where(string key)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(key, @"^(tiers|databases|machines)\[(\d+)\]");
+        if (!match.Success) return string.Empty;
+        var i = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        return match.Groups[1].Value switch
+        {
+            "tiers" when i < _draft.Tiers.Count => TierName(_draft.Tiers[i]) + ": ",
+            "databases" when i < _draft.Databases.Count => $"Database \"{(_draft.Databases[i].Name.Trim().Length > 0 ? _draft.Databases[i].Name.Trim() : "(no name)")}\": ",
+            "machines" when i < _draft.Machines.Count => _draft.Machines[i].Name + ": ",
+            _ => string.Empty,
+        };
+    }
+
+    private static bool IsDefaultTenantOnly(GatewaySettingsTier tier) =>
+        GatewaySettingsBuilder.Lines(tier.Tenants) is [var only] && only.Equals(GatewaySettingsBuilder.DefaultTenant, StringComparison.OrdinalIgnoreCase);
+
+    private string TierName(GatewaySettingsTier tier) => GatewaySettingsBuilder.TierName(_draft, tier);
+
+    private static string TierFacts(GatewayInstanceRow tier)
+    {
+        var parts = new List<string>();
+        if (tier.Version is { } version) parts.Add($"Version {version}");
+        if (tier.Database is { } database) parts.Add(database);
+        if (tier.MissingSince is not null) parts.Add("no longer reported");
+        return parts.Count == 0 ? "Not read yet." : string.Join(", ", parts);
+    }
+
+    private static string PermissionLabel(string permission) => permission switch
+    {
+        "inventory" => "Read its state, versions, apps and licence",
+        "session_users" => "See who is signed in",
+        "server_settings" => "See its server settings",
+        "publish" => "Publish and install apps",
+        "unpublish" => "Remove an app's previous version after an upgrade",
+        "restart" => "Restart it after an install or a licence import",
+        "service_control" => "Stop, start and restart it on request",
+        "licence" => "Import a licence",
+        "scripts" => "Run the database's scripts before and after a deployment",
+        _ => permission,
+    };
+}

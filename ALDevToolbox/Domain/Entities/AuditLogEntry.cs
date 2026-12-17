@@ -100,6 +100,25 @@ public enum AuditEntityType
     /// for its sender instead. Named by the sender's note. See <c>.design/sealed.md</c>.
     /// </summary>
     SealedLink,
+
+    /// <summary>
+    /// An on-premises gateway: registered, approved, renamed, given a new key or
+    /// revoked. Heartbeats are not audited - they are written with
+    /// <c>ExecuteUpdateAsync</c>. See <c>.design/on-prem-gateway.md</c>.
+    /// </summary>
+    Gateway,
+
+    /// <summary>
+    /// A one-time code to register a gateway, or to give one a new key: who
+    /// handed it out and when it was used. The code itself is never stored.
+    /// </summary>
+    GatewayRegistrationCode,
+
+    /// <summary>
+    /// A licence file uploaded to a Solution to import on one of its on-premises
+    /// environments (#1369). Written once per upload; the file is recorded by its hash.
+    /// </summary>
+    ProjectLicense,
 }
 
 /// <summary>The kind of change captured by an audit row.</summary>

@@ -129,10 +129,13 @@ public static class AdminPageHelpers
         // setting" rather than "Project environment" so the sentence reads "changed an
         // environment setting" - the row is only ever written for a deliberate change.
         AuditEntityType.ProjectEnvironment => "Environment setting",
+        AuditEntityType.ProjectLicense => "Licence file",
         AuditEntityType.GitHubRepository => "GitHub repository",
         // British spelling, as everywhere else a reader sees it.
         AuditEntityType.Organization => "Organisation",
         AuditEntityType.SealedLink => "Sealed link",
+        // "Gateway" itself falls through - the enum name is already the word.
+        AuditEntityType.GatewayRegistrationCode => "Gateway registration code",
         _ => type.ToString(),
     };
 

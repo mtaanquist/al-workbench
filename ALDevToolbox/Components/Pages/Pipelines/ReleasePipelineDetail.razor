@@ -17,6 +17,7 @@
 @using System.Globalization
 @using System.Text.RegularExpressions
 @using Microsoft.Extensions.DependencyInjection
+@using ALDevToolbox.Services.Gateways
 @using ALDevToolbox.Services.ObjectExplorer.Bc
 @using ALDevToolbox.Services.ObjectExplorer.Delivery
 @using ALDevToolbox.Services.ObjectExplorer.Projects
@@ -96,7 +97,14 @@
                 <a href="@SourceHref">"@SourceName"</a>
             }
         }
-        <text> into the @EnvType environment </text><a href="@EnvHref">"@EnvName"</a>.
+        @if (_isOnPremises)
+        {
+            <text> into the on-premises @(_isProduction ? "production" : "test") service tier </text><a href="@EnvHref">"@EnvName"</a><text>, through its gateway.</text>
+        }
+        else
+        {
+            <text> into the @EnvType environment </text><a href="@EnvHref">"@EnvName"</a><text>.</text>
+        }
     </SubtitleContent>
     <Actions>
         <a class="btn" href="/pipelines/deployments"><Icon Name="arrow-left" Width="15" Height="15" /><span>All deployment pipelines</span></a>
@@ -196,6 +204,15 @@
         @if (Archived)
         {
         }
+        else if (targetMissing && _isOnPremises)
+        {
+            <Alert Tone="AlertTone.Danger">
+                <span>
+                    This deployment pipeline's target service tier is no longer linked to the solution. An administrator can link it again on
+                    <a href="@($"/solutions/{_rp!.ProjectId}/environments")">the solution's Environments tab</a> before deploying.
+                </span>
+            </Alert>
+        }
         else if (targetMissing)
         {
             <Alert Tone="AlertTone.Danger">
@@ -235,6 +252,23 @@
                         <a href="@SourceHref">the build pipeline</a>, then come back to deploy it.
                     </span>
                 }
+            </Alert>
+        }
+
+        @* The newest build is outside the customer's licence on this tier (#1370). A
+           deployment the pipeline would have made or prepared on its own was refused
+           before anything was sent; this is where that is said, not only in a log. *@
+        @if (_newestBuildLicence is { } refused && !Disabled)
+        {
+            <Alert Tone="AlertTone.Warn">
+                <span>
+                    <b>@(refused.OutsideCount == 1
+                        ? $"Build #{_newestBuildId} can't be deployed to {refused.EnvironmentName}: 1 object is outside the customer's licence."
+                        : $"Build #{_newestBuildId} can't be deployed to {refused.EnvironmentName}: {refused.OutsideCount} objects are outside the customer's licence.")</b>
+                    AL Workbench will not deploy it here until the licence covers @(refused.OutsideCount == 1 ? "it" : "them"),
+                    so no deployment of it was made or prepared.
+                    <a href="@SourceHref">See which objects on the build</a>.
+                </span>
             </Alert>
         }
 
@@ -300,7 +334,8 @@
                                 <span class="meta-item__label">When you deploy</span>
                                 <span class="meta-item__value">@DeliveryModeDisplay.ScheduleSentence(_rp.DeploymentSchedule)</span>
                             </span>
-                            @if (DeliveryWindow is { } window)
+                            @* Only where it decides when installs run: next to "Installs right away" it reads as a rule it isn't (#1367). *@
+                            @if (DeliveryWindow is { } window && BcDeploymentSchedule.IsOurDeliveryWindow(_rp.DeploymentSchedule))
                             {
                                 <span class="meta-item rp-fact">
                                     <span class="meta-item__label">Delivery window</span>
@@ -323,7 +358,7 @@
                                 <span class="meta-item__value">
                                     @if (LastRelease is { } last)
                                     {
-                                        var lastLook = DeliveryLook(last.Status);
+                                        var lastLook = LookOf(last);
                                         var rowState = $"rp-strong rp-tone--{lastLook.Tone}";
                                         <span class="@rowState">@lastLook.Word</span>
                                         <span class="u-muted"> <Timestamp Value="@LastWhen(last)" Relative="true" /></span>
@@ -355,7 +390,14 @@
                     </div>
                     <div class="card__body rp-summary__block rp-summary__block--bc">
                         <p class="section-label rp-summary__label">
-                            <Icon Name="cloud-download" Width="13" Height="13" />From Business Central@(MirrorAgeTail)
+                            @if (_isOnPremises)
+                            {
+                                <Icon Name="server" Width="13" Height="13" /><text>From the gateway</text>@(MirrorAgeTail)
+                            }
+                            else
+                            {
+                                <Icon Name="cloud-download" Width="13" Height="13" /><text>From Business Central</text>@(MirrorAgeTail)
+                            }
                         </p>
                         <div class="rp-facts rp-facts--narrow">
                             <span class="meta-item rp-fact">
@@ -366,8 +408,15 @@
                                 </span>
                             </span>
                             <span class="meta-item rp-fact">
-                                <span class="meta-item__label">Health</span>
-                                <span class="meta-item__value">@EnvHealth</span>
+                                <span class="meta-item__label">@HealthLabel</span>
+                                @if (GatewayHealth is { } gatewayHealth)
+                                {
+                                    <span class="meta-item__value rp-tone--failed">@gatewayHealth</span>
+                                }
+                                else
+                                {
+                                    <span class="meta-item__value">@EnvHealth</span>
+                                }
                             </span>
                             @if (!string.IsNullOrWhiteSpace(_rp.ProjectEnvironment.Version))
                             {
@@ -590,6 +639,25 @@
                                     {
                                         <Alert Tone="AlertTone.Info"><span>@info</span></Alert>
                                     }
+                                    @if (d.IsActive && GatewayLines(d) is { Count: > 0 } gatewayLines)
+                                    {
+                                        @* On-premises (#1367): what the gateway reports while it works,
+                                           as it posts it. The page re-reads a running deployment every
+                                           two seconds, so this follows along. *@
+                                        <div class="rp-gateway" aria-live="polite">
+                                            <p class="section-label rp-summary__label">Latest from the gateway</p>
+                                            <div class="rp-log__lines">
+                                                @foreach (var line in gatewayLines.TakeLast(6))
+                                                {
+                                                    <div class="rp-log__line"><span class="rp-log__t">@line.Time</span> <span>@line.Message</span></div>
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+                                    @if (d.Status == ProjectDeliveryStatus.Deployed && d.TiersRestarted == false && d.GatewaySteps.Count == 0)
+                                    {
+                                        <Alert Tone="AlertTone.Info" Role="status"><span>@NotRestartedSentence</span></Alert>
+                                    }
 
                                     @if (Steps(d) is { Count: > 0 } steps)
                                     {
@@ -628,7 +696,7 @@
                                                             </span>
                                                             @if (message is not null)
                                                             {
-                                                                <span class="@(a.Status == ProjectDeliveryResultStatus.Failed ? "rp-app__msg rp-app__msg--failed" : "rp-app__msg")">@message</span>
+                                                                <span class="@(IsStopper(a.Status) ? "rp-app__msg rp-app__msg--failed" : "rp-app__msg")">@message</span>
                                                             }
                                                         </span>
                                                         <span class="rp-app__end">
@@ -637,6 +705,42 @@
                                                             {
                                                                 <span class="rp-app__took u-num">@appTook</span>
                                                             }
+                                                        </span>
+                                                    </div>
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+
+                                    @if (d.GatewaySteps.Count > 0)
+                                    {
+                                        @* On-premises (#1368): what the gateway did around the apps,
+                                           a line each - the customer's before script, every service
+                                           tier it restarted, the after script - in the order it ran. *@
+                                        <div class="rp-apps rp-tiers">
+                                            <p class="section-label rp-summary__label">Service tiers and scripts</p>
+                                            <div class="rp-apps__list">
+                                                @foreach (var step in d.GatewaySteps)
+                                                {
+                                                    var status = StepLook(step);
+                                                    var row = $"rp-app rp-bar--{status.Tone}";
+                                                    var script = step.Kind != DeliveryGatewaySteps.Restart;
+                                                    <div class="@row">
+                                                        <span class="@GlyphClass(status)" role="img" aria-label="@status.Word">
+                                                            <Icon Name="@(script ? "file-code" : "rotate-cw")" Width="15" Height="15" />
+                                                        </span>
+                                                        <span class="rp-app__main">
+                                                            <span class="rp-app__line">
+                                                                <span class="rp-app__name" title="@(script ? step.Name : null)">@(script ? DeliveryGatewaySteps.ScriptName(step.Name) : step.Name)</span>
+                                                                <span class="rp-app__ver">@StepKindWord(step)</span>
+                                                            </span>
+                                                            @if (step.Message is { } stepMessage)
+                                                            {
+                                                                <span class="@(step.Outcome == DeliveryGatewaySteps.Failed ? "rp-app__msg rp-app__msg--failed" : "rp-app__msg")">@DeliveryGatewaySteps.Sentence(stepMessage)</span>
+                                                            }
+                                                        </span>
+                                                        <span class="rp-app__end">
+                                                            <span class="@($"rp-strong rp-tone--{status.Tone}")">@status.Word</span>
                                                         </span>
                                                     </div>
                                                 }
@@ -856,7 +960,22 @@
         : $"/pipelines/{_rp?.BuildPipelineId}";
 
     private string EnvName => _rp?.ProjectEnvironment?.Name ?? "";
-    private string EnvType => string.IsNullOrWhiteSpace(_rp?.ProjectEnvironment?.Type) ? "Business Central" : _rp!.ProjectEnvironment!.Type;
+    private string EnvType => _isOnPremises
+        ? (_isProduction ? "On-premises production" : "On-premises test")
+        : string.IsNullOrWhiteSpace(_rp?.ProjectEnvironment?.Type) ? "Business Central" : _rp!.ProjectEnvironment!.Type;
+
+    /// <summary>The target is a linked on-premises service tier, deployed to through its gateway (#1367).</summary>
+    private bool _isOnPremises;
+
+    /// <summary>
+    /// The newest deployable build's licence check for this pipeline's tier when it found
+    /// objects outside the licence (#1370); null otherwise.
+    /// </summary>
+    private ALDevToolbox.Services.Gateways.LicenceCheck? _newestBuildLicence;
+    private int? _newestBuildId;
+
+    /// <summary>The linked tier and its gateway as last reported; null for Business Central online.</summary>
+    private OnPremisesTargetInfo? _onPrem;
     private string EnvHref => $"/environments/{_rp?.ProjectEnvironmentId}";
 
     /// <summary>True when there is at least one build (or deployment) the person could send.</summary>
@@ -918,6 +1037,8 @@
         }
 
         _isProduction = string.Equals(_rp.ProjectEnvironment?.Type, "Production", StringComparison.OrdinalIgnoreCase);
+        _isOnPremises = _rp.ProjectEnvironment?.Kind == OeEnvironmentKind.OnPremises;
+        _onPrem = _isOnPremises ? await Releases.GetOnPremisesTargetAsync(_rp.ProjectId, _rp.ProjectEnvironmentId) : null;
         _tz = UpdateWindow.ResolveTimeZone(_rp.Project?.BcTimeZone);
         var tzId = _rp.Project?.BcTimeZone;
         _tzCity = string.IsNullOrWhiteSpace(tzId) ? "UTC" : tzId![(tzId!.LastIndexOf('/') + 1)..].Replace('_', ' ');
@@ -925,6 +1046,8 @@
 
         _fromReleases = _rp.ArtifactSource == ReleaseArtifactSource.GithubRelease;
         _successfulBuilds = new();
+        _newestBuildLicence = null;
+        _newestBuildId = null;
         _releaseOptions = new();
         _releasesError = null;
 
@@ -963,6 +1086,12 @@
             // to be installed before the consultant confirms (#714).
             var appsByBuild = await Artifacts.ListBuildAppsAsync(buildPipelineId, builds.Select(b => b.Id).ToList());
             _successfulBuilds = ReleaseBuildDialog.OptionsFrom(builds, appsByBuild, Zone);
+            // What the newest build's licence check said about this pipeline's tier (#1370).
+            var newest = builds.OrderByDescending(b => b.Id).FirstOrDefault();
+            _newestBuildId = newest?.Id;
+            _newestBuildLicence = _isOnPremises
+                ? newest?.LicenceChecks?.FirstOrDefault(c => c.EnvironmentId == _rp.ProjectEnvironmentId && c.IsOutside)
+                : null;
         }
 
         _loading = false;
@@ -1067,7 +1196,8 @@
             _rp.Project?.BcTimeZone, _rp.ProjectEnvironment.UpdateWindowStart, _rp.ProjectEnvironment.UpdateWindowEnd,
             _rp.ProjectEnvironment.UpdateWindowDays,
             _secretExpiresAt,
-            selectedBuildId: buildId);
+            selectedBuildId: buildId,
+            onPremises: _isOnPremises);
     }
 
     private async Task OpenReleaseAsync()
@@ -1080,7 +1210,8 @@
             _rp.ProjectEnvironment.UpdateWindowDays,
             _secretExpiresAt,
             _fromReleases ? _releaseOptions : null,
-            _fromReleases ? SourceName : null);
+            _fromReleases ? SourceName : null,
+            onPremises: _isOnPremises);
     }
 
     private async Task OnReleasedAsync(int _)
@@ -1191,7 +1322,83 @@
     // ── Deploy again (failed deployments only, #931) ────────────────────────────
 
     /// <summary>A failed deployment can be deployed again by someone who manages the pipeline.</summary>
-    private bool CanReleaseAgain(DeliveryHistoryRow d) => _canManage && !Disabled && d.Status == ProjectDeliveryStatus.Failed;
+    private bool CanReleaseAgain(DeliveryHistoryRow d) =>
+        _canManage && !Disabled && d.Status == ProjectDeliveryStatus.Failed && !RefusedBySettings(d)
+        && !DeliveryGatewaySteps.FailedAfterInstall(d.GatewaySteps);
+
+    /// <summary>One gateway step's look: the tone and word of how it ended, beside the restart or script icon.</summary>
+    internal static Look StepLook(DeliveryGatewayStep step)
+    {
+        var restart = step.Kind == DeliveryGatewaySteps.Restart;
+        return step.Outcome switch
+        {
+            DeliveryGatewaySteps.Done => new("succeeded", "circle-check", false, restart ? "Restarted" : "Ran"),
+            DeliveryGatewaySteps.Failed => new("failed", "circle-x", false, restart ? "Did not restart" : "Failed"),
+            _ => new("skipped", "circle-minus", false, restart ? "Not restarted" : "Not run"),
+        };
+    }
+
+    private static string StepKindWord(DeliveryGatewayStep step) => step.Kind switch
+    {
+        DeliveryGatewaySteps.BeforeScript => "before script",
+        DeliveryGatewaySteps.AfterScript => "after script",
+        _ => step.Name.Contains(',') ? "service tiers" : "service tier",
+    };
+
+    /// <summary>
+    /// The closed row's short line for a deployment that failed around its apps (#1368);
+    /// the whole sentence is in the open row. Null when no such step failed.
+    /// </summary>
+    private static string? StepCollapsed(DeliveryHistoryRow d)
+    {
+        var steps = d.GatewaySteps;
+        if (steps.Any(s => s.Kind == DeliveryGatewaySteps.BeforeScript && s.Outcome == DeliveryGatewaySteps.Failed))
+        {
+            return "The customer's before script failed, so nothing was installed";
+        }
+        if (!DeliveryGatewaySteps.FailedAfterInstall(steps)) return null;
+        var failedTiers = steps.Where(s => s.Kind == DeliveryGatewaySteps.Restart && s.Outcome == DeliveryGatewaySteps.Failed).ToList();
+        if (failedTiers.Count > 0) return $"Installed, but {string.Join(" and ", failedTiers.Select(s => s.Name))} did not restart";
+        return steps.Any(s => s.Kind == DeliveryGatewaySteps.Restart && s.Outcome != DeliveryGatewaySteps.Done)
+            ? "Installed, but the service tiers were not restarted"
+            : "Installed, but the customer's after script failed";
+    }
+
+    /// <summary>
+    /// What to do after a deployment that failed around its apps rather than in one (#1368):
+    /// the customer's before script stopped it, a tier did not come back, or the after
+    /// script failed. Null when no such step failed.
+    /// </summary>
+    private static string? StepNextStep(DeliveryHistoryRow d)
+    {
+        var steps = d.GatewaySteps;
+        if (steps.FirstOrDefault(s => s.Kind == DeliveryGatewaySteps.BeforeScript && s.Outcome == DeliveryGatewaySteps.Failed) is { } before)
+        {
+            return $"Nothing was installed. Ask the customer's IT why their script {DeliveryGatewaySteps.ScriptName(before.Name)} failed, then deploy again.";
+        }
+        var notBack = steps.Where(s => s.Kind == DeliveryGatewaySteps.Restart && s.Outcome != DeliveryGatewaySteps.Done && s.Message is not null).ToList();
+        if (notBack.Count > 0)
+        {
+            // The after script is named only when it was skipped because of the restart.
+            var skipped = steps.FirstOrDefault(s => s.Kind == DeliveryGatewaySteps.AfterScript && s.Outcome == DeliveryGatewaySteps.NotDone);
+            var tiers = string.Join(", ", notBack.Select(s => s.Name));
+            return skipped is null
+                ? $"The apps are installed. Ask the customer's IT to start {tiers}. You don't need to deploy again."
+                : $"The apps are installed. Ask the customer's IT to start {tiers} and run {DeliveryGatewaySteps.ScriptName(skipped.Name)} by hand. You don't need to deploy again.";
+        }
+        if (steps.FirstOrDefault(s => s.Kind == DeliveryGatewaySteps.AfterScript && s.Outcome == DeliveryGatewaySteps.Failed) is { } after)
+        {
+            return $"The apps are installed and the service tiers are running. Ask the customer's IT what their script {DeliveryGatewaySteps.ScriptName(after.Name)} should have done, and whether to run it again by hand.";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The customer's gateway settings refused an app (#1367): deploying the same build
+    /// again meets the same rule, so the page offers the next step instead of a retry.
+    /// </summary>
+    private bool RefusedBySettings(DeliveryHistoryRow d) =>
+        _isOnPremises && d.Apps.Any(a => a.Status == ProjectDeliveryResultStatus.Refused && GatewayRefusalAdvice.IsSettingsRefusal(a.Message));
 
     /// <summary>
     /// The failure's next step offers Force sync only where it is the fix: Business Central
@@ -1583,10 +1790,18 @@
             return new HealthView("none", "archive", "Archived",
                 @<text>Kept for its history. Its last deployment, number @last.Number, @outcome <Timestamp Value="@lastAt" Relative="true" />.</text>);
         }
+        if (last is { Status: ProjectDeliveryStatus.Failed } && IsUnconfirmed(last))
+        {
+            var lostAt = LastWhen(last);
+            return new HealthView("queued", "circle-alert", "Last deployment not confirmed",
+                @<text>Deployment @last.Number stopped <Timestamp Value="@lostAt" Relative="true" /> before it was confirmed. @last.FailureMessage</text>);
+        }
         if (last is { Status: ProjectDeliveryStatus.Failed })
         {
-            var failedApp = last.Apps.FirstOrDefault(a => a.Status == ProjectDeliveryResultStatus.Failed);
-            var sentence = failedApp is null ? "." : $" on {failedApp.AppName}.";
+            var failedApp = last.Apps.FirstOrDefault(a => IsStopper(a.Status));
+            var sentence = failedApp is null ? (_isOnPremises ? WhyInBrief(last.FailureMessage) : ".")
+                : failedApp.Status == ProjectDeliveryResultStatus.Refused ? $": the gateway refused {failedApp.AppName}."
+                : $" on {failedApp.AppName}.";
             // The apps before the failure did install, so the environment is on a mix of
             // versions; say which went in rather than leave "failed" to imply none did.
             var installed = last.Apps.Where(a => a.Status == ProjectDeliveryResultStatus.Completed).ToList();
@@ -1621,8 +1836,11 @@
         if (last is { Status: ProjectDeliveryStatus.Deployed })
         {
             var succeededAt = LastWhen(last);
+            var restartTail = last.GatewaySteps.Any(s => s.Kind == DeliveryGatewaySteps.Restart && s.Outcome == DeliveryGatewaySteps.Done)
+                ? " The service tiers were restarted."
+                : last.TiersRestarted == false && last.GatewaySteps.Count == 0 ? " The service tiers were not restarted." : "";
             return new HealthView("succeeded", "circle-check", "Healthy",
-                @<text>The last deployment succeeded <Timestamp Value="@succeededAt" Relative="true" />. Nothing is scheduled.</text>);
+                @<text>The last deployment succeeded <Timestamp Value="@succeededAt" Relative="true" />. Nothing is scheduled.@restartTail</text>);
         }
         if (last is { Status: ProjectDeliveryStatus.HandedOff })
         {
@@ -1697,8 +1915,38 @@
         }
     }
 
+    /// <summary>
+    /// On-premises, the tier's state is only as fresh as its gateway: with the gateway away,
+    /// "Running" would be a reading from whenever it was last heard from (#1367). Null when
+    /// the gateway is online, or for Business Central online.
+    /// </summary>
+    private string? GatewayHealth
+    {
+        get
+        {
+            if (!_isOnPremises || _onPrem is not { Unlinked: false } target || _rp?.ProjectEnvironment?.MissingSince is not null) return null;
+            return target.GatewayStatus switch
+            {
+                GatewayStatus.Online => null,
+                GatewayStatus.Revoked => "Gateway revoked",
+                GatewayStatus.WaitingForApproval => "Gateway waiting for approval",
+                _ when target.GatewayLastSeenAt is { } seen => $"Gateway offline, last heard from {When(seen).ToLowerInvariant()}",
+                _ => "Gateway not connected yet",
+            };
+        }
+    }
+
+    /// <summary>
+    /// On premises the health is the linked tier's, which is not every tier a deployment
+    /// restarts: the label names it, so "Running" beside a restart failure on another tier
+    /// is not read as all clear (#1368).
+    /// </summary>
+    private string HealthLabel => _isOnPremises && _onPrem is { Unlinked: false } linked
+        ? $"Health of {linked.TierName}"
+        : "Health";
+
     private string EnvHealth => _rp?.ProjectEnvironment?.MissingSince is not null
-        ? "No longer in Business Central"
+        ? (_isOnPremises ? "No longer linked" : "No longer in Business Central")
         : BcEnvironmentStatus.StatusWord(_rp?.ProjectEnvironment?.Status);
 
     /// <summary>The mirrored next platform update, e.g. "28.3, 14 Oct"; "None scheduled" once read and empty; hidden if never read.</summary>
@@ -1744,6 +1992,7 @@
     /// </summary>
     private static Look LookOf(DeliveryHistoryRow d) => d.IsDismissed && d.ReplacedByBuildId is not null
         ? new("cancelled", "x", false, "Replaced")
+        : IsUnconfirmed(d) ? new("queued", "circle-alert", false, "Not confirmed")
         : DeliveryLook(d.Status);
 
     /// <summary>
@@ -1773,8 +2022,55 @@
         ProjectDeliveryResultStatus.Failed => new("failed", "circle-x", false, "Failed"),
         ProjectDeliveryResultStatus.Skipped => new("skipped", "circle-minus", false, "Skipped"),
         ProjectDeliveryResultStatus.Unconfirmed => new("queued", "circle-alert", false, "Not confirmed"),
+        ProjectDeliveryResultStatus.Refused => new("failed", "shield-alert", false, "Refused"),
         _ => new("pending", "circle-dashed", false, status),
     };
+
+    /// <summary>
+    /// The app that stopped a run: it failed, or (on-premises) the gateway refused it
+    /// before anything ran for it (#1367). Told apart in the word and the glyph, the same
+    /// in everything that points at "the app that stopped it".
+    /// </summary>
+    private static bool IsStopper(string status) =>
+        status is ProjectDeliveryResultStatus.Failed or ProjectDeliveryResultStatus.Refused;
+
+    /// <summary>
+    /// A deployment that stopped while its apps were on their way and nothing says how it
+    /// ended: a restart (#1115) or a gateway that went quiet (#1367). Not "failed": some of
+    /// the apps may well have gone in.
+    /// </summary>
+    private static bool IsUnconfirmed(DeliveryHistoryRow d) =>
+        d.Status == ProjectDeliveryStatus.Failed
+        && d.Apps.Any(a => a.Status == ProjectDeliveryResultStatus.Unconfirmed)
+        && !d.Apps.Any(a => IsStopper(a.Status));
+
+    /// <summary>": the gateway was offline, so nothing was sent." from the stored failure's first sentence.</summary>
+    private static string WhyInBrief(string? failure)
+    {
+        if (string.IsNullOrWhiteSpace(failure)) return ".";
+        var text = failure.Trim();
+        var end = text.IndexOf(". ", StringComparison.Ordinal);
+        var first = end > 0 ? text[..(end + 1)] : text;
+        if (!first.EndsWith('.')) first += ".";
+        return ": " + char.ToLowerInvariant(first[0]) + first[1..];
+    }
+
+    /// <summary>
+    /// Said after an on-premises deployment that went through on a gateway older than
+    /// #1368, which installs but does not restart the service tiers.
+    /// </summary>
+    private const string NotRestartedSentence =
+        "Service tiers were not restarted. People who stay signed in keep running the previous version until each service tier is restarted. "
+        + "Restart the service tiers, or ask the customer's IT to, when users can be signed out.";
+
+    /// <summary>The lines the gateway posted, as the run copied them into the log.</summary>
+    private static List<LogLine> GatewayLines(DeliveryHistoryRow d) =>
+        LogLines(d)
+            .Where(l => l.Message.StartsWith(GatewayLogPrefix, StringComparison.Ordinal))
+            .Select(l => l with { Message = l.Message[GatewayLogPrefix.Length..] })
+            .ToList();
+
+    private const string GatewayLogPrefix = "Gateway: ";
 
     private static string GlyphClass(Look look) =>
         $"data-table__state data-table__state--icon rp-glyph rp-tone--{look.Tone}{(look.Spin ? " data-table__state--spin" : "")}";
@@ -1797,7 +2093,7 @@
     private string? Took(DeliveryHistoryRow d) =>
         d.FinishedAt is { } end && (StartOf(d) ?? (d.Status is ProjectDeliveryStatus.Cancelled or ProjectDeliveryStatus.Dismissed ? null : d.CreatedAt)) is { } start
             ? Duration(end - start)
-            : d.IsActive && StartOf(d) is { } running ? Duration(Time.GetUtcNow().UtcDateTime - running) : null;
+            : d.IsActive && StartOf(d) is { } running ? $"Running for {Duration(Time.GetUtcNow().UtcDateTime - running)}" : null;
 
     private static string AppsSummary(DeliveryHistoryRow d)
     {
@@ -1811,6 +2107,8 @@
             ProjectDeliveryStatus.Cancelled when IsMoved(d) => "Moved",
             ProjectDeliveryStatus.Cancelled => done == 0 ? "None installed" : $"{done} of {n} installed",
             ProjectDeliveryStatus.Dismissed => "None sent",
+            ProjectDeliveryStatus.Installing when d.Apps.Count(a => a.Status == ProjectDeliveryResultStatus.Installing) > 1
+                => $"{d.Apps.Count(a => a.Status == ProjectDeliveryResultStatus.Installing)} apps with the gateway",
             ProjectDeliveryStatus.Claimed or ProjectDeliveryStatus.Uploading or ProjectDeliveryStatus.Installing
                 => $"App {Math.Min(n, done + 1)} of {n}",
             _ => $"{done} of {n} installed",
@@ -1819,10 +2117,19 @@
 
     private string RunningSentence(DeliveryHistoryRow d)
     {
+        if (_isOnPremises && d.Status == ProjectDeliveryStatus.Installing)
+        {
+            var sent = d.Apps.Count(a => a.Status == ProjectDeliveryResultStatus.Installing);
+            return GatewayLines(d).Count == 0
+                ? "Waiting for the gateway to pick it up."
+                : $"The gateway is installing {(sent == 1 ? "1 app" : $"{sent} apps")}; its latest lines are below.";
+        }
         var current = d.Apps.FirstOrDefault(a => a.Status is ProjectDeliveryResultStatus.Uploading or ProjectDeliveryResultStatus.Installing);
         if (current is null) return "Connecting to the environment.";
         var index = d.Apps.ToList().IndexOf(current) + 1;
-        var verb = current.Status == ProjectDeliveryResultStatus.Uploading ? "Uploading" : "Installing";
+        var verb = current.Status == ProjectDeliveryResultStatus.Uploading
+            ? (_isOnPremises ? "Sending" : "Uploading")
+            : "Installing";
         return $"{verb} {current.AppName}, app {index} of {d.Apps.Count}.";
     }
 
@@ -1911,22 +2218,22 @@
         if (d.ClaimedAt is { } claimed)
         {
             var wait = claimed - d.ScheduledFor;
-            steps.Add(new("Claimed", "running", Clock(claimed), Exact(claimed),
+            steps.Add(new(_isOnPremises ? "Picked up" : "Claimed", "running", Clock(claimed), Exact(claimed),
                 wait > TimeSpan.FromSeconds(1) ? $"after {(wait.TotalSeconds < 60 ? $"{(int)wait.TotalSeconds}s" : Duration(wait))}" : ""));
         }
         else if (d.IsScheduled)
         {
-            steps.Add(new("Claim", "pending", "-", null, ""));
+            steps.Add(new(_isOnPremises ? "Pick up" : "Claim", "pending", "-", null, ""));
         }
 
         if (d.InstallStartedAt is { } uploaded)
         {
-            steps.Add(new(d.Apps.Count > 1 ? "First app uploaded" : "Uploaded", "running", Clock(uploaded), Exact(uploaded),
+            steps.Add(new(_isOnPremises ? "Sent to the gateway" : d.Apps.Count > 1 ? "First app uploaded" : "Uploaded", "running", Clock(uploaded), Exact(uploaded),
                 (d.StartedAt ?? d.ClaimedAt) is { } from ? Duration(uploaded - from) : ""));
         }
         else if (d.IsScheduled || (d.IsActive && d.InstallStartedAt is null && d.DeploymentSchedule == BcDeploymentSchedule.Immediate))
         {
-            steps.Add(new("Upload", "pending", "-", null, ""));
+            steps.Add(new(_isOnPremises ? "Send" : "Upload", "pending", "-", null, ""));
         }
 
         if (d.IsScheduled || d.IsActive)
@@ -1943,6 +2250,13 @@
             {
                 ProjectDeliveryStatus.Deployed => "Installed",
                 ProjectDeliveryStatus.HandedOff => "Handed over",
+                _ when d.Apps.Any(a => a.Status == ProjectDeliveryResultStatus.Refused) => "Refused",
+                // On premises (#1368) the apps can go in and what comes after them fail.
+                _ when d.GatewaySteps.Any(s => s.Kind == DeliveryGatewaySteps.BeforeScript && s.Outcome == DeliveryGatewaySteps.Failed) => "Before script failed",
+                _ when DeliveryGatewaySteps.FailedAfterInstall(d.GatewaySteps) =>
+                    d.GatewaySteps.Any(s => s.Kind == DeliveryGatewaySteps.Restart && s.Outcome != DeliveryGatewaySteps.Done)
+                        ? "Installed, restart failed"
+                        : "Installed, after script failed",
                 _ => d.InstallStartedAt is not null ? "Installing failed" : null,
             };
             if (stepLabel is not null && from is { } began)
@@ -1980,7 +2294,7 @@
             case ProjectDeliveryResultStatus.Skipped:
             {
                 _skipReasons.TryGetValue(d.Id, out var reasons);
-                var failed = d.Apps.FirstOrDefault(x => x.Status == ProjectDeliveryResultStatus.Failed);
+                var failed = d.Apps.FirstOrDefault(x => IsStopper(x.Status));
                 if (reasons?.DependentOrderings is { } dependents && dependents.Contains(ordering))
                 {
                     return $"Skipped because it depends on {reasons.FailedAppName} {reasons.FailedAppVersion}.";
@@ -1988,11 +2302,16 @@
                 // The run's own reason, when it gave one: "Already on 2.3.0.118." (#931).
                 if (!string.IsNullOrWhiteSpace(a.Message)) return a.Message;
                 return failed is not null
-                    ? $"Skipped after {failed.AppName} failed."
+                    ? failed.Status == ProjectDeliveryResultStatus.Refused
+                        ? $"Skipped after the gateway refused {failed.AppName}."
+                        : $"Skipped after {failed.AppName} failed."
                     : "Not attempted: the deployment stopped before this app.";
             }
             case ProjectDeliveryResultStatus.Scheduled:
                 return a.Message ?? "Business Central installs it with its own update.";
+            case ProjectDeliveryResultStatus.Refused:
+                // "What happened" above already says why it was refused.
+                return "Nothing was changed for this app.";
             case ProjectDeliveryResultStatus.Failed when Failure(d) is { } failure:
                 // "What happened" above already carries why; the app says where it was
                 // left, so the deployment and the app never say the same thing twice (#930).
@@ -2029,7 +2348,7 @@
     {
         if (d.Status != ProjectDeliveryStatus.Failed) return null;
 
-        var failedApp = d.Apps.FirstOrDefault(a => a.Status == ProjectDeliveryResultStatus.Failed);
+        var failedApp = d.Apps.FirstOrDefault(a => IsStopper(a.Status));
         var label = failedApp is null ? null : $"{failedApp.AppName} {failedApp.AppVersion}";
 
         string? raw = null;
@@ -2060,7 +2379,14 @@
         if (!parsed.FromBusinessCentral)
         {
             var ours = stored ?? failedApp?.Message ?? "The deployment failed.";
-            return new FailureView(ours, null, ours, null, null, null, failedApp, false);
+            // A refusal's sentence carries the customer's whole rule; the closed row only
+            // needs to say which app it stopped at (#1367).
+            var refused = failedApp is { Status: ProjectDeliveryResultStatus.Refused };
+            var collapsed = refused ? $"The gateway refused {label}" : (failedApp is null ? StepCollapsed(d) : null) ?? ours;
+            var next = refused
+                ? GatewayRefusalAdvice.NextStep(failedApp!.Message, _onPrem is { Unlinked: false } tier ? tier.TierName : EnvName)
+                : failedApp is null ? StepNextStep(d) : null;
+            return new FailureView(collapsed, null, ours, null, next, null, failedApp, false);
         }
 
         var code = parsed.Code.Length > 0 ? parsed.Code : null;
@@ -2113,6 +2439,7 @@
                 var time = m.Success ? m.Groups[1].Value : "";
                 var message = m.Success ? m.Groups[2].Value : l;
                 var error = message.StartsWith("FAILED", StringComparison.Ordinal)
+                            || message.StartsWith("REFUSED", StringComparison.Ordinal)
                             || message.StartsWith("Delivery failed", StringComparison.Ordinal);
                 return new LogLine(time, message, error);
             })

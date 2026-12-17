@@ -21,6 +21,7 @@ Living specification for the AL Workbench. The code in `ALDevToolbox/` is the im
 | `bcquality.md` | Mirroring Microsoft's BCQuality knowledge base into Postgres, and the MCP tools over it. |
 | `saas-delivery.md` | Publishing a build to a Business Central SaaS environment: connection, release pipelines, deliveries, update windows. |
 | `environment-updates.md` | The Upgrades fleet page: the team-scoped grant, the mirrored next platform update, the two date writes, the action-and-history table. |
+| `on-prem-gateway.md` | The on-premises gateway: managing on-premises service tiers through a Windows service in the customer's network; on-premises environments, deployments, licences and restarts. |
 | `solution-customer-info.md` | Customer information on a Solution: hosting and on-premises Solutions, the Customer tab (getting in, contacts, modules, who knows the customer), the Solutions list's side panel. |
 | `sealed.md` | Sealed, the one-time secret links: browser-side encryption, what the server keeps, the recipient's anonymous half. |
 | `usage.md` | Usage figures: what is counted per page and per assistant call, the two daily tables, per-person recording and retention, the Admin and SiteAdmin pages. |

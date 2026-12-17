@@ -58,6 +58,9 @@ public enum EmailPurpose
     /// <summary>A Sealed link notification: a link the person sent was opened, or locked.</summary>
     SealedLinkNotification,
 
+    /// <summary>A gateway notification: an on-premises gateway went offline or came back. To Admins.</summary>
+    GatewayNotification,
+
     /// <summary>"A passkey was added to your account", to the account's own address. Queued, like every security notice.</summary>
     PasskeyAdded,
 

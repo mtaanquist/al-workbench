@@ -49,6 +49,7 @@ public sealed class DeliverTools
     private readonly EnvironmentUpgradeService _plannedUpgrades;
     private readonly CustomerModuleService _modules;
     private readonly DeliveryFeedService _deliveries;
+    private readonly Gateways.OnPremisesLicenceService _licences;
     private readonly ProjectAccess _access;
     private readonly IOrganizationContext _orgContext;
     private readonly ILogger<DeliverTools> _logger;
@@ -74,6 +75,7 @@ public sealed class DeliverTools
         EnvironmentUpgradeService plannedUpgrades,
         CustomerModuleService modules,
         DeliveryFeedService deliveries,
+        Gateways.OnPremisesLicenceService licences,
         ProjectAccess access,
         IOrganizationContext orgContext,
         ILogger<DeliverTools> logger)
@@ -86,6 +88,7 @@ public sealed class DeliverTools
         _plannedUpgrades = plannedUpgrades;
         _modules = modules;
         _deliveries = deliveries;
+        _licences = licences;
         _access = access;
         _orgContext = orgContext;
         _logger = logger;
@@ -94,7 +97,7 @@ public sealed class DeliverTools
     // ── Solutions ───────────────────────────────────────────────────────
 
     [McpServerTool(Name = "get_solution", ReadOnly = true)]
-    [Description("Returns one solution's basics: where its Business Central runs (hosting, and whether that is on-premises), the Business Central version and web client address, visibility, license and user experience, the customer's Microsoft tenant id, whether the Business Central online connection is set up, and a one-line summary of each of its environments. For an online solution with a working connection, the version and address are what the production environment last reported (versionFromBusinessCentral = true, with versionReadAt); otherwise they are what somebody typed. Environment facts are the workbench's mirror as of the nightly sweep or the last Refresh, not a live read. Use get_environment for one environment in full. To read or search the solution's code, use list_releases with the solution's name as search.")]
+    [Description("Returns one solution's basics: where its Business Central runs (hosting, and whether that is on-premises), the Business Central version and web client address, visibility, license and user experience, the customer's Microsoft tenant id, whether the Business Central online connection is set up, and a one-line summary of each of its environments. An on-premises solution's environments are the service tiers linked to it, marked onPremises = true with gatewayOnline saying whether the on-premises gateway that reports them is online now. For an online solution with a working connection, or an on-premises one with a linked Production service tier, the version and address are what that production environment last reported (versionFromBusinessCentral = true, with versionReadAt); otherwise they are what somebody typed. Environment facts are the workbench's mirror as of the nightly sweep or the last Refresh, not a live read. Use get_environment for one environment in full. To read or search the solution's code, use list_releases with the solution's name as search.")]
     public async Task<SolutionDetail> GetSolutionAsync(
         [Description("Solution name or numeric id (from list_solutions).")] string solution,
         CancellationToken ct = default)
@@ -114,10 +117,12 @@ public sealed class DeliverTools
             }
         }
 
-        var environments = (await _fleet.ListFleetAsync(includeSoftDeleted: true, projectId: id, ct: ct))
+        var now = DateTime.UtcNow;
+        var environments = (await _fleet.ListFleetAsync(includeSoftDeleted: true, projectId: id, ct: ct, includeOnPremises: true))
             .Select(r => new SolutionEnvironmentBrief(
                 r.EnvironmentId, r.EnvironmentName, r.EnvironmentType, r.Status, r.Version,
-                r.IsSoftDeleted, r.EnvironmentFetchedAt))
+                r.IsSoftDeleted, r.EnvironmentFetchedAt,
+                r.IsOnPremises, r.OnPremises is { } tier ? !tier.IsGatewayOffline(now) : null))
             .ToList();
 
         return new SolutionDetail(
@@ -142,7 +147,7 @@ public sealed class DeliverTools
     // ── Environments ────────────────────────────────────────────────────
 
     [McpServerTool(Name = "list_environments", ReadOnly = true)]
-    [Description("Lists the Business Central environments of every solution you can see, with filters. Each row gives the solution, the environment's name, type (Production/Sandbox), status, version, database size and the customer tenant's storage use against its quota (tenantStorageUse is a fraction: 0.8 = 80%, above 1 = over the quota) and where that quota comes from (tenant default, user licences, additional capacity), Microsoft's update window, and the next platform update (target version, date, the latest date it can be moved to, and its status). Everything is the workbench's mirror as of the nightly sweep or the last Refresh, not a live read: each row says when its facts were read (environmentReadAt, nextUpdateReadAt, updateWindowReadAt). Deleted environments are left out unless includeDeleted is true. Returns at most 25 by default, ordered by solution with Production first; Truncated and Note say whether more were left out, so pass a filter to narrow it. Use an environmentId with get_environment.")]
+    [Description("Lists the Business Central environments of every solution you can see, with filters. Online environments and linked on-premises service tiers are both listed; an on-premises one is marked onPremises = true, with onPremisesTier naming its gateway (and whether that gateway is online now), server, instance, tenant and the customer's own word for it (Production, Test or Development), and has no storage, update window or next update. Each row gives the solution, the environment's name, type (Production/Sandbox), status, version, database size and the customer tenant's storage use against its quota (tenantStorageUse is a fraction: 0.8 = 80%, above 1 = over the quota) and where that quota comes from (tenant default, user licences, additional capacity), Microsoft's update window, and the next platform update (target version, date, the latest date it can be moved to, and its status). Everything is the workbench's mirror as of the nightly sweep or the last Refresh, not a live read: each row says when its facts were read (environmentReadAt, nextUpdateReadAt, updateWindowReadAt). Deleted environments are left out unless includeDeleted is true. Returns at most 25 by default, ordered by solution with Production first; Truncated and Note say whether more were left out, so pass a filter to narrow it. Use an environmentId with get_environment.")]
     public async Task<CappedRows<EnvironmentSummary>> ListEnvironmentsAsync(
         [Description("Optional solution name or numeric id, to list only that solution's environments.")] string? solution = null,
         [Description("Optional environment type, e.g. 'Production' or 'Sandbox'.")] string? type = null,
@@ -160,7 +165,7 @@ public sealed class DeliverTools
 
         // The solution narrows the query; the other filters run here, over a fleet
         // that is one row per environment the caller can see (a few hundred at most).
-        IEnumerable<EnvironmentDetailRow> rows = await _fleet.ListFleetDetailsAsync(includeDeleted, projectId, ct);
+        IEnumerable<EnvironmentDetailRow> rows = await _fleet.ListFleetDetailsAsync(includeDeleted, projectId, ct, includeOnPremises: true);
         if (!string.IsNullOrWhiteSpace(type))
             rows = rows.Where(r => string.Equals(r.Fleet.EnvironmentType, type.Trim(), StringComparison.OrdinalIgnoreCase));
         if (!string.IsNullOrWhiteSpace(status))
@@ -180,16 +185,23 @@ public sealed class DeliverTools
     }
 
     [McpServerTool(Name = "get_environment", ReadOnly = true)]
-    [Description("Returns one Business Central environment in full: everything list_environments gives, plus its country and Azure region, the window our own deliveries prefer (its hours, and in days the weekdays it opens on - null days means every day; a window past midnight belongs to the day it opens), how AppSource apps update, the apps Business Central last reported installed (name, publisher, version, and whether this workbench has delivered it), and the latest few lines of its Workbench history. All of it is the workbench's mirror as of the nightly sweep or the last Refresh, not a live read - installedAppsReadAt says when the app list was read, and is null when it never has been. Business Central's own operations log and who is signed in are live reads and are not available here; list_environment_history has the full Workbench history. Microsoft's own apps (Base Application, System Application and the rest) are left out of installedApps unless includeMicrosoftApps is true; microsoftAppsLeftOut says how many were.")]
+    [Description("Returns one Business Central environment in full, online or a linked on-premises service tier (onPremises = true, with the gateway's online state in onPremisesTier): everything list_environments gives, plus its country and Azure region, the window our own deliveries prefer (its hours, and in days the weekdays it opens on - null days means every day; a window past midnight belongs to the day it opens), how AppSource apps update, the apps Business Central last reported installed (name, publisher, version, and whether this workbench has delivered it), and the latest few lines of its Workbench history (on premises, its service tier restarts, stops and starts included). For an on-premises service tier it also gives the Business Central licence the tier runs (licensee, serial number, expiry date and licensed object ranges, as the gateway last read it) and the last licence file uploaded to it in this workbench (who, when, and how its import went); licences are uploaded on the environment page, not here. With includeServerSettings it also gives the tier's server settings (Business Central's own keys, as Get-NAVServerConfiguration reports them; passwords and keys are withheld): serverSettingsShared is false when the customer's gateway settings do not share them, and serverSettingsReadAt says when the gateway last read the tier (an empty list means it has not read them yet). All of it is the workbench's mirror as of the nightly sweep or the last Refresh, not a live read - installedAppsReadAt says when the app list was read, and is null when it never has been. Business Central's own operations log and who is signed in are live reads and are not available here; list_environment_history has the full Workbench history. Microsoft's own apps (Base Application, System Application and the rest) are left out of installedApps unless includeMicrosoftApps is true; microsoftAppsLeftOut says how many were.")]
     public async Task<EnvironmentDetail> GetEnvironmentAsync(
         [Description("Environment id (from list_environments or get_solution).")] int environmentId,
         [Description("Also list the apps Microsoft publishes. Default false: the environment's version already says which Microsoft release it runs.")] bool includeMicrosoftApps = false,
+        [Description("On-premises only: also list the service tier's server settings. Default false: there are a few hundred.")] bool includeServerSettings = false,
         CancellationToken ct = default)
     {
         var row = await _fleet.GetEnvironmentAsync(environmentId, ct) ?? throw EnvironmentNotFound(environmentId);
         var apps = await _fleet.ListInstalledAppsAsync(environmentId, ct) ?? [];
         var listed = includeMicrosoftApps ? apps : apps.Where(a => !IsMicrosoftApp(a.Publisher)).ToList();
         var history = await Guard(environmentId, () => _upgradeActions.ListEnvironmentActivityAsync(row.Fleet.ProjectId, environmentId, ct));
+        var licence = row.Fleet.IsOnPremises
+            ? await Guard(environmentId, () => _licences.GetViewAsync(environmentId, ct))
+            : null;
+        var settings = row.Fleet.IsOnPremises && includeServerSettings
+            ? await _fleet.GetServerSettingsAsync(environmentId, ct)
+            : null;
 
         return new EnvironmentDetail(
             ToSummary(row),
@@ -202,15 +214,37 @@ public sealed class DeliverTools
             listed.Select(a => new InstalledApp(a.AppId, a.Name, a.Publisher, a.Version, a.DeliveredFromWorkbench)).ToList(),
             apps.Count == 0 ? null : apps.Max(a => a.FetchedAt),
             history.Take(RecentHistoryCount).Select(ToHistory).ToList(),
-            apps.Count - listed.Count);
+            apps.Count - listed.Count,
+            licence is null ? null : ToLicence(licence),
+            settings?.Shared,
+            settings is { Shared: true } shared
+                ? shared.Settings.Select(x => new ServerSetting(x.Key, x.Value, x.Withheld)).ToList()
+                : null,
+            settings is { Shared: true } read ? read.ReadAt : null);
     }
+
+    private static OnPremisesLicenceDetail ToLicence(Gateways.OnPremisesLicenceView view) => new(
+        view.Installed?.Licensee,
+        view.Installed?.SerialNumber,
+        view.Installed?.ExpiresOn?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        view.Installed?.ReadAt,
+        view.Installed?.Ranges.Select(r => new LicenceObjectRange(r.ObjectType, r.FromId, r.ToId)).ToList() ?? [],
+        view.LastUpload is { } upload
+            ? new LicenceUploadSummary(
+                upload.FileName,
+                upload.UploadedBy,
+                upload.UploadedAt,
+                upload.Where,
+                upload.State.ToString(),
+                upload.Message)
+            : null);
 
     /// <summary>Microsoft publishes its apps as "Microsoft"; a partner's app never carries that name alone.</summary>
     private static bool IsMicrosoftApp(string? publisher) =>
         string.Equals(publisher?.Trim(), "Microsoft", StringComparison.OrdinalIgnoreCase);
 
     [McpServerTool(Name = "list_environment_history", ReadOnly = true)]
-    [Description("Lists an environment's Workbench history, newest first: what was done to it from this workbench and by whom - update dates moved, updates started or booked for a later slot (and cancelled), apps updated or uploaded, sessions ended, copies made, deleted environments recovered - with each line's status ('Pending', 'Sent', 'Failed', 'Cancelled') and outcome (a long failure reason is cut). Work done in Business Central's admin centre, or by Microsoft, is not in it. At most the latest 50 lines; Truncated and Note say when long lines made it stop sooner.")]
+    [Description("Lists an environment's Workbench history, newest first: what was done to it from this workbench and by whom - update dates moved, updates started or booked for a later slot (and cancelled), apps updated or uploaded, sessions ended, copies made, deleted environments recovered, and on an on-premises environment its service tier restarted, stopped or started (or every tier on its database restarted), or a restart booked for later, naming the tier in serviceTier - with each line's status ('Pending', 'Sent', 'Failed', 'Cancelled') and outcome (a long failure reason is cut). A service tier action reads 'Pending' while it is booked for later (executeAfter says when) or the customer's gateway has not finished it, 'Sent' once it did what was asked, and 'Failed' with the reason when it did not; these are done on the environment page in the web UI, not here. Work done in Business Central's admin centre, or by Microsoft, is not in it. At most the latest 50 lines; Truncated and Note say when long lines made it stop sooner.")]
     public async Task<CappedRows<EnvironmentHistoryEntry>> ListEnvironmentHistoryAsync(
         [Description("Environment id (from list_environments or get_solution).")] int environmentId,
         CancellationToken ct = default)
@@ -620,8 +654,28 @@ public sealed class DeliverTools
             r.FetchedAt,
             row.BcUpdateWindowFetchedAt,
             r.BusinessCentralUrl,
+            r.IsOnPremises,
+            r.OnPremises is { } tier ? ToTier(tier) : null,
             r.TenantQuotaKb is null ? null : new TenantStorageSources(
                 Mb(r.TenantQuotaDefaultKb), Mb(r.TenantQuotaUserLicensesKb), Mb(r.TenantQuotaAdditionalKb)));
+    }
+
+    private static OnPremisesTierSummary ToTier(Gateways.OnPremisesTierFacts tier)
+    {
+        var now = DateTime.UtcNow;
+        return new OnPremisesTierSummary(
+            tier.GatewayName,
+            !tier.IsGatewayOffline(now),
+            tier.GatewayLastSeenAt,
+            tier.Machine,
+            tier.InstanceName,
+            tier.TenantId,
+            tier.EnvironmentLabel,
+            tier.Database,
+            tier.ReadAt,
+            tier.NoLongerReportedSince is not null,
+            tier.LicenceExpiresOn?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            tier.Licensee);
     }
 
     private static NextPlatformUpdate? ToNextUpdate(UpgradeFleetRow r) => r.HasUpdate
@@ -633,7 +687,7 @@ public sealed class DeliverTools
         a.Id, a.Kind.ToString(), a.Status.ToString(), a.IsBooking, a.RequestedByName, a.RequestedAt,
         a.ExecuteAfter, a.SentAt,
         McpListLimit.ShortenFailure(a.Outcome, "the environment's History page in the workbench"),
-        a.CancelledByName, a.CancelledAt, a.Automatic);
+        a.CancelledByName, a.CancelledAt, a.Automatic, a.TierName);
 
     private static CustomerModuleRow ToModuleRow(SolutionModule m, int projectId, string projectName, SolutionModules held) => new(
         m.ModuleId, m.Name, m.Publisher, null, projectId, projectName, m.Version,
@@ -731,8 +785,34 @@ public sealed record BusinessCentralConnection(
     bool Configured, DateTime? VerifiedAt, DateTime? SecretExpiresAt, bool UsesOrganizationRegistration);
 
 /// <summary>One environment of a solution, in a line.</summary>
+/// <param name="OnPremises">True for a linked on-premises service tier.</param>
+/// <param name="GatewayOnline">For an on-premises one, whether its gateway is online now; null for online environments.</param>
 public sealed record SolutionEnvironmentBrief(
-    int EnvironmentId, string Name, string Type, string? Status, string? Version, bool Deleted, DateTime? ReadAt);
+    int EnvironmentId, string Name, string Type, string? Status, string? Version, bool Deleted, DateTime? ReadAt,
+    bool OnPremises = false, bool? GatewayOnline = null);
+
+/// <summary>
+/// The service tier behind an on-premises environment, as its gateway last reported it.
+/// </summary>
+/// <param name="GatewayOnline">Whether the gateway has been heard from in the last few minutes.</param>
+/// <param name="Environment">The customer's own word for the tier: Production, Test or Development.</param>
+/// <param name="ReadAt">When the gateway last read the tier; null when it never has.</param>
+/// <param name="NoLongerReported">True when the gateway stopped reporting the tier; the facts are the last ones known.</param>
+/// <param name="LicenceExpiresOn">The licence's expiry date (yyyy-MM-dd) as the licence states it; null when none or unread.</param>
+/// <param name="Licensee">Who the licence is for, as the licence states it; null when unread.</param>
+public sealed record OnPremisesTierSummary(
+    string Gateway,
+    bool GatewayOnline,
+    DateTime? GatewayLastSeenAt,
+    string Server,
+    string Instance,
+    string Tenant,
+    string Environment,
+    string? Database,
+    DateTime? ReadAt,
+    bool NoLongerReported,
+    string? LicenceExpiresOn,
+    string? Licensee = null);
 
 /// <summary>A recurring window, as clock times in <paramref name="TimeZone"/> (IANA).</summary>
 /// <param name="Days">The days it opens on ("Wednesday"), when not every day; null for a daily window.</param>
@@ -772,6 +852,8 @@ public sealed record EnvironmentSummary(
     DateTime? NextUpdateReadAt,
     DateTime? UpdateWindowReadAt,
     string? BusinessCentralUrl,
+    bool OnPremises = false,
+    OnPremisesTierSummary? OnPremisesTier = null,
     TenantStorageSources? TenantStorageQuotaSources = null);
 
 /// <summary>
@@ -783,6 +865,7 @@ public sealed record TenantStorageSources(double? DefaultMb, double? UserLicense
 /// <summary>One environment in full, for <c>get_environment</c>.</summary>
 /// <param name="DeliveryWindow">The window our own deliveries prefer, in the solution's time zone, with the weekdays it opens on; null for "any time".</param>
 /// <param name="InstalledAppsReadAt">When the installed apps were last read; null when never.</param>
+/// <param name="Licence">For an on-premises service tier, its licence and the last upload; null for Business Central online.</param>
 public sealed record EnvironmentDetail(
     EnvironmentSummary Environment,
     string? CountryCode,
@@ -792,15 +875,51 @@ public sealed record EnvironmentDetail(
     IReadOnlyList<InstalledApp> InstalledApps,
     DateTime? InstalledAppsReadAt,
     IReadOnlyList<EnvironmentHistoryEntry> RecentHistory,
-    int MicrosoftAppsLeftOut = 0);
+    int MicrosoftAppsLeftOut = 0,
+    OnPremisesLicenceDetail? Licence = null,
+    bool? ServerSettingsShared = null,
+    IReadOnlyList<ServerSetting>? ServerSettings = null,
+    DateTime? ServerSettingsReadAt = null);
+
+/// <summary>One server setting of an on-premises service tier (#1795). Withheld: it holds a secret, so no value.</summary>
+public sealed record ServerSetting(string Key, string? Value, bool Withheld);
+
+/// <summary>An on-premises service tier's licence, for <c>get_environment</c> (#1369).</summary>
+/// <param name="ExpiresOn">The expiry date (yyyy-MM-dd) as the licence states it; null when it states none or it was not read.</param>
+/// <param name="ReadAt">When the gateway last read the licence; null when it never has.</param>
+/// <param name="LastUpload">The last licence file uploaded to this environment in the workbench; null when none.</param>
+public sealed record OnPremisesLicenceDetail(
+    string? Licensee,
+    string? SerialNumber,
+    string? ExpiresOn,
+    DateTime? ReadAt,
+    IReadOnlyList<LicenceObjectRange> ObjectRanges,
+    LicenceUploadSummary? LastUpload);
+
+/// <summary>One licensed object range, e.g. Table 50000..50099.</summary>
+public sealed record LicenceObjectRange(string ObjectType, int From, int To);
+
+/// <summary>A licence file uploaded in the workbench and how its import went.</summary>
+/// <param name="UploadedBy">Who uploaded it; null when the account is gone.</param>
+/// <param name="ImportedInto">Where it was imported, in words, e.g. "the application database".</param>
+/// <param name="ImportState">'Waiting', 'Running', 'Imported', 'ImportedWithProblems', 'Failed' or 'Unknown' (cut off before it was known whether the licence was imported).</param>
+/// <param name="Message">What went wrong or what to check, when the import did not simply succeed.</param>
+public sealed record LicenceUploadSummary(
+    string FileName,
+    string? UploadedBy,
+    DateTime UploadedAt,
+    string ImportedInto,
+    string ImportState,
+    string? Message);
 
 /// <summary>An app Business Central last reported installed.</summary>
 public sealed record InstalledApp(Guid AppId, string Name, string Publisher, string Version, bool DeliveredFromWorkbench);
 
 /// <summary>One line of an environment's Workbench history.</summary>
-/// <param name="Action">'PushDateToLatest', 'RunNow', 'UpdateApp', 'UploadApp', 'RecoverEnvironment', 'CopyEnvironment' or 'CancelSession'.</param>
+/// <param name="Action">'PushDateToLatest', 'RunNow', 'SelectVersion', 'UpdateApp', 'UploadApp', 'RecoverEnvironment', 'CopyEnvironment' or 'CancelSession'; on an on-premises environment also 'RestartServiceTier', 'RestartServiceTiers' (every tier on the database), 'StopServiceTier' or 'StartServiceTier' (#1371).</param>
 /// <param name="IsBooking">True when it was booked for a later slot (ExecuteAfter) rather than done there and then.</param>
 /// <param name="Automatic">True for a date move the workbench booked itself after an update it started finished; RequestedBy is then whoever started that update. One that ends 'Cancelled' with no CancelledBy found nothing to move, or its upgrade was marked done first - Outcome says which.</param>
+/// <param name="ServiceTier">The on-premises service tier a service tier action named, SERVER / INSTANCE; null for every other action.</param>
 public sealed record EnvironmentHistoryEntry(
     int Id,
     string Action,
@@ -813,7 +932,8 @@ public sealed record EnvironmentHistoryEntry(
     string? Outcome,
     string? CancelledBy,
     DateTime? CancelledAt,
-    bool Automatic = false);
+    bool Automatic = false,
+    string? ServiceTier = null);
 
 /// <summary>The Upgrades list, for <c>list_upgrades</c>, with whether the limit cut it.</summary>
 public sealed record UpgradeListResult(IReadOnlyList<UpgradeSolutionGroup> Solutions, bool Truncated, string? Note);

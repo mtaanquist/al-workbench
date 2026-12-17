@@ -386,6 +386,17 @@ h2 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
 .page.sol .header-tab:focus-visible,
 .page.env-detail .header-tab:focus-visible { outline-offset: -2px; }
 
+/* The settings frame (SettingsPage: Administration, Account, the site settings) has
+   the same tab row, and Administration reached ten tabs with Gateways (#1360). On a
+   phone the row's min-content widened the whole .settings grid, so every card under
+   it ran off the screen with its buttons out of reach. Same remedy as the solution
+   page's above: the grid's children may shrink, and the tab row scrolls. */
+.settings > * { min-width: 0; }
+.settings__tabs .header-tabs { min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+.settings__tabs .header-tab { flex: none; white-space: nowrap; }
+.settings__tabs .header-tab::after { bottom: 0; }
+.settings__tabs .header-tab:focus-visible { outline-offset: -2px; }
+
 /* The modal scrim in the dark theme. The hand-off's recipe mixes --ink into
    transparent, which dims a light page and does the opposite to a dark one: --ink is
    near-white there, so the page behind a dialog went pale grey and the dialog lost
@@ -448,6 +459,23 @@ h2 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
 .pb-page .detail-head__title-row { flex-wrap: wrap; }
 .rp-page .page-head__actions,
 .pb-page .page-head__actions { flex: 0 1 auto; flex-wrap: wrap; }
+
+/* A pinned head is for a long form on a screen with room to spare. At phone width it
+   takes a third of the screen and its actions squeeze the title, so it scrolls away
+   with the page there; Save is back in reach at the top (#1367, design review). */
+@container (max-width: 700px) {
+    .page-head--sticky { position: static; }
+}
+
+/* The deployment pipeline editor (#1367): its head wraps the actions under the title
+   at phone width, and a target's long name ("CRONUS-BC01 BC250 (on-premises, test) -
+   Active") shrinks with the select instead of widening the form past the screen - a
+   grid item's minimum width is otherwise its content's. */
+.rpe-page .page-head { flex-wrap: wrap; }
+.rpe-page .page-head > div:first-child { min-width: 0; flex: 1 1 300px; }
+.rpe-page .page-head__actions { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; }
+.rpe-page .edit-col > *, .rpe-page .card, .rpe-page .field { min-width: 0; }
+.rpe-page .select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 
 /* The cookbook suggestion review's head holds four actions while rejecting
    (reason, Cancel, Confirm reject, Approve), too wide for a narrow window; a

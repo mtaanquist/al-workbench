@@ -249,6 +249,7 @@ public sealed class NotificationService
         NotificationCategory.Upgrades => EmailPurpose.UpgradeNotification,
         NotificationCategory.Solutions => EmailPurpose.SolutionNotification,
         NotificationCategory.SealedLinks => EmailPurpose.SealedLinkNotification,
+        NotificationCategory.Gateways => EmailPurpose.GatewayNotification,
         _ => throw new ArgumentOutOfRangeException(nameof(category), category, null),
     };
 }

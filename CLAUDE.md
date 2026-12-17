@@ -6,7 +6,7 @@ Guidance for working on this repository: the principles, fences, and conventions
 
 - **AL Workbench** — internal Blazor Server tool covering a Business Central solution end to end: generating workspaces and extensions from runtime templates, exploring and translating source, building and shipping repositories, and operating the customer environments they land on.
 - Stack: .NET 10, Blazor Server, EF Core 10 + Npgsql against PostgreSQL 18, Tomlyn. Lucide icons are vendored as embedded SVGs (no NuGet dependency); see `Resources/Icons/`.
-- Two projects at the repo root: `ALDevToolbox/` (the app, layered by folder) and `ALDevToolbox.Tests/` (xUnit v3 + AwesomeAssertions). The solution file is `ALDevToolbox.slnx` at the repo root. `PROJECT.md` has the folder-by-folder map — match it when adding files.
+- Five projects at the repo root: `ALDevToolbox/` (the app, layered by folder), `ALDevToolbox.Tests/` (xUnit v3 + AwesomeAssertions; also tests the gateway's core library) and the on-premises gateway's three: `ALWorkbench.Gateway.Contracts/` (the wire format, shared by the app and the gateway; plain `net10.0`, no package references), `ALWorkbench.Gateway.Core/` (all gateway logic behind seams, plain `net10.0`, tested on Linux) and `ALWorkbench.Gateway/` (the thin Windows service host, `net10.0-windows` with `EnableWindowsTargeting` so the solution still builds on Linux; not part of the app image). The solution file is `ALDevToolbox.slnx` at the repo root. `PROJECT.md` has the folder-by-folder map — match it when adding files.
 - Source of truth for behaviour: documents under `.design/` (indexed in `PROJECT.md`). If code disagrees with the design doc, fix one of them — don't leave them out of sync.
 
 ## Development principles
@@ -103,6 +103,7 @@ The line runs exactly here:
 | The GitHub check-run name and the repository-standards ruleset name | In-container paths `/var/lib/aldevtoolbox/{dp-keys,backups,altool}` |
 | The seeded ruleset description and README body in `PlatformOrganizationFiles` | `POSTGRES_USER` / `POSTGRES_DB` defaults. (`ALDEVTOOLBOX_TAG` is now `ALWORKBENCH_TAG`; the old name stays as a fallback in `compose.yaml` and must not be removed) |
 | The app-owned stylesheets' header comments (`app.css`, `code-editor.css`, `source-viewer.css`) | `workspace.aldt.toml`, the `aldt` JS namespace, and the `ALDT` MCP server name |
+| The on-premises gateway's projects, namespaces, exe and Windows service (`ALWorkbench.Gateway`, `.Core`, `.Contracts`): new code with no identifiers to protect, and customer IT reads them; see `.design/on-prem-gateway.md` | |
 | | Every Data Protection purpose string (`ALDevToolbox.UserTotpSecret`, `ALDevToolbox.EmailOutbox.Body`, the SMTP / off-site / Entra / GitHub secrets) |
 | | The `aldevtoolbox-` backup filename prefix and the `aldevtoolbox/` off-site key prefix |
 | | The byte-locked stylesheets' header comments, which must stay identical to `.design/handoff/` |
@@ -139,6 +140,13 @@ Three of those are frozen for reasons worth stating, because they look like left
 So when you write something a user reads, write AL Workbench; when you name a directory, a
 service, a volume or a namespace, leave it alone; and don't "fix" one side to match the
 other.
+
+**New projects take the product name.** The on-premises gateway's projects
+(`ALWorkbench.Gateway.Contracts`, `ALWorkbench.Gateway.Core` and `ALWorkbench.Gateway`)
+are spelled `ALWorkbench`, namespace included: the rule above protects
+*existing* identifiers, a new project has none to protect, and the gateway's program,
+Windows service and event log source are read by customer IT. The app itself keeps
+`ALDevToolbox`. See `.design/on-prem-gateway.md`, "Projects, packaging and naming".
 
 ### Stay inside the architectural fences
 

@@ -1,0 +1,758 @@
+@using ALDevToolbox.Components.Shared
+@using ALDevToolbox.Services.Gateways
+@using ALDevToolbox.Services.ObjectExplorer.Bc
+@inject TimeProvider Clock
+
+@*
+    The environment page for a linked on-premises service tier. Only what the gateway
+    reports is here: there is no Microsoft update to schedule, no storage allowance, no
+    copy and no live read of the customer's tenant, so none of those cards is drawn.
+    Named user: a BC consultant checking which version a hosted customer runs and what
+    is installed, who knows Business Central and nothing about the gateway. The facts are
+    as the gateway last pushed them, so the first thing said is how fresh they are, and
+    when the gateway has gone quiet that comes before everything else.
+    See .design/on-prem-gateway.md, "Readers of OeProjectEnvironments".
+*@
+
+@{
+    var now = Clock.GetUtcNow().UtcDateTime;
+    var tier = Row.OnPremises;
+}
+
+@if (Head)
+{
+@* When the gateway has gone quiet the warning is the whole story: a freshness line
+   beside it ("read 3 days ago, reads every 15 minutes") would only argue with it. *@
+@if (tier is null)
+{
+    <Alert Tone="AlertTone.Warn" Block="true">
+        <span><b>The gateway no longer reports this service tier.</b> What is shown is what it last reported. An administrator can check the gateway's list of service tiers.</span>
+    </Alert>
+}
+else if (tier.NeedsAttention(now))
+{
+    <Alert Tone="AlertTone.Warn" Block="true">
+        <span>
+            <b><OnPremisesTierState Row="Row" />.</b>
+            What is shown is what it last reported, so the version and apps may have changed since.
+            @if (tier.IsGatewayOffline(now))
+            {
+                <text> Ask the customer's IT to check that the AL Workbench gateway service is running on @tier.Machine's network.</text>
+            }
+            else if (tier.NoLongerReportedSince is not null)
+            {
+                <text> The customer's IT may have taken it out of the gateway's settings file.</text>
+            }
+            else
+            {
+                <text> The gateway is connected but can't read the service tier. Ask the customer's IT to check that the server is running.</text>
+            }
+            @if (CanSeeGateway)
+            {
+                @(" ")<a href="@GatewayHref(tier)">Open the gateway</a><text>.</text>
+            }
+        </span>
+    </Alert>
+}
+else
+{
+    <div class="freshness">
+        <Icon Name="server" Width="15" Height="15" Css="freshness__icon" />
+        <span class="freshness__text">
+            @if (tier.ReadAt is { } read)
+            {
+                <text>Read from the service tier by the on-premises gateway <span class="freshness__age"><Timestamp Value="@read" Relative="true" /></span>. The gateway reads it every 15 minutes.</text>
+            }
+            else
+            {
+                <text>The on-premises gateway hasn't read this service tier yet. It reads it every 15 minutes.</text>
+            }
+        </span>
+    </div>
+}
+
+<div class="meta-row">
+    <span class="meta-item"><span class="meta-item__label">Type</span><span class="meta-item__value">@(tier?.EnvironmentLabel ?? Row.EnvironmentType)</span></span>
+    <span class="meta-item"><span class="meta-item__label">BC version</span><span class="meta-item__value meta-item__value--mono">@(Row.Version ?? "—")</span></span>
+    <span class="meta-item"><span class="meta-item__label">Server</span><span class="meta-item__value">@(tier?.Machine ?? "—")</span></span>
+    <span class="meta-item"><span class="meta-item__label">Tenant</span><span class="meta-item__value">@TenantText(tier)</span></span>
+    <span class="meta-item"><span class="meta-item__label">Delivery window</span><span class="meta-item__value">@DeliveryWindow</span></span>
+    <span class="meta-item"><span class="meta-item__label">Apps installed</span><span class="meta-item__value">@(Apps is { Count: > 0 } a ? a.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : "—")</span></span>
+    <span class="meta-item"><span class="meta-item__label">Licence expires</span><span class="meta-item__value">@(tier is null ? "—" : LicenceText(tier))</span></span>
+</div>
+
+@* A licence that runs out stops everyone signing in, so a month ahead it is said above
+   the tabs, on every tab, with the button that fixes it. While a new licence is being
+   imported the warning would only argue with the card below, so it says that instead. *@
+@if (Licence?.LastUpload is { State: LicenceImportState.Waiting or LicenceImportState.Running })
+{
+    <Alert Tone="AlertTone.Info" Block="true">
+        <span>A new licence is being imported. The Licence card below shows how it goes.</span>
+    </Alert>
+}
+else if (tier?.LicenceExpiresOn is { } expiresOn && expiresOn.DayNumber - Today.DayNumber <= OnPremisesLicenceService.ExpiryWarningDays)
+{
+    var daysLeft = expiresOn.DayNumber - Today.DayNumber;
+    <Alert Tone="@(daysLeft <= 0 ? AlertTone.Danger : AlertTone.Warn)" Block="true">
+        <div class="onprem__expiry">
+            <span>
+                <b>@(daysLeft <= 0
+                    ? $"The Business Central licence expired on {LicenceDate(expiresOn)}."
+                    : $"The Business Central licence expires on {LicenceDate(expiresOn)}, in {(daysLeft == 1 ? "1 day" : $"{daysLeft} days")}.")</b>
+                @(daysLeft <= 0 ? " Nobody can sign in to Business Central until a new one is imported." : "")
+                @if (CanManage)
+                {
+                    <text> Ask the customer for their new licence file, then import it here.</text>
+                }
+                else
+                {
+                    <text> Ask the customer for their new licence file. Someone who manages this Solution can import it here.</text>
+                }
+            </span>
+            @if (CanManage)
+            {
+                @ImportButton
+            }
+        </div>
+    </Alert>
+}
+
+}
+else if (ShowSettings)
+{
+    <div class="card">
+        <div class="card__head">
+            <div>
+                <h2 class="card__title onprem__counted">
+                    Server settings
+                    @if (Settings is { Shared: true, Settings.Count: > 0 })
+                    {
+                        <span class="badge">@Settings.Settings.Count</span>
+                    }
+                </h2>
+                @if (Settings is { Shared: true, Settings.Count: > 0 })
+                {
+                    <p class="card__sub">Passwords and keys are hidden.</p>
+                }
+            </div>
+            @if (Settings is { Shared: true, Settings.Count: > 0 })
+            {
+                <span class="search onprem__filter">
+                    <Icon Name="search" Width="15" Height="15" Css="search__icon" />
+                    <input class="input" type="search" placeholder="Filter settings..."
+                           aria-label="Filter settings" data-page-search aria-keyshortcuts="F3" title="Filter settings (F3)"
+                           @bind="_settingsFilter" @bind:event="oninput" />
+                </span>
+            }
+        </div>
+        @if (Settings is null)
+        {
+            <div class="card__body"><LoadingBlock Text="Loading the server settings..." /></div>
+        }
+        else if (!Settings.Shared)
+        {
+            @* The one place a caption earns its keep: the reader cannot tell why the list
+               is empty, and the fix is the customer's IT's. *@
+            <EmptyState Icon="settings" Title="The server settings aren't shared">
+                <Text>The customer's IT can share them by adding server_settings to this service tier in the gateway's settings file.</Text>
+            </EmptyState>
+        }
+        else if (Settings.Settings.Count == 0)
+        {
+            <EmptyState Icon="settings" Title="No settings read yet">
+                <Text>They appear here after the gateway's next reading.</Text>
+            </EmptyState>
+        }
+        else if (FilteredSettings is { Count: 0 })
+        {
+            <EmptyState Icon="search-x" Title="No settings match" Quiet="true">
+                <Text>Nothing is called or set to "@_settingsFilter".</Text>
+            </EmptyState>
+        }
+        else
+        {
+            <table class="data-table">
+                <thead>
+                    <tr><th scope="col">Setting</th><th scope="col">Value</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var setting in FilteredSettings)
+                    {
+                        <tr>
+                            <td>@setting.Key</td>
+                            <td class="onprem__setting-value">
+                                @if (setting.Withheld)
+                                {
+                                    <span class="u-muted">Hidden</span>
+                                }
+                                else if (string.IsNullOrEmpty(setting.Value))
+                                {
+                                    <span class="u-muted">Empty</span>
+                                }
+                                else
+                                {
+                                    @setting.Value
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+else if (ShowSessions)
+{
+    <div class="card">
+        <div class="card__head">
+            <div>
+                <h2 class="card__title onprem__counted">
+                    Signed in
+                    @if (Sessions?.Users is { Count: > 0 } named)
+                    {
+                        <span class="badge">@named.Count</span>
+                    }
+                </h2>
+                @if (Sessions?.Count is { } open)
+                {
+                    <p class="card__sub">@open @(open == 1 ? "open session" : "open sessions") at the last reading.</p>
+                }
+            </div>
+        </div>
+        @if (Sessions is null)
+        {
+            <div class="card__body"><LoadingBlock Text="Loading who is signed in..." /></div>
+        }
+        else if (Sessions.Users is null && Sessions.Count is null)
+        {
+            <EmptyState Icon="users" Title="Sessions weren't read">
+                <Text>The gateway didn't count the sessions on this tenant at its last reading.</Text>
+            </EmptyState>
+        }
+        else if (Sessions.Users is null)
+        {
+            @* Why the names are missing, and whose call it is. *@
+            <EmptyState Icon="users" Title="Who is signed in isn't shared">
+                <Text>The customer's IT can share it by adding session_users to this service tier in the gateway's settings file.</Text>
+            </EmptyState>
+        }
+        else if (Sessions.Users.Count == 0)
+        {
+            <EmptyState Icon="user-x" Title="Nobody is signed in" Quiet="true" />
+        }
+        else
+        {
+            <table class="data-table">
+                <thead>
+                    <tr><th scope="col">User</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var user in Sessions.Users)
+                    {
+                        <tr><td>@user</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+else if (!ShowApps)
+{
+    <div class="card">
+        <div class="card__head">
+            <div>
+                <h2 class="card__title">Service tier</h2>
+            </div>
+        </div>
+        @* Why restart and stop are held back, said once and before the buttons rather than
+           under one of them: it is the first thing someone with a stuck customer needs. *@
+        @if (tier is not null && TierActions is { CanManage: true, SharedRefusal: { } sharedRefusal })
+        {
+            <div class="card__body onprem__shared">
+                <Alert Tone="AlertTone.Warn"><span>@sharedRefusal</span></Alert>
+            </div>
+        }
+        <div class="card__body">
+            @if (tier is null)
+            {
+                <p class="u-muted">The gateway no longer reports this service tier, so it can't be restarted from here. Ask the customer's IT to check the gateway.</p>
+            }
+            else
+            {
+                <div class="kv-grid">
+                    <span class="meta-item"><span class="meta-item__label">Server</span><span class="meta-item__value">@tier.Machine</span></span>
+                    <span class="meta-item"><span class="meta-item__label">Instance</span><span class="meta-item__value">@tier.InstanceName</span></span>
+                    <span class="meta-item"><span class="meta-item__label">Tenant</span><span class="meta-item__value">@TenantText(tier)</span></span>
+                    <span class="meta-item"><span class="meta-item__label">State</span><span class="meta-item__value">@StateText(now)</span></span>
+                    <span class="meta-item"><span class="meta-item__label">Database</span><span class="meta-item__value">@(tier.Database ?? "Not read yet")</span></span>
+                    <span class="meta-item"><span class="meta-item__label">Open sessions</span><span class="meta-item__value">@(tier.SessionCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "Not read")</span></span>
+                    <span class="meta-item"><span class="meta-item__label">Gateway</span><span class="meta-item__value">@tier.GatewayName</span></span>
+                    <span class="meta-item"><span class="meta-item__label">Delivery window</span><span class="meta-item__value">@DeliveryWindow</span></span>
+                </div>
+                @if (tier.ReadError is { } error)
+                {
+                    <FieldError Class="env-detail__later">The gateway couldn't read the service tier last time: @error</FieldError>
+                }
+            }
+        </div>
+        @if (tier is not null && TierActions is { } view)
+        {
+            <div class="card__body onprem__actions">
+                @if (view.Latest is { } last)
+                {
+                    <div class="onprem__upload-line">
+                        <StatusPill Tone="@LastTone(last)">@LastWord(last)</StatusPill>
+                        <span>
+                            @ALDevToolbox.Components.Shared.EnvironmentActivityFeed.Headline(last)
+                            <span class="u-muted">by @last.RequestedByName <Timestamp Value="@last.RequestedAt" Relative="true" /></span>
+                        </span>
+                    </div>
+                    @if (last.TierProgress == ServiceTierProgress.Waiting)
+                    {
+                        <p class="u-muted onprem__upload-detail">If this doesn't change within a few minutes, the gateway may be offline.</p>
+                    }
+                    else if (last.TierProgress == ServiceTierProgress.Running)
+                    {
+                        <p class="u-muted onprem__upload-detail">This usually takes a minute or two.</p>
+                    }
+                    else if (last.Outcome is { } outcome && last.Status == ALDevToolbox.Domain.Entities.ObjectExplorer.UpgradeActionStatus.Failed)
+                    {
+                        <FieldError Class="onprem__upload-detail" Message="@outcome" />
+                    }
+                    else if (last.Outcome is { } done)
+                    {
+                        <p class="onprem__upload-detail onprem__upload-note">@done</p>
+                    }
+                }
+                @foreach (var booking in view.Booked ?? [])
+                {
+                    <div class="onprem__upload-line">
+                        <StatusPill Tone="queued">Booked</StatusPill>
+                        <span>
+                            @(booking.Action == ServiceTierAction.RestartAll ? "Restart of every service tier on the database" : $"Restart of {view.TierName}")
+                            at <Timestamp Value="@booking.RunAt" />
+                            <span class="u-muted">by @booking.BookedBy</span>
+                        </span>
+                        @if (view.CanManage)
+                        {
+                            <span class="onprem__booking-actions">
+                                <button type="button" class="btn btn--sm @(BookingBusy == booking.Id ? "btn--loading" : "")"
+                                        disabled="@(BookingBusy is not null || view.InFlight)" @onclick="() => OnRunBooking.InvokeAsync(booking.Id)">Run now</button>
+                                <button type="button" class="btn btn--sm" disabled="@(BookingBusy is not null)"
+                                        @onclick="() => OnCancelBooking.InvokeAsync(booking.Id)">Cancel booking</button>
+                            </span>
+                        }
+                    </div>
+                }
+                @if (view.CanManage)
+                {
+                    // Every action on one row: restart (or start) first, the one a consultant
+                    // whose customer says Business Central is stuck came for.
+                    var lead = Lead(view);
+                    var others = view.Choices.Where(c => c.Action != lead?.Action).ToList();
+                    var stop = others.FirstOrDefault(c => c.Action == ServiceTierAction.Stop);
+                    var rest = (lead is null ? others : others.Prepend(lead)).Where(c => c.Action != ServiceTierAction.Stop).ToList();
+                    @if (view.Choices.Count > 0)
+                    {
+                        <div class="onprem__action-row">
+                            @foreach (var choice in rest)
+                            {
+                                @TierButton(choice, view)
+                            }
+                            @if (view.Booked is not { Count: > 0 })
+                            {
+                                <button type="button" class="btn btn--sm"
+                                        disabled="@(view.BookingUnavailable is not null || TierActionBusy is not null)"
+                                        @onclick="() => OnBookRestart.InvokeAsync()">
+                                    <Icon Name="clock" Width="14" Height="14" />
+                                    <span class="btn__label">Restart later...</span>
+                                </button>
+                            }
+                            @* Stop last and set apart: it is the one that leaves people unable
+                               to work until someone acts again. *@
+                            @if (stop is not null)
+                            {
+                                @if (rest.Count > 0)
+                                {
+                                    <span class="onprem__action-sep" aria-hidden="true"></span>
+                                }
+                                @TierButton(stop, view)
+                            }
+                        </div>
+                    }
+                    @* Why a button is greyed out, once per reason rather than once per button:
+                       when the gateway is offline every one of them says the same thing. The
+                       shared-tier reason is said above the facts instead (an empty reason). *@
+                    @if (!view.InFlight)
+                    {
+                        @foreach (var reason in view.Choices.Select(c => c.Unavailable).Where(r => !string.IsNullOrEmpty(r)).Distinct())
+                        {
+                            <p class="u-muted onprem__upload-detail">@reason</p>
+                        }
+                    }
+                }
+                else
+                {
+                    <p class="u-muted onprem__upload-detail">Only people who manage this Solution can restart, stop or start the service tier. Ask someone who manages this Solution, or an Admin.</p>
+                }
+                @if (view.Latest is not null && !string.IsNullOrEmpty(HistoryHref))
+                {
+                    <p class="onprem__upload-detail"><a href="@HistoryHref">Workbench history</a></p>
+                }
+            </div>
+        }
+    </div>
+
+    @* The licence: what the tier runs, the last upload, and the one action. An outline
+       button - nothing on this page is the primary action. *@
+    <div class="card">
+        <div class="card__head">
+            <div>
+                <h2 class="card__title">Licence</h2>
+            </div>
+        </div>
+        @if (LicenceError is { } licenceError)
+        {
+            <div class="card__body"><FieldError Message="@licenceError" /></div>
+        }
+        else if (Licence is null)
+        {
+            <div class="card__body"><LoadingBlock Text="Loading the licence..." /></div>
+        }
+        else
+        {
+            @if (Licence.Installed is not { } installed)
+            {
+                <EmptyState Icon="key-round" Title="No licence read yet">
+                    <Text>It appears here after the gateway's next reading.</Text>
+                </EmptyState>
+            }
+            else
+            {
+                <div class="card__body">
+                    <div class="kv-grid">
+                        <span class="meta-item"><span class="meta-item__label">Licensed to</span><span class="meta-item__value">@(installed.Licensee ?? "Not stated")</span></span>
+                        <span class="meta-item"><span class="meta-item__label">Expires</span><span class="meta-item__value">@LicenceText(tier!)</span></span>
+                        <span class="meta-item"><span class="meta-item__label">Serial number</span><span class="meta-item__value meta-item__value--mono">@(installed.SerialNumber ?? "Not stated")</span></span>
+                        <span class="meta-item"><span class="meta-item__label">Read</span><span class="meta-item__value"><Timestamp Value="@installed.ReadAt" Relative="true" /></span></span>
+                    </div>
+                    @if (installed.ParseProblems is { } problems)
+                    {
+                        <p class="u-muted onprem__note">Some of the licence could not be read: @problems</p>
+                    }
+                    @if (installed.Ranges.Count > 0)
+                    {
+                        <details class="onprem__ranges">
+                            <summary>Object ranges (@installed.Ranges.Count.ToString(System.Globalization.CultureInfo.InvariantCulture))</summary>
+                            <table class="data-table">
+                                <thead>
+                                    <tr><th scope="col">Object type</th><th scope="col">From</th><th scope="col">To</th></tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var range in installed.Ranges)
+                                    {
+                                        <tr>
+                                            <td>@range.ObjectType</td>
+                                            <td class="u-num">@range.FromId</td>
+                                            <td class="u-num">@range.ToId</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </details>
+                    }
+                </div>
+            }
+            <div class="card__body onprem__upload">
+                @if (Licence.LastUpload is { } upload)
+                {
+                    <p class="onprem__upload-line">
+                        <StatusPill Tone="@UploadTone(upload.State)">@UploadWord(upload.State)</StatusPill>
+                        <span>
+                            Last upload:
+                            @if (Licence.CanManage)
+                            {
+                                <a href="@($"/licences/{upload.Id}/file")" download>@upload.FileName</a>
+                            }
+                            else
+                            {
+                                <span>@upload.FileName</span>
+                            }
+                            by @(upload.UploadedBy ?? "a former member") <Timestamp Value="@upload.UploadedAt" Relative="true" />,
+                            into @upload.Where.
+                        </span>
+                    </p>
+                    @if (upload.State is LicenceImportState.Waiting)
+                    {
+                        <p class="u-muted onprem__upload-detail">If this doesn't change within a few minutes, the gateway may be offline.</p>
+                    }
+                    else if (upload.State is LicenceImportState.Running)
+                    {
+                        <p class="u-muted onprem__upload-detail">This usually takes a minute.</p>
+                    }
+                    else if (upload.Message is { } message && upload.State is LicenceImportState.Failed)
+                    {
+                        <FieldError Class="onprem__upload-detail" Message="@message" />
+                    }
+                    else if (upload.Message is { } note)
+                    {
+                        <p class="onprem__upload-detail onprem__upload-note">@note</p>
+                    }
+                }
+                else
+                {
+                    <p class="u-muted onprem__upload-line">No licence has been uploaded here yet.</p>
+                }
+                @if (!Licence.CanManage)
+                {
+                    <p class="u-muted onprem__upload-detail">Only people who manage this Solution can import a licence.</p>
+                }
+                else if (tier is not null)
+                {
+                    <div class="onprem__action-row">@ImportButton</div>
+                }
+            </div>
+        }
+    </div>
+}
+else
+{
+    <div class="card">
+        <div class="card__head">
+            <div>
+                <h2 class="card__title">Installed apps</h2>
+                @if (tier is { Multitenant: true })
+                {
+                    <p class="card__sub">In tenant @tier.TenantId.</p>
+                }
+            </div>
+            @if (CanManage && tier is not null && OnUploadApps.HasDelegate)
+            {
+                <button type="button" class="btn btn--sm @(UploadingApps ? "btn--loading" : "")" disabled="@UploadingApps" @onclick="OnUploadApps">
+                    <Icon Name="upload" Width="14" Height="14" />
+                    <span>Upload apps</span>
+                </button>
+            }
+        </div>
+        @if (Apps is null)
+        {
+            <div class="card__body"><LoadingBlock Text="Loading installed apps..." /></div>
+        }
+        else if (Apps.Count == 0)
+        {
+            <EmptyState Icon="package" Title="No apps reported yet">
+                <Text>They appear here after the gateway's next reading.</Text>
+            </EmptyState>
+        }
+        else
+        {
+            <table class="data-table">
+                <thead>
+                    <tr><th scope="col">App</th><th scope="col">Publisher</th><th scope="col">Version</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var app in Apps)
+                    {
+                        <tr>
+                            <td>@app.Name</td>
+                            <td class="u-muted">@app.Publisher</td>
+                            <td class="u-num">@app.Version</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+
+@code {
+    /// <summary>The environment, from the fleet; <see cref="UpgradeFleetRow.IsOnPremises"/> is true.</summary>
+    [Parameter, EditorRequired] public UpgradeFleetRow Row { get; set; } = default!;
+
+    /// <summary>
+    /// True for the part above the page's tabs (how fresh the facts are, the gateway's
+    /// state, the meta row); false for the open tab's card.
+    /// </summary>
+    [Parameter] public bool Head { get; set; }
+
+    /// <summary>True on the Apps tab; Overview otherwise.</summary>
+    [Parameter] public bool ShowApps { get; set; }
+
+    /// <summary>True on the Server settings tab.</summary>
+    [Parameter] public bool ShowSettings { get; set; }
+
+    /// <summary>True on the Sessions tab: who is signed in instead of the service tier.</summary>
+    [Parameter] public bool ShowSessions { get; set; }
+
+    /// <summary>Who is signed in on the tenant; null while it is read.</summary>
+    [Parameter] public OnPremisesSessionsView? Sessions { get; set; }
+
+    /// <summary>The tier's server settings; null while they are read.</summary>
+    [Parameter] public ServerSettingsView? Settings { get; set; }
+
+    private string _settingsFilter = string.Empty;
+
+    /// <summary>The settings whose key or value holds the filter text.</summary>
+    private List<ServerSettingRow> FilteredSettings => Settings is null ? [] : Settings.Settings
+        .Where(s => _settingsFilter.Length == 0
+                    || s.Key.Contains(_settingsFilter.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || (s.Value?.Contains(_settingsFilter.Trim(), StringComparison.OrdinalIgnoreCase) ?? false))
+        .ToList();
+
+    /// <summary>The installed-apps mirror; null while it is read.</summary>
+    [Parameter] public List<InstalledAppRow>? Apps { get; set; }
+
+    /// <summary>The delivery window, worded as the page words it.</summary>
+    [Parameter] public string DeliveryWindow { get; set; } = "Any time";
+
+    /// <summary>True for an Admin, who may open the gateway's own page.</summary>
+    [Parameter] public bool CanSeeGateway { get; set; }
+
+    /// <summary>The licence card's content; null while it is read. Only read on the Overview tab.</summary>
+    [Parameter] public OnPremisesLicenceView? Licence { get; set; }
+
+    /// <summary>Why the licence could not be read, when it could not.</summary>
+    [Parameter] public string? LicenceError { get; set; }
+
+    /// <summary>True for someone who manages the Solution: they may upload a licence.</summary>
+    [Parameter] public bool CanManage { get; set; }
+
+    /// <summary>True while an upload is being sent.</summary>
+    [Parameter] public bool UploadingLicence { get; set; }
+
+    /// <summary>Opens the upload dialog.</summary>
+    [Parameter] public EventCallback OnUploadLicence { get; set; }
+
+    /// <summary>The service tier actions (#1371); null while they are read, or when there are none to offer.</summary>
+    [Parameter] public ServiceTierActionsView? TierActions { get; set; }
+
+    /// <summary>The action being sent, while it is; null otherwise.</summary>
+    [Parameter] public ServiceTierAction? TierActionBusy { get; set; }
+
+    /// <summary>Opens the confirmation for an action.</summary>
+    [Parameter] public EventCallback<ServiceTierAction> OnTierAction { get; set; }
+
+    /// <summary>Opens the form that books a restart for later (#1788).</summary>
+    [Parameter] public EventCallback OnBookRestart { get; set; }
+
+    /// <summary>Sends a booked restart now.</summary>
+    [Parameter] public EventCallback<int> OnRunBooking { get; set; }
+
+    /// <summary>Cancels a booked restart.</summary>
+    [Parameter] public EventCallback<int> OnCancelBooking { get; set; }
+
+    /// <summary>The booked restart being run or cancelled; null when none is.</summary>
+    [Parameter] public int? BookingBusy { get; set; }
+
+    /// <summary>The Workbench history tab's address.</summary>
+    [Parameter] public string? HistoryHref { get; set; }
+
+    /// <summary>Opens the upload of apps another company sent (#1786); the button shows only when set and the person manages the Solution.</summary>
+    [Parameter] public EventCallback OnUploadApps { get; set; }
+
+    /// <summary>True while an upload is being sent.</summary>
+    [Parameter] public bool UploadingApps { get; set; }
+
+    /// <summary>
+    /// The tier's state: the inventory's word, unless an action finished since the inventory
+    /// last read the tier, which then says what it left the tier in.
+    /// </summary>
+    private string StateText(DateTime now) => TierActions is { StateFromAction: true, State: { } state }
+        ? state
+        : FleetRowState.StatusWord(Row, now);
+
+    /// <summary>The action that leads the row: restart a tier that runs, start one that is stopped.</summary>
+    private static ServiceTierActionChoice? Lead(ServiceTierActionsView view) =>
+        view.Choices.FirstOrDefault(c => c.Action == ServiceTierAction.Restart)
+        ?? view.Choices.FirstOrDefault(c => c.Action == ServiceTierAction.Start);
+
+    private RenderFragment TierButton(ServiceTierActionChoice choice, ServiceTierActionsView view) =>
+        @<button type="button" class="btn btn--sm @(TierActionBusy == choice.Action ? "btn--loading" : "")"
+                 disabled="@(choice.Unavailable is not null || view.InFlight || TierActionBusy is not null)"
+                 @onclick="() => OnTierAction.InvokeAsync(choice.Action)">
+            <Icon Name="@ActionIcon(choice.Action)" Width="14" Height="14" />
+            <span class="btn__label">@ActionLabel(choice.Action, view)</span>
+        </button>;
+
+    private static string ActionIcon(ServiceTierAction action) => action switch
+    {
+        ServiceTierAction.Start => "circle-play",
+        ServiceTierAction.Stop => "circle-stop",
+        _ => "rotate-cw",
+    };
+
+    private string ActionLabel(ServiceTierAction action, ServiceTierActionsView view) => TierActionBusy == action
+        ? "Sending"
+        : action switch
+        {
+            ServiceTierAction.RestartAll => $"{ServiceTierActionDialog.RestartAllLabel(view.GroupTierCount)}...",
+            ServiceTierAction.Stop => "Stop service tier...",
+            ServiceTierAction.Start => "Start service tier...",
+            _ => "Restart service tier...",
+        };
+
+    private static string LastTone(ALDevToolbox.Services.ObjectExplorer.Bc.UpgradeActionRow last) => last.TierProgress switch
+    {
+        ServiceTierProgress.Running => "running",
+        ServiceTierProgress.Waiting => "queued",
+        _ => last.Status == ALDevToolbox.Domain.Entities.ObjectExplorer.UpgradeActionStatus.Failed ? "danger" : "success",
+    };
+
+    private static string LastWord(ALDevToolbox.Services.ObjectExplorer.Bc.UpgradeActionRow last) => last.TierProgress switch
+    {
+        ServiceTierProgress.Running => "Running",
+        ServiceTierProgress.Waiting => "Waiting",
+        _ => last.Status == ALDevToolbox.Domain.Entities.ObjectExplorer.UpgradeActionStatus.Failed ? "Didn't work" : "Done",
+    };
+
+    /// <summary>Today on the customer's calendar, which is when a licence runs out.</summary>
+    private DateOnly Today => OnPremisesLicenceService.TodayFor(Clock.GetUtcNow(), Row.TimeZone);
+
+    private static string LicenceDate(DateOnly date) =>
+        ALDevToolbox.Components.Pages.Admin.Administration.GatewayStatusText.LicenceDate(date);
+
+    /// <summary>
+    /// The one way to import a licence, in the expiry warning and on the Licence card. An
+    /// outline button: nothing on this page is the primary action.
+    /// </summary>
+    private RenderFragment ImportButton => @<button type="button" class="btn btn--sm @(UploadingLicence ? "btn--loading" : "")"
+                                                    @onclick="OnUploadLicence" disabled="@UploadingLicence">
+        <Icon Name="upload" Width="14" Height="14" />
+        <span class="btn__label">@(UploadingLicence ? "Sending the licence" : "Import licence...")</span>
+    </button>;
+
+    private static string UploadTone(LicenceImportState state) => state switch
+    {
+        LicenceImportState.Imported => "success",
+        LicenceImportState.ImportedWithProblems => "warn",
+        LicenceImportState.Unknown => "warn",
+        LicenceImportState.Failed => "danger",
+        LicenceImportState.Running => "running",
+        _ => "queued",
+    };
+
+    private static string UploadWord(LicenceImportState state) => state switch
+    {
+        LicenceImportState.Imported => "Imported",
+        LicenceImportState.ImportedWithProblems => "Imported, with problems",
+        LicenceImportState.Failed => "Not imported",
+        LicenceImportState.Unknown => "Not known",
+        LicenceImportState.Running => "Importing",
+        _ => "Waiting",
+    };
+
+    private static string GatewayHref(OnPremisesTierFacts tier) =>
+        $"/admin/administration/gateways/{tier.GatewayId.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+
+    /// <summary>A single-tenant server's one tenant is "default" in BC; the page says what that means.</summary>
+    private static string TenantText(OnPremisesTierFacts? tier) =>
+        tier is null ? "—" : tier.Multitenant == true ? tier.TenantId : "Single tenant";
+
+    /// <summary>
+    /// The expiry date alone: how soon it is, or that it has passed, is the warning above
+    /// the tabs, which a narrow column would otherwise cut off.
+    /// </summary>
+    private static string LicenceText(OnPremisesTierFacts tier) =>
+        tier.LicenceExpiresOn is { } expires ? LicenceDate(expires)
+        : tier.Licensee is null ? "Not read yet" : "No expiry date";
+}

@@ -192,6 +192,11 @@ public sealed class IgnoreQueryFiltersBaselineTests
         {
             ["ListAsync"] = 1,
         },
+        ["ALDevToolbox/Services/Gateways/GatewayService.cs"] = new()
+        {
+            ["FindCredentialAsync"] = 1,
+            ["RegisterAsync"] = 1,
+        },
         ["ALDevToolbox/Services/GitHub/GitHubConnectionService.cs"] = new()
         {
             ["ConnectAsync"] = 1,

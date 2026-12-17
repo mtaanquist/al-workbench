@@ -21,6 +21,12 @@ public enum NotificationCategory
     Solutions,
     /// <summary>A Sealed link someone sent was opened, or locked after wrong passphrases.</summary>
     SealedLinks,
+
+    /// <summary>
+    /// An on-premises gateway goes offline, or comes back. Sent to the organisation's
+    /// Admins only. See <c>.design/on-prem-gateway.md</c>, "Online and offline".
+    /// </summary>
+    Gateways,
 }
 
 /// <summary>
@@ -37,6 +43,7 @@ public static class NotificationCategories
         NotificationCategory.Upgrades => "Upgrades",
         NotificationCategory.Solutions => "Solutions you follow",
         NotificationCategory.SealedLinks => "Sealed links you send",
+        NotificationCategory.Gateways => "Gateways",
         _ => category.ToString(),
     };
 }

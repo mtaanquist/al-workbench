@@ -54,6 +54,12 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
                 .AddInterceptors(_db.CommandTracker));
         _ctx.Services.AddScoped<ProjectAccess>();
         _ctx.Services.AddScoped<UpgradeFleetService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesEnvironmentService>();
+        _ctx.Services.AddSingleton(new ALDevToolbox.Services.Gateways.GatewayCommandSignal());
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Gateways.GatewayCommandService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesLicenceService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesTierActionService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesAppUploadService>();
         _ctx.Services.AddScoped<UpgradeActionService>();
         _ctx.Services.AddScoped<ProjectConnectionService>();
         _ctx.Services.AddSingleton<IBcAdminClient>(_admin);
@@ -68,6 +74,7 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
         _ctx.Services.AddSingleton(new EnvironmentRefreshQueue());
         // Scheduled installs lists the deployment pipelines' bookings too (#1097).
         _ctx.Services.AddScoped<IDeliveryTokenSource>(sp => sp.GetRequiredService<ProjectConnectionService>());
+        _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Delivery.DeliveryTargetFactory>();
         _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Delivery.DeliveryService>();
         _ctx.Services.AddSingleton(new ALDevToolbox.Services.ObjectExplorer.Delivery.DeliveryQueue());
         TestDb.AddToolServices(_ctx.Services);
@@ -1040,6 +1047,39 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
 
         // The filter re-renders on its own turn, so the narrowed list is waited for.
         cut.WaitForAssertion(() => Sources().Should().Equal("Continia Core / AppSource"));
+    }
+
+    [Fact]
+    public async Task An_on_premises_service_tier_has_its_own_tabs_and_never_asks_business_central_online()
+    {
+        var (projectId, envId) = await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjects.Where(p => p.Id == projectId)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.HostingType, ProjectHostingType.OurCloud));
+            await ctx.OeProjectEnvironments.Where(e => e.Id == envId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Kind, OeEnvironmentKind.OnPremises).SetProperty(e => e.TenantId, "default"));
+        }
+
+        var cut = Render(envId);
+        cut.FindAll(".header-tab").Select(t => t.TextContent).Should().Equal("Overview", "Apps", "Sessions", "Server settings", "Workbench history");
+        cut.FindAll(".tag").Select(t => t.TextContent).Should().Contain("On-premises");
+        cut.FindAll("button").Should().NotContain(b => b.TextContent.Contains("Copy"), "a service tier cannot be copied from here");
+        // No gateway reports this tier, so its last state is not vouched for in green.
+        var pill = cut.Find(".status-pill");
+        pill.TextContent.Trim().Should().StartWith("Last seen");
+        pill.ClassList.Should().Contain("status-pill--muted");
+
+        // A tier whose gateway does not share its settings says who can change that.
+        Render(envId, "settings").Markup.Should().Contain("The server settings aren't shared");
+        // Its Sessions tab is the gateway's report, and asks Business Central online nothing.
+        Render(envId, "sessions").Markup.Should().Contain("Sessions weren't read");
+
+        // An address naming Business Central online's live tabs lands on Overview.
+        Render(envId, "operations");
+        _ctx.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>().Uri
+            .Should().EndWith($"/environments/{envId}");
+        _admin.Reads.Should().Be(0, "nothing on an on-premises page reads Business Central online");
     }
 
     [Fact]

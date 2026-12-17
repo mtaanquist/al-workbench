@@ -10,7 +10,11 @@
 FROM mcr.microsoft.com/dotnet/sdk@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c AS build
 WORKDIR /src
 
+# Restore from the project files alone so the layer survives source edits. The
+# app references the gateway contracts project (.design/on-prem-gateway.md), so
+# its csproj has to be here too or the restore cannot resolve the reference.
 COPY ALDevToolbox/ALDevToolbox.csproj ALDevToolbox/
+COPY ALWorkbench.Gateway.Contracts/ALWorkbench.Gateway.Contracts.csproj ALWorkbench.Gateway.Contracts/
 RUN dotnet restore ALDevToolbox/ALDevToolbox.csproj
 
 COPY . ./
@@ -21,8 +25,14 @@ COPY . ./
 # An unstamped image simply shows no version - see Services/BuildInfo.
 ARG RELEASE_VERSION=
 ARG RELEASE_DATE=
+# The on-premises gateway published for the same release (#1363): its SHA-256 and
+# whether it was signed, shown on the Gateways page beside the download link. Empty
+# outside release.yml, like the two above - see Services/Gateways/GatewayBuild.
+ARG GATEWAY_SHA256=
+ARG GATEWAY_SIGNED=
 RUN dotnet publish ALDevToolbox/ALDevToolbox.csproj -c Release -o /app /p:UseAppHost=false \
-    -p:ReleaseVersion="$RELEASE_VERSION" -p:ReleaseDate="$RELEASE_DATE"
+    -p:ReleaseVersion="$RELEASE_VERSION" -p:ReleaseDate="$RELEASE_DATE" \
+    -p:GatewaySha256="$GATEWAY_SHA256" -p:GatewaySigned="$GATEWAY_SIGNED"
 
 # ---- Runtime stage ----
 # mcr.microsoft.com/dotnet/aspnet:10.0

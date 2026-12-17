@@ -107,7 +107,10 @@ public sealed class UpgradeActionService
         // The environment has to belong to the project the gate was checked against —
         // otherwise a request could name someone else's environment with a project it is
         // allowed to act on.
+        // Online only: platform updates are Microsoft's, and an on-premises service tier
+        // has none to move or start.
         var exists = await _db.OeProjectEnvironments.AsNoTracking()
+            .Where(EnvironmentQueries.Online)
             .AnyAsync(e => e.Id == environmentId && e.ProjectId == projectId, ct);
         if (!exists)
         {
@@ -298,6 +301,17 @@ public sealed class UpgradeActionService
                 ["Action"] = "That scheduled action no longer exists.",
             });
 
+        // A booked restart, stop or start of an on-premises service tier is called off on its
+        // environment's page, which takes the tier lock the sender takes; cancelling it here
+        // could race the send and be overwritten.
+        if (IsServiceTierAction(action.Kind))
+        {
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                ["Action"] = "Cancel a booked service tier action on its environment's page.",
+            });
+        }
+
         // The gate matches the one that made the booking: an app install (an upload or an
         // AppSource update) is a manager's write, the platform-update moves are the update
         // team's. Whoever may book it may call it off.
@@ -427,8 +441,18 @@ public sealed class UpgradeActionService
             .Take(FeedLimit)
             .Select(ToRow)
             .ToListAsync(ct);
+        // A service tier action on an on-premises tier is a gateway command; how it went is
+        // read from there (#1371).
+        rows = await Gateways.ServiceTierActionOutcome.ApplyAsync(_db, rows, ct);
+        // So is an app uploaded by hand to an on-premises tier (#1786).
+        rows = await Gateways.OnPremisesUploadResult.ApplyAsync(_db, rows, ct);
         return await WithWhatTheyWaitForAsync(projectId, environmentId, rows, ct);
     }
+
+    /// <summary>The kinds that are service tier actions on an on-premises environment, carried by a gateway command (#1371).</summary>
+    public static bool IsServiceTierAction(UpgradeActionKind kind) =>
+        kind is UpgradeActionKind.RestartServiceTier or UpgradeActionKind.RestartServiceTiers
+            or UpgradeActionKind.StopServiceTier or UpgradeActionKind.StartServiceTier;
 
     /// <summary>
     /// Every action still waiting to fire across the projects this caller can see — what
@@ -562,7 +586,7 @@ public sealed class UpgradeActionService
             a.CancelledBy, a.CancelledAt, a.TargetVersion,
             a.UpgradeId, a.Upgrade != null ? a.Upgrade.Name : null, a.PackageFileName, a.BatchId, a.BatchOrder,
             a.AppName, a.Kind == UpgradeActionKind.UpdateApp ? a.BcAppId : null, a.PrerequisiteAppIds,
-            null, false, a.UpdateResult, a.UpdateCheckedAt, a.Automatic);
+            null, false, a.UpdateResult, a.UpdateCheckedAt, a.Automatic, a.GatewayCommandId);
 
     // ── Shared with the worker ──────────────────────────────────────────
 
@@ -814,8 +838,28 @@ public sealed record UpgradeActionRow(
     /// <summary>When the worker last asked about a sent start's update: with <see cref="UpdateResult"/>, when it saw the update end.</summary>
     DateTime? UpdateCheckedAt = null,
     /// <summary>True for an action the workbench booked itself (the date move after a finished update).</summary>
-    bool Automatic = false)
+    bool Automatic = false,
+    /// <summary>The gateway command a service tier action on an on-premises environment rides on (#1371). Null for every other kind.</summary>
+    long? GatewayCommandId = null,
+    /// <summary>The service tier a service tier action named, <c>SERVER / INSTANCE</c>, read from its command. Null for every other kind.</summary>
+    string? TierName = null,
+    /// <summary>
+    /// Where a service tier action's command stands while it is not finished: the gateway
+    /// has not picked it up yet, or is running it. Null once it is finished, and for every
+    /// other kind. Such a row reads as <see cref="UpgradeActionStatus.Pending"/> meanwhile,
+    /// though nothing about it can be cancelled.
+    /// </summary>
+    ALDevToolbox.Services.Gateways.ServiceTierProgress? TierProgress = null,
+    /// <summary>
+    /// The database a service tier action's tier serves, <c>SERVER\INSTANCE / Database</c> as the
+    /// gateway last read it, so a restart of every tier on it can name it. Null when not read,
+    /// and for every other kind.
+    /// </summary>
+    string? TierDatabase = null)
 {
+    /// <summary>True for a service tier action on an on-premises environment (#1371).</summary>
+    public bool IsServiceTierAction => UpgradeActionService.IsServiceTierAction(Kind);
+
     /// <summary>What a held booking says instead of "Starting shortly"; null when it is not held.</summary>
     public string? WaitingText => !WaitsForEarlierBooking ? null
         : WaitsFor is { } first ? $"Waits for {first}, booked before it"

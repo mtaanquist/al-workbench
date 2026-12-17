@@ -32,6 +32,11 @@
   <ItemGroup>
     <AssemblyMetadata Include="ReleaseVersion" Value="$(ReleaseVersion)" Condition="'$(ReleaseVersion)' != ''" />
     <AssemblyMetadata Include="ReleaseDate" Value="$(ReleaseDate)" Condition="'$(ReleaseDate)' != ''" />
+    <!-- The gateway released alongside (#1363): release.yml publishes it first and
+         passes its SHA-256 and whether it was signed, so the Gateways page can show
+         the hash beside the download. Read by Services/Gateways/GatewayBuild. -->
+    <AssemblyMetadata Include="GatewaySha256" Value="$(GatewaySha256)" Condition="'$(GatewaySha256)' != ''" />
+    <AssemblyMetadata Include="GatewaySigned" Value="$(GatewaySigned)" Condition="'$(GatewaySigned)' != ''" />
   </ItemGroup>
 
   <ItemGroup>
@@ -102,6 +107,12 @@
          split, so every Dependabot run wanted to step over the pin (#780). -->
     <PackageReference Include="Net.Codecrete.QrCodeGenerator" Version="3.2.1" />
     <PackageReference Include="Tomlyn" Version="2.11.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The on-premises gateway's wire format, shared with the gateway itself.
+         See .design/on-prem-gateway.md. -->
+    <ProjectReference Include="..\ALWorkbench.Gateway.Contracts\ALWorkbench.Gateway.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>

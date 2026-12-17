@@ -135,8 +135,10 @@ public sealed class CustomerModuleService
     /// <summary>
     /// What a solution has. For an online solution that is the catalogue matched against
     /// what its production environments last reported - by app id, or by name and
-    /// publisher for a catalogue entry without one. For an on-premises one it is what
-    /// somebody typed.
+    /// publisher for a catalogue entry without one. For an on-premises one it is the
+    /// same match against its linked Production service tier when it has one, and what
+    /// somebody typed otherwise; the typed rows are kept meanwhile and come back when the
+    /// tier is unlinked. See <c>.design/on-prem-gateway.md</c>.
     /// </summary>
     public async Task<SolutionModules> GetSolutionModulesAsync(int projectId, CancellationToken ct = default)
     {
@@ -149,7 +151,7 @@ public sealed class CustomerModuleService
 
         var catalogCount = await _db.CustomerModules.CountAsync(ct);
         var onPremises = project.HostingType is not (null or ProjectHostingType.MicrosoftCloud);
-        if (onPremises)
+        if (onPremises && !(await HasLinkedProductionTierAsync([projectId], ct)).Contains(projectId))
         {
             var typed = await _db.OeProjectModules.AsNoTracking()
                 .Where(m => m.ProjectId == projectId)
@@ -173,7 +175,7 @@ public sealed class CustomerModuleService
         }
 
         return new SolutionModules(true, Sorted(matched), chosen.Name,
-            apps.Count == 0 ? null : apps.Max(a => a.FetchedAt), catalogCount, chosen.Id);
+            apps.Count == 0 ? null : apps.Max(a => a.FetchedAt), catalogCount, chosen.Id, onPremises);
     }
 
     /// <summary>Records a catalogue module on an on-premises solution, or changes its version and note.</summary>
@@ -182,6 +184,8 @@ public sealed class CustomerModuleService
         var project = await LoadManagedProjectAsync(projectId, ct);
         if (!project.IsOnPremises)
             throw Invalid("ModuleId", "This solution is on Business Central online, so its modules are read from the environment rather than typed in.");
+        if ((await HasLinkedProductionTierAsync([projectId], ct)).Contains(projectId))
+            throw Invalid("ModuleId", "This solution's production service tier is linked, so its modules are read from what is installed there rather than typed in.");
 
         var errors = new Dictionary<string, string>();
         var version = Clean(input.Version);
@@ -264,8 +268,11 @@ public sealed class CustomerModuleService
             .Where(p => projectIds.Contains(p.Id) && p.DeletedAt == null)
             .Select(p => new { p.Id, p.HostingType })
             .ToListAsync(ct);
+        // An on-premises solution with a linked Production tier is read like an online
+        // one, from that tier; the rest of on-premises is typed.
+        var linkedProduction = await HasLinkedProductionTierAsync(projects.Select(p => p.Id).ToList(), ct);
         var onPremisesIds = projects
-            .Where(p => p.HostingType is not (null or ProjectHostingType.MicrosoftCloud))
+            .Where(p => p.HostingType is not (null or ProjectHostingType.MicrosoftCloud) && !linkedProduction.Contains(p.Id))
             .Select(p => p.Id).ToList();
         var onlineIds = projects.Select(p => p.Id).Except(onPremisesIds).ToList();
 
@@ -317,23 +324,62 @@ public sealed class CustomerModuleService
         return result;
     }
 
+    /// <summary>
+    /// The solutions among <paramref name="projectIds"/> that are on-premises and have a
+    /// linked Production service tier, whose installed apps then stand in for what was
+    /// typed.
+    /// </summary>
+    private async Task<HashSet<int>> HasLinkedProductionTierAsync(IReadOnlyCollection<int> projectIds, CancellationToken ct)
+    {
+        if (projectIds.Count == 0) return [];
+        var ids = await LinkedProductionProjectIds().Where(id => projectIds.Contains(id)).Distinct().ToListAsync(ct);
+        return ids.ToHashSet();
+    }
+
+    /// <summary>
+    /// The on-premises solutions with a linked Production service tier the gateway still
+    /// reports, as a query to compose into others. Their modules are read from that tier
+    /// like an online solution's, not from what was typed. See <c>.design/on-prem-gateway.md</c>.
+    /// </summary>
+    private IQueryable<int> LinkedProductionProjectIds() =>
+        _db.OeProjectEnvironments.AsNoTracking()
+            .Where(e => e.Kind == OeEnvironmentKind.OnPremises
+                        && e.MissingSince == null
+                        && e.Type.Trim().ToUpper() == "PRODUCTION"
+                        // A tier the gateway stopped reporting is not what the customer runs now.
+                        && e.GatewayInstance != null
+                        && e.GatewayInstance.MissingSince == null
+                        && !e.GatewayInstance.Tenants.Any(t => t.TenantId == e.TenantId && t.MissingSince != null)
+                        && e.Project!.HostingType != null && e.Project.HostingType != ProjectHostingType.MicrosoftCloud)
+            .Select(e => e.ProjectId);
+
     // ── Which environment an online solution is read from ──────────────
 
     /// <summary>The environment an online solution's modules are read from.</summary>
     private sealed record ReadEnvironment(int Id, int ProjectId, string Name);
 
-    /// <summary>The online, not deleted solutions, as a query to compose into others.</summary>
+    /// <summary>
+    /// The not deleted solutions whose modules are read from an environment, as a query to
+    /// compose into others: every online one, and an on-premises one with a linked
+    /// Production service tier.
+    /// </summary>
     private IQueryable<int> OnlineProjectIds() =>
         _db.OeProjects.AsNoTracking()
             .Where(p => p.DeletedAt == null
-                && (p.HostingType == null || p.HostingType == ProjectHostingType.MicrosoftCloud))
+                && (p.HostingType == null || p.HostingType == ProjectHostingType.MicrosoftCloud
+                    || LinkedProductionProjectIds().Contains(p.Id)))
             .Select(p => p.Id);
 
-    /// <summary>The on-premises, not deleted solutions: the ones whose modules are typed in.</summary>
+    /// <summary>
+    /// The on-premises, not deleted solutions whose modules are typed in: those without a
+    /// linked Production service tier. A typed row is kept while a tier is linked, and
+    /// counts again once it is unlinked.
+    /// </summary>
     private IQueryable<int> OnPremisesProjectIds() =>
         _db.OeProjects.AsNoTracking()
             .Where(p => p.DeletedAt == null
-                && p.HostingType != null && p.HostingType != ProjectHostingType.MicrosoftCloud)
+                && p.HostingType != null && p.HostingType != ProjectHostingType.MicrosoftCloud
+                && !LinkedProductionProjectIds().Contains(p.Id))
             .Select(p => p.Id);
 
     /// <summary>
@@ -349,6 +395,11 @@ public sealed class CustomerModuleService
         var environments = await _db.OeProjectEnvironments.AsNoTracking()
             .Where(EnvironmentQueries.NotSoftDeleted)
             .Where(e => projectIds.Contains(e.ProjectId) && e.MissingSince == null)
+            // An on-premises solution reads only its linked service tiers: it has no online
+            // rows, and a tier the gateway stopped reporting is not what the customer runs.
+            .Where(e => e.Kind == OeEnvironmentKind.OnPremises
+                || e.Project!.HostingType == null || e.Project.HostingType == ProjectHostingType.MicrosoftCloud)
+            .Where(EnvironmentQueries.StillReported)
             .Select(e => new { e.Id, e.ProjectId, e.Name, e.Type })
             .ToListAsync(ct);
         return environments
@@ -446,4 +497,6 @@ public sealed record SolutionModules(
     string? EnvironmentName,
     DateTime? FetchedAt,
     int CatalogCount,
-    int? EnvironmentId = null);
+    int? EnvironmentId = null,
+    /// <summary>True when the list is read from a linked on-premises service tier rather than Business Central online.</summary>
+    bool FromOnPremisesTier = false);
