@@ -166,6 +166,16 @@ public sealed class PublishInstallVerb : ICommandExecutor
         for (var i = 0; i < reports.Count; i++)
         {
             var report = reports[i];
+            if (ct.IsCancellationRequested)
+            {
+                foreach (var later in reports.Skip(i))
+                {
+                    later.Outcome = GatewayPublishInstallOutcomes.Skipped;
+                    later.Message = "Not started, because the command was stopped.";
+                }
+                if (database?.After is { } stoppedAfter) scripts.Add(CustomerScripts.NotRun(GatewayScriptStages.After, stoppedAfter, "Not run, because the command was stopped."));
+                return Finish(reports, "The command was stopped (the gateway service is stopping, or AL Workbench closed the command) before every app was installed.", scripts);
+            }
             context.Progress($"App {i + 1} of {reports.Count}: {report.Title} on tenant '{request.Tenant}'.");
             var failure = await InstallAsync(report, request, tier, target, syncMode, context.Progress, ct).ConfigureAwait(false);
             if (failure is null) continue;
@@ -180,7 +190,7 @@ public sealed class PublishInstallVerb : ICommandExecutor
             return Finish(reports, failure + after, scripts);
         }
 
-        return await RestartGroupAsync(reports, tier, judged, scripts, command.Id, context.Progress, ct).ConfigureAwait(false);
+        return await RestartGroupAsync(reports, tier, judged, scripts, command, context.Progress, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -193,7 +203,7 @@ public sealed class PublishInstallVerb : ICommandExecutor
     /// still reported as installed.
     /// </summary>
     private async Task<GatewayCommandOutcome> RestartGroupAsync(List<AppReport> reports, EffectiveInstance tier, GatewayPolicy judged,
-        List<GatewayScriptResult> scripts, long commandId, Action<string> progress, CancellationToken ct)
+        List<GatewayScriptResult> scripts, GatewayCommandMessage command, Action<string> progress, CancellationToken ct)
     {
         const string NotRestarted = "Not run, because the service tiers were not restarted.";
         var changed = reports.Any(r => r.Outcome is GatewayPublishInstallOutcomes.Installed or GatewayPublishInstallOutcomes.Upgraded);
@@ -225,6 +235,12 @@ public sealed class PublishInstallVerb : ICommandExecutor
         {
             refusal = $"the customer's gateway settings no longer allow 'restart' on {notAllowed}, so the service tiers were not restarted.";
         }
+        else if (_policy.Check(command) is { Allowed: false } again)
+        {
+            // The whole check again, as for a licence import: change hours above all, since
+            // the apps may have taken hours and a restart signs everyone out.
+            refusal = "the customer's gateway settings no longer allow it: " + (again.Reason ?? "no reason given").TrimEnd('.') + ". So the service tiers were not restarted.";
+        }
         if (refusal is not null)
         {
             progress("FAILED Not restarted: " + refusal);
@@ -233,7 +249,7 @@ public sealed class PublishInstallVerb : ICommandExecutor
             return GatewayCommandOutcome.Failure($"All apps were installed, but {refusal}", Result(reports, notRun, scripts));
         }
 
-        var restart = await _restarts.RunAsync(policy, tier.Tier, progress, ct, commandId).ConfigureAwait(false);
+        var restart = await _restarts.RunAsync(policy, tier.Tier, progress, ct, command.Id).ConfigureAwait(false);
         if (!restart.Restarted)
         {
             var failed = restart.Tiers.FirstOrDefault(t => t.Outcome == GatewayRestartTierOutcomes.Failed);
@@ -464,9 +480,12 @@ public sealed class PublishInstallVerb : ICommandExecutor
         report.From = plan.From;
 
         var steps = plan.ToRun.ToList();
+        // Not stopped by the command's token: cancelling would kill PowerShell in the middle
+        // of a sync or data upgrade, which is worse than letting the step run to its end
+        // (or its timeout). A stop is honoured between apps instead, as the restart runner does.
         var applied = await _runner.RunAsync(PublishInstallScript.Apply, target,
             PublishInstallScript.ApplyParameters(tier.Tier.Instance, request.Tenant, app, report.Path!, steps),
-            PublishInstallScript.ApplyTimeout, progress, ct).ConfigureAwait(false);
+            PublishInstallScript.ApplyTimeout, progress, CancellationToken.None).ConfigureAwait(false);
         if (!applied.Succeeded)
         {
             // Killed or crashed: which steps finished is unknown, so none is blamed.

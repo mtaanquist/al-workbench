@@ -1278,8 +1278,12 @@ published.". An app that fails records the after script as not run and restarts 
 app was already installed nothing changed, so nothing is restarted and the after script does not
 run either. The settings are read again just before the restart, and the group, the after script
 and the permissions all come from that read: if they no longer allow `restart` on a group tier, the
-command fails with the apps installed and nothing restarted; if they no longer allow `scripts` on the
-publishing tier, the after script is "not run" and the command fails with the tiers restarted.
+command fails with the apps installed and nothing restarted. The whole policy check then runs again
+on the command, as for a licence import, so a restart that would now land outside `change_hours`,
+or a deployment whose after script the tier no longer allows `scripts` for, fails the same way with
+nothing restarted (staging review, 2026-12). The apps can take hours; a restart signs everyone out.
+A stop (the service stopping, or AL Workbench closing the command) never kills PowerShell in the
+middle of an app's steps: it is honoured before the next app, which is reported as not started.
 Everything before that comes from the settings the policy check judged (`PolicyDecision.Policy`),
 never from a later read, so what runs is what was allowed.
 

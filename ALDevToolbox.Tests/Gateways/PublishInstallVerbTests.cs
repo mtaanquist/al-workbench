@@ -68,7 +68,7 @@ public sealed class PublishInstallVerbTests : IDisposable
     }
 
     private async Task<GatewayCommandOutcome> RunAsync(IReadOnlyList<App> apps, string? tenant = null, bool unpublish = true,
-        string syncMode = GatewaySyncModes.Add, Action<JsonObject>? more = null, string machine = "CRONUS-BC01")
+        string syncMode = GatewaySyncModes.Add, Action<JsonObject>? more = null, string machine = "CRONUS-BC01", CancellationToken ct = default)
     {
         var parameters = new GatewayPublishInstallParameters
         {
@@ -90,7 +90,7 @@ public sealed class PublishInstallVerbTests : IDisposable
             Files = apps.Select(a => a.File).ToList(),
         };
         var files = apps.ToDictionary(a => a.File.Id, a => a.Path);
-        return await Verb(machine).ExecuteAsync(new GatewayCommandContext(command, files, _progress.Add), CancellationToken.None);
+        return await Verb(machine).ExecuteAsync(new GatewayCommandContext(command, files, _progress.Add), ct);
     }
 
     private static GatewayPublishInstallResult Result(GatewayCommandOutcome outcome) =>
@@ -765,6 +765,27 @@ public sealed class PublishInstallVerbTests : IDisposable
         _server.Runs.Should().NotContain(r => r.Operation == "service-control");
         _progress.Should().Contain("CRONUS Cocoa 1.4.0.0: skipped, because CRONUS Tea 1.4.0.0 failed.")
             .And.NotContain(l => l.Contains("Restarting", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_stop_lets_the_running_app_finish_and_starts_no_other()
+    {
+        // Killing PowerShell in the middle of a sync or data upgrade would leave the tenant
+        // half changed, so the steps of an app run to their end and the stop is honoured
+        // before the next app.
+        using var stop = new CancellationTokenSource();
+        _server.StopWhileApplying = stop;
+        var apps = new[] { MakeApp(), MakeApp(name: "CRONUS Tea") };
+
+        var outcome = await RunAsync(apps, ct: stop.Token);
+
+        _server.ApplyCouldBeStopped.Should().Equal(false);
+        _server.Installed.Keys.Should().Equal(("default", "CRONUS Coffee"));
+        outcome.Succeeded.Should().BeFalse();
+        var result = Result(outcome).Apps;
+        result.Select(a => a.Outcome).Should().Equal(GatewayPublishInstallOutcomes.Installed, GatewayPublishInstallOutcomes.Skipped);
+        result[1].Message.Should().Be("Not started, because the command was stopped.");
+        _server.Runs.Should().NotContain(r => r.Operation == "service-control");
     }
 
     [Fact]

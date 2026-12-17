@@ -660,6 +660,38 @@ public sealed class GatewayRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_file_announced_larger_than_the_gateway_accepts_is_never_downloaded()
+    {
+        var file = new GatewayCommandFileMessage { Id = 8, Name = "CRONUS.app", Sha256 = new string('0', 64), Size = GatewayRunner.MaxFileBytes + 1 };
+        Serve([Command(53, files: file)], new Dictionary<long, byte[]> { [8] = new byte[16] });
+
+        await RunAsync();
+
+        _executor.Calls.Should().BeEmpty();
+        Results().Single().Result.FailureMessage.Should().Contain("larger than the gateway accepts");
+        Directory.Exists(Path.Combine(_folder.WorkFolder, "53")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Work_left_behind_by_a_killed_service_is_cleared_when_it_starts()
+    {
+        var leftover = Path.Combine(_folder.WorkFolder, "17");
+        Directory.CreateDirectory(leftover);
+        await File.WriteAllTextAsync(Path.Combine(leftover, "3-licence.bclicense"), "licence");
+        Serve([]);
+
+        await RunAsync();
+
+        Directory.Exists(leftover).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("CRONUS [test].app", "CRONUS _test_.app")]
+    [InlineData("a*b?.app", "a_b_.app")]
+    public void File_names_lose_what_windows_or_powershell_would_misread(string name, string expected) =>
+        GatewayRunner.SafeFileName(name).Should().Be(expected);
+
+    [Fact]
     public async Task Heartbeats_keep_going_while_a_command_runs_and_list_it_as_running()
     {
         var release = new TaskCompletionSource();

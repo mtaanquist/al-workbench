@@ -460,6 +460,25 @@ public sealed class RestartGroupTests : IDisposable
     }
 
     [Fact]
+    public async Task Change_hours_that_closed_while_the_apps_were_installed_stop_the_restart()
+    {
+        // The apps can take hours, and a restart signs everyone out: the whole check runs
+        // again before it, change hours included (as it does for a licence import).
+        var now = DateTime.UtcNow;
+        var closed = $"change_hours = \"{now.AddHours(2):HH}:00-{now.AddHours(3):HH}:00\"";
+        var changed = new TextPolicy(Policy().Replace("allow_unsigned = true", "allow_unsigned = true\n" + closed, StringComparison.Ordinal));
+        var outcome = await new PublishInstallVerb(new FlippingPolicy(_policy, changed), _server.Runner(),
+            new FixedTierLocator(@"C:\BC\Service", new Version(14, 0, 0, 0)), "CRONUS-BC01", _server.Restarts(), _server.ScriptRunner(_files))
+            .ExecuteAsync(await CommandAsync(), CancellationToken.None);
+
+        outcome.Succeeded.Should().BeFalse();
+        outcome.FailureMessage.Should().StartWith("All apps were installed, but the customer's gateway settings no longer allow it:")
+            .And.EndWith("So the service tiers were not restarted.");
+        _server.Timeline.Should().NotContain(s => s.StartsWith("stop", StringComparison.Ordinal));
+        _server.Timeline.Should().NotContain($"script {After}");
+    }
+
+    [Fact]
     public async Task The_after_script_comes_from_the_settings_read_again_before_the_restart()
     {
         const string NewAfter = @"C:\ALWorkbench\after-restart-v2.ps1";
@@ -474,15 +493,19 @@ public sealed class RestartGroupTests : IDisposable
     }
 
     [Fact]
-    public async Task Settings_that_no_longer_allow_scripts_when_the_apps_are_in_skip_the_after_script()
+    public async Task Settings_that_no_longer_allow_scripts_when_the_apps_are_in_stop_the_restart_and_the_after_script()
     {
+        // The deployment as a whole is checked again before the restart, and it names an
+        // after script, so a tier that no longer allows scripts is not restarted either.
         var changed = new TextPolicy(Policy(bc01Allow: """["inventory", "publish", "restart", "service_control"]"""));
         var outcome = await new PublishInstallVerb(new FlippingPolicy(_policy, changed), _server.Runner(),
             new FixedTierLocator(@"C:\BC\Service", new Version(14, 0, 0, 0)), "CRONUS-BC01", _server.Restarts(), _server.ScriptRunner(_files))
             .ExecuteAsync(await CommandAsync(), CancellationToken.None);
 
         outcome.Succeeded.Should().BeFalse();
-        outcome.FailureMessage.Should().Be($"All apps were installed and the service tiers restarted, but the after script {After} was not run: the customer's gateway settings no longer allow 'scripts' on CRONUS-BC01 / BC140.");
+        outcome.FailureMessage.Should().StartWith("All apps were installed, but the customer's gateway settings no longer allow it:")
+            .And.Contain("'scripts'");
+        _server.Timeline.Should().NotContain(s => s.StartsWith("stop", StringComparison.Ordinal));
         _server.Timeline.Should().NotContain($"script {After}");
         Result(outcome).Scripts.Last().Outcome.Should().Be(GatewayScriptOutcomes.NotRun);
     }
@@ -540,7 +563,19 @@ public sealed class RestartGroupTests : IDisposable
             return then.Refresh();
         }
 
-        public ALWorkbench.Gateway.Core.Policy.PolicyDecision Check(GatewayCommandMessage command) => first.Check(command);
+        private bool _checked;
+
+        /// <summary>The first check is the one before the apps; any later one reads the new file.</summary>
+        public ALWorkbench.Gateway.Core.Policy.PolicyDecision Check(GatewayCommandMessage command)
+        {
+            if (!_checked)
+            {
+                _checked = true;
+                return first.Check(command);
+            }
+            _flipped = true;
+            return then.Check(command);
+        }
     }
 
     // ---------------------------------------------------------------- scripts

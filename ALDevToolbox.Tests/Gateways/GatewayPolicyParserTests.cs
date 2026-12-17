@@ -560,4 +560,22 @@ public sealed class GatewayPolicyParserTests
         errors.Should().Contain(e => e.StartsWith("Line 7:") && e.Contains("'name' does not belong in publish_on"));
         errors.Should().Contain(e => e.StartsWith("Line 7:") && e.Contains("must give both machine and instance"));
     }
+
+    [Theory]
+    [InlineData("BC*")]
+    [InlineData("BC14?")]
+    [InlineData("BC[12]40")]
+    public void A_tier_name_with_a_wildcard_is_a_mistake(string name)
+    {
+        // Windows looks services up by pattern, so BC* would act on every tier at once.
+        var errors = Errors($"""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "{name}"
+            environment = "test"
+            allow = ["inventory"]
+            """);
+
+        errors.Should().Contain(e => e.Contains("without wildcards", StringComparison.Ordinal));
+    }
 }

@@ -167,6 +167,12 @@ public static partial class GatewayPolicyParser
             var values = Settings(table, InstanceKeys, section);
             var machine = RequiredText(table, values, "machine", section);
             var name = RequiredText(table, values, "name", section);
+            if (name is not null && name.IndexOfAny(['*', '?', '[', ']']) >= 0)
+            {
+                // Windows looks services up by pattern, so BC* would name every tier at once.
+                Error(table, $"The {section} name '{name}' contains * ? [ or ]. Write the service tier's own name, without wildcards.");
+                name = null;
+            }
             var environment = ReadWord(values, "environment", PolicyWords.Environments) ?? PolicyEnvironment.Production;
             var tenants = ReadTextList(values, "tenants", allowEmpty: false);
             var publishers = ReadTextList(values, "publishers", allowEmpty: false);
