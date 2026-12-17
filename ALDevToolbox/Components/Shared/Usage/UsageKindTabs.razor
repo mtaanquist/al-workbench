@@ -1,0 +1,28 @@
+@*
+    Switches the by-area grid between pages opened in the browser and AI
+    assistant tool calls. Links, like the range row.
+*@
+@using ALDevToolbox.Domain.Entities
+
+<div class="usage-tabs"><PillTabs Items="@_items" AriaLabel="What to count" /></div>
+
+@code {
+    [Parameter, EditorRequired] public string BasePath { get; set; } = string.Empty;
+    [Parameter] public int Days { get; set; }
+    [Parameter] public ActivityChannel Channel { get; set; }
+
+    private IReadOnlyList<PillTabs.PillTabItem> _items = Array.Empty<PillTabs.PillTabItem>();
+
+    /// <summary>The <c>kind</c> query value: "assistant" for tool calls, anything else for pages.</summary>
+    public static ActivityChannel Parse(string? kind) =>
+        string.Equals(kind, "assistant", StringComparison.OrdinalIgnoreCase) ? ActivityChannel.Mcp : ActivityChannel.Web;
+
+    protected override void OnParametersSet()
+    {
+        _items = new PillTabs.PillTabItem[]
+        {
+            new("Pages opened", $"{BasePath}?days={Days}", null, Channel == ActivityChannel.Web),
+            new("AI assistant calls", $"{BasePath}?days={Days}&kind=assistant", null, Channel == ActivityChannel.Mcp),
+        };
+    }
+}

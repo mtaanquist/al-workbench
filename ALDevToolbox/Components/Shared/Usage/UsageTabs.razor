@@ -1,0 +1,32 @@
+@*
+    The tab row under the usage page heads. Shared by the org admin's pages and
+    the SiteAdmin's, which differ only in where they live.
+*@
+<div class="usage-tabs">
+    <PillTabs Items="@_items" AriaLabel="Usage views" />
+    @ChildContent
+</div>
+
+@code {
+    public enum Tab { Overview, Areas }
+
+    [Parameter] public Tab Active { get; set; }
+    [Parameter] public int Days { get; set; }
+
+    /// <summary>The overview's address; the grid lives under it at <c>/areas</c>.</summary>
+    [Parameter] public string BasePath { get; set; } = "/admin/usage";
+
+    /// <summary>Drawn at the other end of the row: the time range.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private IReadOnlyList<PillTabs.PillTabItem> _items = Array.Empty<PillTabs.PillTabItem>();
+
+    protected override void OnParametersSet()
+    {
+        _items = new PillTabs.PillTabItem[]
+        {
+            new("Overview", $"{BasePath}?days={Days}", null, Active == Tab.Overview),
+            new("By area", $"{BasePath}/areas?days={Days}", null, Active == Tab.Areas),
+        };
+    }
+}

@@ -191,11 +191,13 @@ public static class NavDestinations
         new("Object Explorer", "/admin/object-explorer", "file-code", "Admin", Gate: NavGate.ContentAuthor),
         new("Translation memory", "/admin/translation-memory", "languages", "Admin", Gate: NavGate.ContentAuthor),
         new("Administration", "/admin/administration", "settings", "Admin", Gate: NavGate.PerOrgAdmin),
+        new("Usage", "/admin/usage", "chart-column", "Admin", Gate: NavGate.OrgAdmin),
         new("Audit log", "/admin/audit", "history", "Admin", Gate: NavGate.OrgAdminOnly),
 
         // ---- Site administration ----
         new("All users", "/site-admin/users", "users-round", "Site administration",
             Gate: NavGate.SiteAdmin, SystemOrgLabel: "Users"),
+        new("Usage", "/site-admin/usage", "chart-column", "Site administration", Gate: NavGate.SiteAdmin),
         new("Audit log", "/site-admin/audit", "history", "Site administration", Gate: NavGate.SiteAdmin),
         new("Backup & storage", "/site-admin/backup-storage", "database-backup", "Site administration",
             Gate: NavGate.SiteAdmin),

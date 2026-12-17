@@ -1,0 +1,59 @@
+@page "/admin/usage/people/{UserId:int}"
+@attribute [Authorize(Roles = "Admin")]
+@using ALDevToolbox.Components.Shared.Usage
+@using ALDevToolbox.Services.Activity
+@inject ActivityService Activity
+
+<PageTitle>@(_person?.Name ?? "Usage") · AL Workbench</PageTitle>
+
+@* One person's usage (.design/usage.md). Only people in the admin's own organisation. *@
+
+<DetailPage IsLoading="@(!_loaded)" IsNotFound="@(_person is null)" Trail="@Trail()" Title="@_person?.Name">
+    <NotFound>
+        <CrumbNav Trail="@Trail()" />
+        <section class="card">
+            @if (_recording)
+            {
+                <EmptyState Icon="chart-column" Title="No usage to show for this person" Heading="true">
+                    <Text>This person is not in your organisation.</Text>
+                    <Action><a class="btn" href="/admin/usage?days=@_days">Back to Usage</a></Action>
+                </EmptyState>
+            }
+            else
+            {
+                <EmptyState Icon="chart-column" Title="Usage per person is not recorded" Heading="true">
+                    <Text>Turn it on to see which parts each person uses.</Text>
+                    <Action><UsageRecordingControl Enabled="false" /></Action>
+                </EmptyState>
+            }
+        </section>
+    </NotFound>
+    <ChildContent>
+        <div class="usage-range"><UsageRangeTabs BasePath="@($"/admin/usage/people/{UserId}")" Days="@_days" /></div>
+        <UsagePersonView Person="@(_person!)" Days="@_days" />
+    </ChildContent>
+</DetailPage>
+
+@code {
+    [Parameter] public int UserId { get; set; }
+    [SupplyParameterFromQuery(Name = "days")] public int? Days { get; set; }
+
+    private int _days;
+    private UsagePerson? _person;
+    private bool _loaded;
+    private bool _recording;
+
+    private IReadOnlyList<Crumb> Trail() => new[]
+    {
+        new Crumb("Admin", "/admin"), new Crumb("Usage", $"/admin/usage?days={_days}"), new Crumb(_person?.Name ?? "Person"),
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _days = UsageRanges.Normalise(Days);
+        // Nothing to show while recording is off: the figures were deleted with it.
+        _recording = await Activity.IsRecordingPerPersonAsync();
+        _person = _recording ? await Activity.GetPersonAsync(UserId, _days) : null;
+        _loaded = true;
+    }
+}

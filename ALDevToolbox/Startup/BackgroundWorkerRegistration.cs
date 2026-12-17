@@ -70,6 +70,10 @@ public static class BackgroundWorkerRegistration
         // Writes the stored log lines for /site-admin/logs and deletes the ones past
         // the retention setting. The provider that feeds it is added in Program.cs.
         services.AddHostedService<ALDevToolbox.Services.Logging.StoredLogWriter>();
+        // Adds the counted page views and assistant tool calls to the usage tables
+        // and deletes rows past retention. The tally it drains is registered in
+        // AddAppCore. See .design/usage.md.
+        services.AddHostedService<ALDevToolbox.Services.Activity.ActivityWriter>();
         // Removes expired, revoked and redeemed OAuth tokens and the dead
         // authorizations behind them, which nothing else deletes. See #1259.
         services.AddHostedService<ALDevToolbox.Services.OAuth.OAuthTokenPruneScheduler>();

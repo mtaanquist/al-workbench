@@ -183,6 +183,14 @@ public class OrganizationSettings
     public bool AgentsMayDeployToProduction { get; set; }
 
     /// <summary>
+    /// When <see langword="true"/>, the pages each person opens and the assistant tool
+    /// calls they make are counted per person per day, for the Usage page. Off by
+    /// default; the organisation-wide counts are kept either way. Switching it off
+    /// deletes the per-person figures. See <c>.design/usage.md</c>.
+    /// </summary>
+    public bool RecordUserActivity { get; set; }
+
+    /// <summary>
     /// When the daily auto-import sweep last ran for this org (UTC), stamped by
     /// <c>ReleaseAutoImportScheduler</c> after each per-org pass — including
     /// passes that found nothing new. Null until the first sweep; shown on the

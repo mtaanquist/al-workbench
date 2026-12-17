@@ -1,0 +1,11 @@
+.usage-matrix { overflow-x: auto; contain: inline-size; }
+.usage-matrix__head { text-align: center; white-space: normal; min-width: 72px; }
+.usage-matrix__name, .usage-matrix__corner { white-space: nowrap; position: sticky; left: 0; z-index: 1; }
+.usage-matrix__name { background: var(--surface); }
+.usage-matrix__cell { text-align: center; font-variant-numeric: tabular-nums; font-size: var(--text-xs); border: 2px solid var(--surface); border-radius: 4px; }
+.usage-matrix__cell--0 { background: var(--surface-sunken); color: var(--ink-4); }
+.usage-matrix__cell--1 { background: color-mix(in srgb, var(--chart-1) 14%, var(--surface)); color: var(--ink); }
+.usage-matrix__cell--2 { background: color-mix(in srgb, var(--chart-1) 30%, var(--surface)); color: var(--ink); }
+.usage-matrix__cell--3 { background: color-mix(in srgb, var(--chart-1) 50%, var(--surface)); color: var(--ink); }
+.usage-matrix__cell--4 { background: color-mix(in srgb, var(--chart-1) 75%, var(--surface)); color: var(--on-primary-strong); }
+.usage-matrix__cell--5 { background: var(--chart-1); color: var(--on-primary-strong); }

@@ -1,0 +1,36 @@
+@*
+    The headline figures above a usage page, on the dashboard's cue tiles. Not
+    links: each figure is explained by the chart and table under it.
+*@
+<div class="usage-cues">
+    @foreach (var cue in Items)
+    {
+        <div class="cue">
+            <span class="cue__label">@cue.Label</span>
+            <span class="cue__value">@cue.Value@if (!string.IsNullOrEmpty(cue.Of)) {<span class="usage-cues__of">&nbsp;@cue.Of</span>}</span>
+            <span class="cue__rule"></span>
+            <span class="cue__foot"><span>@cue.Foot</span></span>
+        </div>
+    }
+</div>
+
+@code {
+    /// <param name="Of">A quieter suffix to the value, such as "of 18".</param>
+    public sealed record UsageCue(string Label, string Value, string Foot, string? Of = null);
+
+    [Parameter, EditorRequired] public IReadOnlyList<UsageCue> Items { get; set; } = Array.Empty<UsageCue>();
+
+    /// <summary>"Up 18% on the 30 days before", or the plain words when there is nothing to compare with.</summary>
+    public static string Change(long now, long before, int days)
+    {
+        var span = days == 365 ? "the 12 months before" : $"the {days} days before";
+        if (before == 0) return now == 0 ? "None in this period" : "No earlier figures to compare";
+        var pct = (int)Math.Round((now - before) * 100.0 / before, MidpointRounding.AwayFromZero);
+        return pct switch
+        {
+            0 => $"Same as {span}",
+            > 0 => $"Up {pct}% on {span}",
+            _ => $"Down {-pct}% on {span}",
+        };
+    }
+}
