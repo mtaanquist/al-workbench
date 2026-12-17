@@ -301,6 +301,17 @@ public sealed class UpgradeActionService
                 ["Action"] = "That scheduled action no longer exists.",
             });
 
+        // A booked restart, stop or start of an on-premises service tier is called off on its
+        // environment's page, which takes the tier lock the sender takes; cancelling it here
+        // could race the send and be overwritten.
+        if (IsServiceTierAction(action.Kind))
+        {
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                ["Action"] = "Cancel a booked service tier action on its environment's page.",
+            });
+        }
+
         // The gate matches the one that made the booking: an app install (an upload or an
         // AppSource update) is a manager's write, the platform-update moves are the update
         // team's. Whoever may book it may call it off.

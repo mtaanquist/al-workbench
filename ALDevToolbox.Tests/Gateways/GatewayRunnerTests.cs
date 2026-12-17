@@ -833,6 +833,29 @@ public sealed class GatewayRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_pending_gateway_sends_its_policy_with_every_heartbeat_until_it_is_approved()
+    {
+        // AL Workbench does not keep a pending gateway's policy, so the first approved
+        // heartbeat must carry it again.
+        var heartbeats = 0;
+        _workbench.Respond = request =>
+        {
+            if (request.Path != GatewayProtocol.HeartbeatPath) return FakeWorkbench.NoContent();
+            heartbeats++;
+            if (heartbeats == 5) _stop.Cancel();
+            return FakeWorkbench.Heartbeat(approved: heartbeats >= 3);
+        };
+
+        await RunAsync();
+
+        _workbench.To(GatewayProtocol.HeartbeatPath)
+            .Select((r, i) => (Beat: i + 1, r.Json<GatewayHeartbeatRequest>().Policy))
+            .Where(b => b.Policy is not null)
+            .Select(b => b.Beat)
+            .Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
     public async Task The_policy_goes_with_the_first_heartbeat_again_when_it_changes_and_every_fifteen_minutes()
     {
         var heartbeats = 0;
@@ -842,7 +865,7 @@ public sealed class GatewayRunnerTests : IDisposable
             heartbeats++;
             if (heartbeats == 3) _policy.Snapshot = new(new GatewayPolicyReport { State = GatewayPolicyStates.Invalid, Problems = ["Line 4: oops"] }, 2);
             if (heartbeats == 20) _stop.Cancel();
-            return FakeWorkbench.Heartbeat(approved: false);
+            return FakeWorkbench.Heartbeat(approved: true);
         };
 
         await RunAsync();

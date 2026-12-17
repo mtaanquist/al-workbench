@@ -350,7 +350,9 @@ public sealed class GatewayRunner
             InterruptedCommandIds = interrupted,
             Policy = sendPolicy ? policy.Report : null,
         }, ct).ConfigureAwait(false);
-        if (sendPolicy)
+        // AL Workbench keeps a pending gateway's policy out of what Admins build settings
+        // from, so it is sent again with every heartbeat until one is answered as approved.
+        if (sendPolicy && answer.Approved)
         {
             // An edited gateway.toml can list a tier the last round did not read, or
             // stop listing one: read them again now rather than at the next round,

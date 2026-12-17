@@ -205,7 +205,10 @@ its own count from receipt, never by comparing clocks. A due deployment whose ga
 therefore fails at its expiry with "The gateway was offline", and never starts after its window.
 Once claimed, a command is not timed out while the gateway keeps heartbeating it as running, because
 a data upgrade can legitimately take a long time. A claimed command whose gateway stops heartbeating
-is failed after 10 minutes of silence.
+is failed after 10 minutes of silence. Silence only counts once AL Workbench itself has been
+running for those 10 minutes: after a deploy or an outage every report is old, yet the command may
+still be running and reports again once the gateway reconnects. Gateways are not announced offline
+in that first stretch either.
 
 Silence is measured per command (`last_reported_at`, moved by the claim, each progress post and each
 heartbeat that lists it), not only per gateway. That also catches a command whose claim answer never
@@ -537,7 +540,7 @@ mode and account (`Win32_Service`); ten whitelisted configuration keys (database
 and name, multitenant, the five ports, the public web base URL), and the whole configuration only
 where the tier allows `server_settings` (#1795): every key and value, except that a key naming a
 secret is sent as withheld with no value, decided by the gateway before it sends anything
-(`InventoryNormaliser.IsSecret`, by whole PascalCase words: password, passphrase, SAS, a
+(`GatewayServerSettingSecrets.IsSecret` in the contract, which AL Workbench applies again on arrival so an older or hand-changed gateway still cannot store a secret; by whole PascalCase words: password, passphrase, SAS, a
 `Protected` prefix, connection string, private/access/account/shared/encryption key, or ending in
 secret, key, token, credential or signature; plus a harmless-looking key whose value carries
 `Password=`, `AccountKey=`, `sig=` and the like). The gateway is the trust boundary here: the app

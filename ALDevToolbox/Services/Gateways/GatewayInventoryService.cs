@@ -255,11 +255,17 @@ public sealed class GatewayInventoryService
         if (reported.Settings is { } settings)
         {
             row.ServerSettingsJson = JsonSerializer.Serialize(
-                settings.Where(s => s is not null && !Blank(s.Key)).Select(s => new GatewayServerSetting
+                settings.Where(s => s is not null && !Blank(s.Key)).Select(s =>
                 {
-                    Key = Text(s.Key)!,
-                    Value = s.Withheld ? null : Text(s.Value),
-                    Withheld = s.Withheld,
+                    // Checked again here: a gateway of an older version, or one changed by
+                    // hand, must still never put a password in front of the solution's readers.
+                    var withheld = s.Withheld || GatewayServerSettingSecrets.IsSecret(Text(s.Key)!, s.Value);
+                    return new GatewayServerSetting
+                    {
+                        Key = Text(s.Key)!,
+                        Value = withheld ? null : Text(s.Value),
+                        Withheld = withheld,
+                    };
                 }),
                 Json);
         }

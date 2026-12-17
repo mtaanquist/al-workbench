@@ -249,7 +249,7 @@ public sealed class GatewayService
         {
             errors["publicKey"] = "The gateway's public key could not be read. It must be an ECDSA P-256 key.";
         }
-        var machineName = (request.MachineName ?? string.Empty).Trim();
+        var machineName = Printable(request.MachineName);
         if (machineName.Length == 0)
         {
             errors["machineName"] = "The gateway did not say which computer it runs on.";
@@ -258,7 +258,7 @@ public sealed class GatewayService
         {
             errors["machineName"] = $"The computer name is longer than {MaxReportedLength} characters.";
         }
-        var version = (request.Version ?? string.Empty).Trim();
+        var version = Printable(request.Version);
         if (version.Length > MaxReportedLength)
         {
             errors["version"] = $"The version is longer than {MaxReportedLength} characters.";
@@ -501,8 +501,8 @@ public sealed class GatewayService
         RequireOrganizationId();
         var errors = new Dictionary<string, string>();
         // An explicit JSON null arrives as null despite the contract's defaults.
-        var version = (request.Version ?? string.Empty).Trim();
-        var machineName = (request.MachineName ?? string.Empty).Trim();
+        var version = Printable(request.Version);
+        var machineName = Printable(request.MachineName);
         if (version.Length > MaxReportedLength) errors["version"] = $"The version is longer than {MaxReportedLength} characters.";
         if (machineName.Length > MaxReportedLength) errors["machineName"] = $"The computer name is longer than {MaxReportedLength} characters.";
         if (errors.Count > 0) throw new PlanValidationException(errors);
@@ -540,18 +540,28 @@ public sealed class GatewayService
             s.SetProperty(g => g.LastSeenAt, now);
             s.SetProperty(g => g.ReportedVersion, reportedVersion);
             if (machineName.Length > 0) s.SetProperty(g => g.MachineName, machineName);
-            if (policyJson is not null)
-            {
-                s.SetProperty(g => g.EffectivePolicyJson, policyJson);
-                s.SetProperty(g => g.PolicyReportedAt, now);
-                s.SetProperty(g => g.PolicyStale, false);
-            }
-            else if (policyStale)
-            {
-                s.SetProperty(g => g.PolicyStale, true);
-            }
         }, ct);
         if (updated == 0) return null;
+
+        // The policy only from an approved gateway: a pending one may be a rotation code in
+        // the wrong hands, and the settings builder starts from what is stored here. The
+        // gateway sends it again with every heartbeat until it is approved.
+        if (policyJson is not null || policyStale)
+        {
+            await live.Where(g => g.State == GatewayState.Approved).ExecuteUpdateAsync(s =>
+            {
+                if (policyJson is not null)
+                {
+                    s.SetProperty(g => g.EffectivePolicyJson, policyJson);
+                    s.SetProperty(g => g.PolicyReportedAt, now);
+                    s.SetProperty(g => g.PolicyStale, false);
+                }
+                else
+                {
+                    s.SetProperty(g => g.PolicyStale, true);
+                }
+            }, ct);
+        }
 
         // Revoked between the update and this read: answer as if the update had missed.
         var state = await live.AsNoTracking().Select(g => (GatewayState?)g.State).FirstOrDefaultAsync(ct);
@@ -637,4 +647,12 @@ public sealed class GatewayService
     }
 
     private static string? NullIfEmpty(string value) => value.Length == 0 ? null : value;
+
+    /// <summary>
+    /// What a gateway says about itself, without control or formatting characters: the
+    /// computer name becomes the gateway's name in lists, emails and the audit trail, and a
+    /// right-to-left mark or a line break there could make one gateway read as another.
+    /// </summary>
+    internal static string Printable(string? value) =>
+        new string((value ?? string.Empty).Where(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).ToArray()).Trim();
 }
