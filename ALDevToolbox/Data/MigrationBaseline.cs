@@ -12,8 +12,9 @@ namespace ALDevToolbox.Data;
 /// <c>AddActivityDays</c> (v12.4). v13 replaces them with one <c>Baseline</c>
 /// migration that creates the same schema. A database that ran all of them is
 /// already at the baseline: only its <c>__EFMigrationsHistory</c> rows say so in
-/// the old way. This swaps those rows for the baseline's one, in one transaction,
-/// and changes nothing else. A database that stopped short of <c>AddActivityDays</c>
+/// the old way. This adds the baseline's row beside them and changes nothing else.
+/// The old rows stay: EF ignores rows for migrations it does not have, and they are
+/// what lets v12.4 still start on this database if an upgrade has to be rolled back. A database that stopped short of <c>AddActivityDays</c>
 /// is refused: the migrations that would bring it forward are gone, so it has to
 /// run v12.4 first. An empty or fresh database is left alone and gets the baseline
 /// from <c>MigrateAsync</c>.
@@ -42,11 +43,9 @@ public static class MigrationBaseline
 
     /// <summary>
     /// The adoption, as one statement. Takes the history table's lock first so two
-    /// instances starting at once cannot both swap the rows. Every squashed id sorts
-    /// before the baseline's, and every later migration after it, so the delete is a
-    /// range rather than a list of 204 ids.
+    /// instances starting at once cannot both add the row.
     /// </summary>
-    internal const string AdoptSql = $$"""
+    internal static readonly string AdoptSql = $$"""
         DO $adopt$
         BEGIN
             IF to_regclass('public."__EFMigrationsHistory"') IS NULL THEN
@@ -60,9 +59,8 @@ public static class MigrationBaseline
                 RETURN;
             END IF;
             IF NOT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '{{LastSquashedMigrationId}}') THEN
-                RAISE EXCEPTION '{{TooOldMessage}}';
+                RAISE EXCEPTION '{{TooOldMessage.Replace("'", "''").Replace("%", "%%")}}';
             END IF;
-            DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" < '{{BaselineMigrationId}}';
             INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
             VALUES ('{{BaselineMigrationId}}', '10.0.16');
         END
@@ -70,7 +68,7 @@ public static class MigrationBaseline
         """;
 
     /// <summary>
-    /// Swaps a pre-v13 database's squashed history rows for the baseline's. Does
+    /// Records a pre-v13 database as already on the baseline. Does
     /// nothing on a fresh database or one already on the baseline; throws on a
     /// database older than v12.4, with <see cref="TooOldMessage"/>.
     /// </summary>

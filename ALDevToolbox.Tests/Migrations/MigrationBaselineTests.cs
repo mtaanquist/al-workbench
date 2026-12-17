@@ -34,7 +34,7 @@ public sealed class MigrationBaselineTests : IDisposable
     }
 
     [Fact]
-    public async Task A_v12_4_database_swaps_its_squashed_history_for_the_baseline_and_has_nothing_pending()
+    public async Task A_v12_4_database_is_recorded_as_on_the_baseline_keeps_its_old_history_and_has_nothing_pending()
     {
         var ct = TestContext.Current.CancellationToken;
         var later = await RewriteHistoryAsync(FirstSquashedMigrationId, MigrationBaseline.LastSquashedMigrationId);
@@ -47,7 +47,9 @@ public sealed class MigrationBaselineTests : IDisposable
             (await ctx.Database.GetPendingMigrationsAsync(ct)).Should().BeEmpty();
         }
 
-        (await HistoryAsync()).Should().Equal([MigrationBaseline.BaselineMigrationId, .. later]);
+        // The old rows stay, so v12.4 still recognises its schema after a rollback.
+        (await HistoryAsync()).Should().Equal(
+            [FirstSquashedMigrationId, MigrationBaseline.LastSquashedMigrationId, MigrationBaseline.BaselineMigrationId, .. later]);
     }
 
     [Fact]

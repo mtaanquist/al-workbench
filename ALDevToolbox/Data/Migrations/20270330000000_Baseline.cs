@@ -14,7 +14,7 @@ namespace ALDevToolbox.Data.Migrations
     /// </summary>
     /// <remarks>
     /// A fresh database runs this. A database that already ran those migrations has
-    /// its history rows swapped for this one before migrating, without any schema
+    /// this one's history row added before migrating, without any schema
     /// change; see <see cref="ALDevToolbox.Data.MigrationBaseline"/>.
     /// </remarks>
     public partial class Baseline : Migration

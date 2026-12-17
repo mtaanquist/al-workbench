@@ -378,9 +378,20 @@ jobs:
     # backfill, type changes that fail on real data). Applies the base ref's
     # migrations to a fresh Postgres, drops a sentinel row, then checks out
     # the current commit and reapplies — the sentinel must still be there.
+    #
+    # Two starting points: the PR's base, and v12.4.1, the last release before
+    # the v13 migration baseline. Production upgrades from v12.4 history, which
+    # the base no longer contains once main is on the baseline, so that leg
+    # keeps the real upgrade path (old history, MigrationBaseline, later
+    # migrations) under test. Drop it once no deployment is older than v13.
+    name: migration-forward-compat (from ${{ matrix.from }})
     needs: changes
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [base, v12.4.1]
 
     services:
       postgres:
@@ -426,7 +437,7 @@ jobs:
 
       - name: Apply base-ref migrations
         run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          BASE_SHA="${{ matrix.from == 'base' && github.event.pull_request.base.sha || matrix.from }}"
           if [ -z "$BASE_SHA" ]; then
             echo "No base ref; nothing to compare against."
             echo "BASE_HAS_MIGRATIONS=false" >> "$GITHUB_ENV"
@@ -482,27 +493,21 @@ jobs:
           END $$;
           SQL
 
-      - name: Move a pre-v13 history onto the baseline
+      - name: Record a pre-v13 database as on the baseline
         if: env.BASE_HAS_MIGRATIONS == 'true'
         env:
           PGPASSWORD: postgres
         # v13 squashed the migrations up to 20270329000000_AddActivityDays into
-        # 20270330000000_Baseline. The app swaps the history rows before it
-        # migrates (MigrationBaseline.AdoptSql, keep the two in step), but
+        # 20270330000000_Baseline. The app adds the baseline's history row before
+        # it migrates (MigrationBaseline.AdoptSql, keep the two in step), but
         # `dotnet ef database update` runs no app code, so do the same here.
-        # A no-op once the base ref is on the baseline itself.
+        # A no-op when the base already has the baseline.
         run: |
           psql -h localhost -U postgres -d aldevtoolbox_designtime -v ON_ERROR_STOP=1 <<'SQL'
-          DO $adopt$
-          BEGIN
-            IF NOT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20270330000000_Baseline')
-               AND EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20270329000000_AddActivityDays') THEN
-              DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" < '20270330000000_Baseline';
-              INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
-              VALUES ('20270330000000_Baseline', '10.0.16');
-            END IF;
-          END
-          $adopt$;
+          INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+          SELECT '20270330000000_Baseline', '10.0.16'
+          WHERE EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20270329000000_AddActivityDays')
+            AND NOT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20270330000000_Baseline');
           SQL
 
       - name: Apply current-branch migrations

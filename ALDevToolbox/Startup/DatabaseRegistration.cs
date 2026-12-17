@@ -22,10 +22,9 @@ public static class DatabaseRegistration
         services.AddScoped(sp => new MaintenanceDatabaseGuard(
             sp.GetRequiredService<ALDevToolbox.Services.Operations.MaintenanceModeState>(),
             sp.GetRequiredService<ALDevToolbox.Services.IOrganizationContext>()));
-        // The model snapshot stays a hand-rolled affair (the InitialCreate designer
-        // file's BuildTargetModel is intentionally empty), so EF's pending-model-
-        // changes guard would fire on every MigrateAsync. Real schema drift still
-        // surfaces when the migration itself runs.
+        // EF's pending-model-changes guard is off: CI runs
+        // `dotnet ef migrations has-pending-model-changes` instead, and real schema
+        // drift still surfaces when a migration itself runs.
         // No MaxBatchSize override: the Npgsql default (1000) applies. The old cap of
         // 100 existed because oe_module_files carried the source text inline (50 KB a
         // row), so a full batch built a multi-megabyte command. That blob moved to the
