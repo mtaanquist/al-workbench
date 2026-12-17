@@ -298,6 +298,38 @@ public sealed class BackupServiceTests : IDisposable
     }
 
     /// <summary>
+    /// A backup taken before v12.4 holds migrations that v13 folded into its baseline
+    /// and can no longer run. The restore reads the dump's migration history first
+    /// and refuses it before anything is dropped.
+    /// </summary>
+    [Fact]
+    public async Task RestoreAsync_refuses_a_backup_taken_before_the_migration_baseline()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Uses a shell script as a stand-in for pg_restore.");
+        var restored = Path.Combine(_backupsDir, "restored");
+        // Stand-in pg_restore: the read-through check passes, the history read
+        // writes a v12.3 history, and the restore itself would leave a mark.
+        var tool = WriteFakeTool("fake-pg-restore", $$"""
+            if [ "$1" = "-f" ]; then
+              if [ "$3" = "--data-only" ]; then
+                printf 'COPY public."__EFMigrationsHistory" ("MigrationId", "ProductVersion") FROM stdin;\n20260510000000_InitialCreate\t10.0.0\n20270328000000_AddMigrationSourceLock\t10.0.15\n\\.\n' > "$2"
+              fi
+              exit 0
+            fi
+            touch '{{restored}}'
+            exit 0
+            """);
+        var backupId = await AddBackupRowWithFileAsync();
+
+        Func<Task> act = () => NewService(_options with { PgRestorePath = tool }).RestoreAsync(backupId);
+
+        var ex = await act.Should().ThrowAsync<PlanValidationException>();
+        ex.Which.Errors["BackupId"].Should().Contain("older than v12.4");
+        File.Exists(restored).Should().BeFalse("nothing was dropped or restored");
+        _maintenance.IsActive.Should().BeFalse();
+    }
+
+    /// <summary>
     /// A restore that starts while an earlier failed one holds the site closed,
     /// and fails before its own drop (here the drop is refused by the server),
     /// must leave the site held closed, not open the emptied site to everyone.

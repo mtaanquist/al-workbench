@@ -482,6 +482,29 @@ jobs:
           END $$;
           SQL
 
+      - name: Move a pre-v13 history onto the baseline
+        if: env.BASE_HAS_MIGRATIONS == 'true'
+        env:
+          PGPASSWORD: postgres
+        # v13 squashed the migrations up to 20270329000000_AddActivityDays into
+        # 20270330000000_Baseline. The app swaps the history rows before it
+        # migrates (MigrationBaseline.AdoptSql, keep the two in step), but
+        # `dotnet ef database update` runs no app code, so do the same here.
+        # A no-op once the base ref is on the baseline itself.
+        run: |
+          psql -h localhost -U postgres -d aldevtoolbox_designtime -v ON_ERROR_STOP=1 <<'SQL'
+          DO $adopt$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20270330000000_Baseline')
+               AND EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20270329000000_AddActivityDays') THEN
+              DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" < '20270330000000_Baseline';
+              INSERT INTO "__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+              VALUES ('20270330000000_Baseline', '10.0.16');
+            END IF;
+          END
+          $adopt$;
+          SQL
+
       - name: Apply current-branch migrations
         run: |
           dotnet restore ALDevToolbox/ALDevToolbox.csproj

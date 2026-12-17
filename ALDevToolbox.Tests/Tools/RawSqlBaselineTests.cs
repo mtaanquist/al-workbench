@@ -46,6 +46,9 @@ public sealed class RawSqlBaselineTests
     private static readonly IReadOnlyDictionary<string, Reviewed> Baseline =
         new Dictionary<string, Reviewed>(StringComparer.Ordinal)
     {
+        ["ALDevToolbox/Data/MigrationBaseline.cs"] = new(
+            "Schema bookkeeping before migrate: rewrites only __EFMigrationsHistory, which holds no organisation's data.",
+            new() { ["AdoptAsync"] = 1 }),
         ["ALDevToolbox/Services/Activity/ActivityService.cs"] = new(
             "Row lock only: SELECT 1 ... FOR UPDATE on the current organisation's own organization_settings row (organization_id = RequireOrganizationId()), so switching per-person recording off cannot miss rows a concurrent flush is inserting. Reads nothing back.",
             new() { ["SetRecordPerPersonAsync"] = 1 }),
