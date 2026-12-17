@@ -1,0 +1,7 @@
+.usage-counts { list-style: none; margin: 0; padding: var(--space-3) var(--space-5); display: grid; gap: var(--space-3); }
+.usage-counts__row { display: grid; grid-template-columns: 1fr auto; gap: var(--space-1) var(--space-3); align-items: baseline; }
+.usage-counts__label { font-size: var(--text-sm); color: var(--ink-2); }
+.usage-counts__group { display: block; font-size: var(--text-2xs); color: var(--ink-4); }
+.usage-counts__value { font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: var(--ink); }
+.usage-counts__bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--surface-sunken); overflow: hidden; }
+.usage-counts__bar span { display: block; height: 100%; background: var(--chart-1); border-radius: 2px; }

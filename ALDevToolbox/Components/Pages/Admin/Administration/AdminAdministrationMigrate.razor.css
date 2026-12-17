@@ -34,3 +34,7 @@
 /* #1706: the search over Earlier migrations, and Migrate again under a failed run's message. */
 .mig ::deep .mig__search { flex: 1 1 18rem; max-width: 28rem; }
 .mig ::deep .mig__again { margin-top: var(--space-2); }
+
+/* #1830: a moved extension's folder name, typed in place on the preview. */
+.mig ::deep .mig__folder-edit { margin-left: calc(-1 * var(--space-2)); }
+.mig ::deep .mig__folder-input { height: var(--control-h-sm); width: 14rem; max-width: 100%; }

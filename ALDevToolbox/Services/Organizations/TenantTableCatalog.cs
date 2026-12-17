@@ -191,6 +191,12 @@ internal static class TenantTableCatalog
         // where, and into which repository. History, like the audit log, so a
         // restore keeps it as it is rather than rolling it back.
         "repository_migrations",
+        // Usage counts (.design/usage.md). History of what was used, like the
+        // audit log: a restore keeps the figures as they are rather than
+        // rolling them back, and the per-person rows are tied to users, which
+        // are not restored either.
+        "organization_activity_days",
+        "user_activity_days",
     ];
 
     /// <summary>

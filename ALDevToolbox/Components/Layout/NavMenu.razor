@@ -293,6 +293,12 @@
                                     <span class="nav-item__label">Administration</span>
                                 </NavLink>
                                 break;
+                            case (AdminGroup, "usage"):
+                                <NavLink class="nav-item" href="/admin/usage" Match="NavLinkMatch.Prefix" ActiveClass="is-active">
+                                    <Icon Name="chart-column" Width="17" Height="17" Css="nav-item__icon" />
+                                    <span class="nav-item__label">Usage</span>
+                                </NavLink>
+                                break;
                             case (AdminGroup, "audit"):
                                 @* Per-org Admin still owns its own audit-log entry for
                                    non-SiteAdmins. SiteAdmins see the cross-org audit log
@@ -312,6 +318,12 @@
                                 <NavLink class="nav-item" href="/site-admin/users" Match="NavLinkMatch.Prefix" ActiveClass="is-active">
                                     <Icon Name="users-round" Width="17" Height="17" Css="nav-item__icon" />
                                     <span class="nav-item__label">@(OrgContext.IsSystemOrganization ? "Users" : "All users")</span>
+                                </NavLink>
+                                break;
+                            case (SiteAdminGroup, "usage"):
+                                <NavLink class="nav-item" href="/site-admin/usage" Match="NavLinkMatch.Prefix" ActiveClass="is-active">
+                                    <Icon Name="chart-column" Width="17" Height="17" Css="nav-item__icon" />
+                                    <span class="nav-item__label">Usage</span>
                                 </NavLink>
                                 break;
                             case (SiteAdminGroup, "audit"):
@@ -496,8 +508,8 @@
         (DeliverGroup, ["solutions", "upgrades", "teams", "pipelines"]),
         (AssistantGroup, ["mcp"]),
         (AdminGroup, ["dashboard", "templates", "modules", "customer-modules", "catalogue", "cookbook",
-            "app-versions", "object-explorer", "translation-memory", "administration", "audit"]),
-        (SiteAdminGroup, ["users", "audit", "backup-storage", "connections", "email", "workers", "logs", "settings"]),
+            "app-versions", "object-explorer", "translation-memory", "administration", "usage", "audit"]),
+        (SiteAdminGroup, ["users", "usage", "audit", "backup-storage", "connections", "email", "workers", "logs", "settings"]),
     ];
 
     /// <summary>The shipped order in the cookie's format, for "Reset to default".</summary>
@@ -622,6 +634,7 @@
         (AdminGroup, "dashboard") => _isAdmin,
         (AdminGroup, "administration") => _isAdmin && ShowPerOrgContent,
         (AdminGroup, "audit") => _isAdmin && !_isSiteAdmin,
+        (AdminGroup, "usage") => _isAdmin,
         (AdminGroup, _) => true,
         (SiteAdminGroup, _) => _isSiteAdmin,
 

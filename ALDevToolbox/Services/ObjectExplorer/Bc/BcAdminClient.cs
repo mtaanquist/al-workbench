@@ -77,7 +77,7 @@ public sealed class BcAdminClient : IBcAdminClient
     internal static BcTenantStorage ParseTenantStorage(string usedJson, string quotasJson)
     {
         var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        long? total = null;
+        long? total = null, byDefault = null, userLicenses = null, additional = null;
         try
         {
             if (!string.IsNullOrWhiteSpace(usedJson))
@@ -103,11 +103,12 @@ public sealed class BcAdminClient : IBcAdminClient
             {
                 using var doc = JsonDocument.Parse(quotasJson);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object
-                    && doc.RootElement.TryGetProperty("storageInKilobytes", out var storage) && storage.ValueKind == JsonValueKind.Object
-                    && storage.TryGetProperty("total", out var t) && t.ValueKind == JsonValueKind.Number
-                    && t.TryGetInt64(out var allowed) && allowed > 0)
+                    && doc.RootElement.TryGetProperty("storageInKilobytes", out var storage) && storage.ValueKind == JsonValueKind.Object)
                 {
-                    total = allowed;
+                    total = Kilobytes(storage, "total") is > 0 and var allowed ? allowed : null;
+                    byDefault = Kilobytes(storage, "default");
+                    userLicenses = Kilobytes(storage, "userLicenses");
+                    additional = Kilobytes(storage, "additionalCapacity");
                 }
             }
         }
@@ -116,7 +117,13 @@ public sealed class BcAdminClient : IBcAdminClient
             throw new BcApiException(null, "Business Central returned storage figures we couldn't read.", ex);
         }
 
-        return new BcTenantStorage(sizes, total);
+        return new BcTenantStorage(sizes, total, byDefault, userLicenses, additional);
+
+        static long? Kilobytes(JsonElement storage, string name) =>
+            storage.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
+                && v.TryGetInt64(out var kb) && kb >= 0
+                ? kb
+                : null;
     }
 
     public async Task<IReadOnlyList<BcEnvironmentOperation>> ListEnvironmentOperationsAsync(

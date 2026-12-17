@@ -1,0 +1,5 @@
+.usage-strip { display: inline-flex; gap: 2px; vertical-align: middle; }
+.usage-strip__day { display: block; width: 5px; height: 14px; border-radius: 1px; background: var(--surface-sunken); }
+.usage-strip__day.is-web { background: var(--chart-1); }
+.usage-strip__day.is-both { background: var(--chart-3); }
+.usage-strip__day.is-mcp { background: var(--chart-4); }

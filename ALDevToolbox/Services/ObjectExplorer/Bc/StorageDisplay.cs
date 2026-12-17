@@ -21,6 +21,14 @@ public static class StorageDisplay
             : Math.Max(1, Math.Round(kilobytes / 1024d)).ToString("N0", CultureInfo.InvariantCulture) + " MB";
     }
 
+    /// <summary>
+    /// "131.00 GB": a storage allowance the way the Business Central admin center prints it,
+    /// two decimals in gigabytes, so the figures can be copied into a note to the customer
+    /// and match what they see. Zero reads "0.00 GB", unlike <see cref="Size"/>.
+    /// </summary>
+    public static string Capacity(long kilobytes) =>
+        (kilobytes / 1024d / 1024d).ToString("N2", CultureInfo.InvariantCulture) + " GB";
+
     /// <summary>"", "warn" or "danger" - the bar's tone for a fraction of the allowance used.</summary>
     public static string Tone(double use) => use >= 1 ? "danger" : use >= WarnFrom ? "warn" : string.Empty;
 

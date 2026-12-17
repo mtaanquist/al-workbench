@@ -73,11 +73,22 @@
                                             <div class="field__hint">by @by</div>
                                         }
                                     </td>
-                                    <td><a href="@row.SourceProjectUrl" target="_blank" rel="noopener">@row.SourceProject</a></td>
+                                    <td>
+                                        <a href="@row.SourceProjectUrl" target="_blank" rel="noopener">@row.SourceProject</a>
+                                        @if (row.SourcesLocked)
+                                        {
+                                            <div class="field__hint">@(row.SourcesRenamed ? "Locked and renamed" : "Locked")</div>
+                                        }
+                                    </td>
                                     <td>
                                         @if (row.RepositoryUrl is { } url)
                                         {
                                             <a class="u-nowrap" href="@url" target="_blank" rel="noopener">@row.RepositoryFullName</a>
+                                            @* Companions live beside the main repository, on the same GitHub host (#1827). *@
+                                            @foreach (var companion in row.CompanionRepositories ?? [])
+                                            {
+                                                <div><a class="u-nowrap" href="@(new Uri(new Uri(url), "/" + companion))" target="_blank" rel="noopener">@companion</a></div>
+                                            }
                                         }
                                         else
                                         {

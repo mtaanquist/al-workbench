@@ -1,0 +1,58 @@
+@*
+    One row per person (or organisation): when they were last active, on how
+    many days, the last 30 days at a glance, and what they used. Sorted by who
+    was active most recently, never ranked by volume.
+*@
+@using ALDevToolbox.Services.Activity
+
+<div class="usage-table">
+<table class="data-table">
+    <thead>
+        <tr>
+            <th>@NameHeader</th>
+            <th>Last active</th>
+            <th class="data-table__num">Active days</th>
+            <th>Last 30 days</th>
+            <th class="data-table__num">Pages</th>
+            <th class="data-table__num">AI assistant calls</th>
+            <th>Used most</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var row in Rows)
+        {
+            <tr>
+                <td>
+                    @if (RowHref?.Invoke(row) is { } href)
+                    {
+                        <a href="@href">@row.Name</a>
+                    }
+                    else
+                    {
+                        <span>@row.Name</span>
+                    }
+                    @if (!string.IsNullOrEmpty(row.Sub))
+                    {
+                        <span class="usage-table__sub">@row.Sub</span>
+                    }
+                </td>
+                <td><Timestamp Value="@row.LastAt" Relative="true" Placeholder="Not yet" /></td>
+                <td class="data-table__num">@row.ActiveDays</td>
+                <td><UsageStrip Days="@row.Strip" From="@StripFrom" /></td>
+                <td class="data-table__num">@row.Pages.ToString("N0")</td>
+                <td class="data-table__num">@row.Calls.ToString("N0")</td>
+                <td>@(row.TopArea ?? "-")</td>
+            </tr>
+        }
+    </tbody>
+</table>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<UsageRow> Rows { get; set; } = Array.Empty<UsageRow>();
+    [Parameter, EditorRequired] public DateOnly StripFrom { get; set; }
+    [Parameter] public string NameHeader { get; set; } = "Person";
+
+    /// <summary>Where a row's name links to; null for no link.</summary>
+    [Parameter] public Func<UsageRow, string?>? RowHref { get; set; }
+}

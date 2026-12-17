@@ -36,11 +36,25 @@ public sealed class RepositoryMigrationService
     /// <summary>Field key for errors about the customer's short name.</summary>
     public const string ShortNameField = "ShortName";
 
+    /// <summary>Field key for errors about a folder name given on the preview (#1830).</summary>
+    public const string FolderField = "FolderNames";
+
+    /// <summary>The longest folder name the preview accepts for a moved extension.</summary>
+    public const int MaxFolderLength = 100;
+
     /// <summary>Field key for errors about the solution that already has the customer's name.</summary>
     public const string SolutionField = "ReplaceSolution";
 
     /// <summary>Field key for errors about the new repository's name.</summary>
     public const string RepositoryNameField = GitHubWorkspaceRepositoryService.NameField;
+
+    /// <summary>Field key for errors about locking the Azure DevOps repositories afterwards.</summary>
+    public const string LockField = "LockSources";
+    /// <summary>
+    /// Field key for errors about the name of the companion repository for the
+    /// source repository with Azure DevOps id <paramref name="sourceRepositoryId"/> (#1827).
+    /// </summary>
+    public static string CompanionField(string sourceRepositoryId) => "Companion:" + sourceRepositoryId;
 
     /// <summary>Field key for errors about GitHub, and about starting the migration.</summary>
     public const string RepositoryField = GitHubWorkspaceRepositoryService.RepositoryField;
@@ -53,6 +67,7 @@ public sealed class RepositoryMigrationService
     private readonly ApplicationVersionService _versions;
     private readonly GenerationService _generation;
     private readonly RepositoryMigrationPublisher _publisher;
+    private readonly AzureDevOpsRepositoryLocker _locker;
     private readonly AppDbContext _db;
     private readonly ILogger<RepositoryMigrationService> _logger;
 
@@ -65,9 +80,11 @@ public sealed class RepositoryMigrationService
         ApplicationVersionService versions,
         GenerationService generation,
         RepositoryMigrationPublisher publisher,
+        AzureDevOpsRepositoryLocker locker,
         AppDbContext db,
         ILogger<RepositoryMigrationService> logger)
     {
+        _locker = locker;
         _azureDevOps = azureDevOps;
         _tokens = tokens;
         _queue = queue;
@@ -177,19 +194,41 @@ public sealed class RepositoryMigrationService
         var target = preview.Target
             ?? throw Refuse(RepositoryField, "This preview can't be migrated any more. Preview again, then create the repository from the new preview.");
 
+        var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            RepositoryField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
+        // Folder names chosen on the preview, and the commit check's messages, go
+        // by repository name: one renamed since would quietly lay out differently.
+        var renamed = repositories
+            .Where(r => preview.Repositories.Any(p => string.Equals(p.Id, r.Id, StringComparison.OrdinalIgnoreCase) && p.Name != r.Name))
+            .Select(r => r.Name)
+            .ToList();
+        if (renamed.Count > 0)
+        {
+            throw Refuse(RepositoryField, $"{string.Join(", ", renamed)} was renamed in Azure DevOps since the preview. Preview again.");
+        }
         var clash = await _publisher.FindSolutionClashAsync(target.CustomerName, ct);
+        var repositoryName = (input.RepositoryName ?? string.Empty).Trim();
         var request = new MigrationCreateRequest(
-            (input.RepositoryName ?? string.Empty).Trim(),
+            repositoryName,
             input.IsPrivate,
             input.AddPipelines,
             input.ReplaceExistingSolution && clash is { CanReplace: true } ? clash.Id : null,
             preview.Repositories
                 .Where(r => r.Commit is not null)
-                .ToDictionary(r => r.Id, r => r.Commit!, StringComparer.OrdinalIgnoreCase));
+                .ToDictionary(r => r.Id, r => r.Commit!, StringComparer.OrdinalIgnoreCase),
+            CompanionsFor(preview, repositoryName, input.CompanionRepositories),
+            input.LockSources,
+            input.LockSources && input.RenameSources);
         await _publisher.CheckAsync(target.CustomerName, request, ct);
 
-        var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
-            RepositoryField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
+        // Said before anything is created, never discovered halfway (#1829).
+        if (request.LockSources
+            && await _locker.CheckAsync(project,
+                ToLock(preview, repositories, request.CompanionRepositories.Select(c => c.SourceRepositoryId)),
+                request.RenameSources, ct) is { } lockBlocker)
+        {
+            throw Refuse(LockField, lockBlocker);
+        }
         var identity = RequireIdentity("starting a migration");
 
         var job = new MigrationPreviewJob(Guid.NewGuid(), identity, project, repositories, target, request);
@@ -210,6 +249,82 @@ public sealed class RepositoryMigrationService
             run.Id, repositories.Count, project.DisplayName, request.RepositoryName, identity.UserId);
         return run;
     }
+
+    /// <summary>
+    /// Why the repositories the preview <paramref name="previewId"/> read could not
+    /// be locked (and renamed, when <paramref name="rename"/>) after the migration,
+    /// or null when they can. Asked as soon as the Admin turns locking on, so a
+    /// missing scope or permission shows before they press Create (#1829). Only
+    /// the repositories the run would lock count: those going into the main
+    /// repository and the companions in <paramref name="companionIds"/>.
+    /// </summary>
+    public async Task<string?> CheckLockAsync(
+        Guid previewId, bool rename, IReadOnlyCollection<string>? companionIds = null, CancellationToken ct = default)
+    {
+        var preview = GetPreview(previewId);
+        if (preview is null) return "This preview is gone. Preview again.";
+        try
+        {
+            var project = ParseProject(preview.ProjectUrl);
+            var repositories = await ListChosenAsync(project, preview.Repositories.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                LockField, "Some of the previewed repositories are no longer in the Azure DevOps project. Preview again.", ct);
+            return await _locker.CheckAsync(project, ToLock(preview, repositories, companionIds ?? []), rename, ct);
+        }
+        catch (PlanValidationException ex)
+        {
+            return string.Join(" ", ex.Errors.Values);
+        }
+    }
+
+    /// <summary>
+    /// The repositories a run from <paramref name="preview"/> would lock: every one
+    /// but those with no extension that are not getting a companion repository.
+    /// </summary>
+    private static List<AzureDevOpsRepository> ToLock(
+        MigrationPreview preview, IReadOnlyList<AzureDevOpsRepository> repositories, IEnumerable<string> companionIds)
+    {
+        var withoutExtension = preview.CompanionRepositories.Select(c => c.RepositoryId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var companions = companionIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return repositories.Where(r => !withoutExtension.Contains(r.Id) || companions.Contains(r.Id)).ToList();
+    }
+
+    /// <summary>
+    /// The companion repositories asked for, kept only for repositories the
+    /// preview found with no extension in them: a page cannot have any other
+    /// repository moved on its own. Each name must be one GitHub accepts, and
+    /// differ from the main repository's and every other companion's.
+    /// </summary>
+    private static List<MigrationCompanionRequest> CompanionsFor(
+        MigrationPreview preview, string repositoryName, IReadOnlyList<MigrationCompanionRequest> asked)
+    {
+        var found = preview.CompanionRepositories.Select(c => c.RepositoryId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var errors = new Dictionary<string, string>();
+        var companions = new List<MigrationCompanionRequest>();
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { repositoryName };
+        foreach (var companion in asked.Where(c => found.Contains(c.SourceRepositoryId)).DistinctBy(c => c.SourceRepositoryId, StringComparer.OrdinalIgnoreCase))
+        {
+            var field = CompanionField(companion.SourceRepositoryId);
+            var name = (companion.RepositoryName ?? string.Empty).Trim();
+            if (name.Length == 0)
+            {
+                errors[field] = "Give the repository a name, or turn this off to leave the repository behind.";
+            }
+            else if (!CompanionNameRegex.IsMatch(name))
+            {
+                errors[field] = "GitHub repository names can only contain letters, digits, hyphens, underscores and full stops, "
+                    + "and can be at most 100 characters long.";
+            }
+            else if (!taken.Add(name))
+            {
+                errors[field] = "Another repository in this migration already has that name. Pick a different one.";
+            }
+            companions.Add(companion with { RepositoryName = name });
+        }
+        if (errors.Count > 0) throw new PlanValidationException(errors);
+        return companions;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex CompanionNameRegex = new(GitHubWorkspaceRepositoryService.NamePattern);
 
     /// <summary>How many earlier migrations the page lists at first, and adds on each Show more.</summary>
     public const int HistoryPageSize = 25;
@@ -240,11 +355,11 @@ public sealed class RepositoryMigrationService
             .Select(m => new
             {
                 m.Id, m.CreatedAt, m.CustomerName, m.ShortName, m.SourceProject, m.SourceProjectUrl, m.SourceRepositoryIds,
-                m.TemplateKey, m.AddTemplateExtensions, m.RepositoryFullName, m.RepositoryUrl,
+                m.TemplateKey, m.AddTemplateExtensions, m.RepositoryFullName, m.RepositoryUrl, m.CompanionRepositories,
                 SolutionId = m.Project != null && m.Project.DeletedAt == null ? m.ProjectId : null,
                 SolutionSlug = m.Project != null && m.Project.DeletedAt == null ? m.Project.Slug : null,
                 StartedBy = m.CreatedByUser != null ? (m.CreatedByUser.DisplayName != "" ? m.CreatedByUser.DisplayName : m.CreatedByUser.Email) : null,
-                m.Succeeded, m.Message,
+                m.Succeeded, m.Message, m.SourcesLocked, m.SourcesRenamed,
             })
             .ToListAsync(ct);
 
@@ -253,7 +368,9 @@ public sealed class RepositoryMigrationService
                 m.Id, m.CreatedAt, m.CustomerName, m.SourceProject, m.SourceProjectUrl,
                 m.RepositoryFullName, m.RepositoryUrl, m.SolutionId, m.SolutionSlug, m.StartedBy, m.Succeeded, m.Message,
                 m.SourceRepositoryIds.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                m.ShortName, m.TemplateKey, m.AddTemplateExtensions))
+                m.ShortName, m.TemplateKey, m.AddTemplateExtensions,
+                (m.CompanionRepositories ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                m.SourcesLocked, m.SourcesRenamed))
                 .ToList(),
             total);
     }
@@ -279,6 +396,18 @@ public sealed class RepositoryMigrationService
         if (customer.Length == 0)
         {
             errors[CustomerField] = "Enter the customer's name, for example CRONUS A/S.";
+        }
+        var folderNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (source, raw) in input.FolderNames ?? new Dictionary<string, string>())
+        {
+            var name = (raw ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(source) || name.Length == 0) continue; // blank puts the folder back to its own name
+            if (FolderProblem(name) is { } problem)
+            {
+                errors[FolderField] = problem;
+                break;
+            }
+            folderNames[source] = name;
         }
         if (errors.Count > 0) throw new PlanValidationException(errors);
 
@@ -324,7 +453,40 @@ public sealed class RepositoryMigrationService
         }
 
         return new MigrationTarget(template.Key, template.Name, customer, input.AddTemplateExtensions, plan,
-            await ProductionVersionAsync(customer, ct));
+            await ProductionVersionAsync(customer, ct))
+        {
+            FolderNames = folderNames,
+        };
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex FolderPattern =
+        new(@"^[\p{L}0-9][\p{L}0-9 ._-]*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> ReservedFolderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>
+    /// Why <paramref name="name"/> can't be a moved extension's folder, or null
+    /// when it can: one folder (no slashes), starting with a letter or digit, of
+    /// letters, digits, spaces, dots, dashes and underscores, and a name Windows
+    /// accepts too, since the team clones the repository there.
+    /// </summary>
+    internal static string? FolderProblem(string name)
+    {
+        if (name.Length > MaxFolderLength) return $"A folder name can be at most {MaxFolderLength} characters.";
+        if (ReservedFolderNames.Contains(name.Split('.')[0].TrimEnd()))
+        {
+            return $"\"{name}\" is a name Windows keeps for itself, so the folder could not be cloned there. Choose another.";
+        }
+        if (!FolderPattern.IsMatch(name) || name.EndsWith('.'))
+        {
+            return $"\"{name}\" can't be a folder name. Start with a letter or digit, and use only letters, digits, spaces, dots, dashes and underscores.";
+        }
+        return null;
     }
 
     /// <summary>
@@ -444,11 +606,24 @@ public sealed record SourceProjectListing(AzureDevOpsProject Project, IReadOnlyL
 /// Delete the solution that already has the customer's name first. Honoured only
 /// when that solution came from an earlier migration whose repository is gone.
 /// </param>
+/// <param name="Companions">
+/// A repository of its own for each listed repository with no extension (#1827),
+/// by Azure DevOps id; one left out stays behind.
+/// </param>
+/// <param name="LockSources">Make the moved Azure DevOps repositories read-only once the GitHub repository holds the code (#1829).</param>
+/// <param name="RenameSources">Also rename them to <c>&lt;name&gt;-ARCHIVED</c>; only with <paramref name="LockSources"/>.</param>
 public sealed record MigrationCreateInput(
     string? RepositoryName,
     bool IsPrivate = true,
     bool AddPipelines = true,
-    bool ReplaceExistingSolution = false);
+    bool ReplaceExistingSolution = false,
+    IReadOnlyList<MigrationCompanionRequest>? Companions = null,
+    bool LockSources = false,
+    bool RenameSources = false)
+{
+    /// <summary>The companions asked for; never null.</summary>
+    public IReadOnlyList<MigrationCompanionRequest> CompanionRepositories => Companions ?? [];
+}
 
 /// <summary>One earlier migration, as the page lists it.</summary>
 /// <param name="SolutionId">The solution it created, while that solution still exists.</param>
@@ -472,7 +647,10 @@ public sealed record RepositoryMigrationHistoryRow(
     IReadOnlyList<string> SourceRepositoryIds,
     string? ShortName,
     string TemplateKey,
-    bool AddTemplateExtensions);
+    bool AddTemplateExtensions,
+    IReadOnlyList<string>? CompanionRepositories = null,
+    bool SourcesLocked = false,
+    bool SourcesRenamed = false);
 
 /// <summary>A page of earlier migrations, and how many match in all.</summary>
 public sealed record RepositoryMigrationHistoryPage(IReadOnlyList<RepositoryMigrationHistoryRow> Rows, int Total);
@@ -480,8 +658,13 @@ public sealed record RepositoryMigrationHistoryPage(IReadOnlyList<RepositoryMigr
 /// <summary>What the Admin chose to move the repositories into, as the page sends it.</summary>
 /// <param name="ShortName">Optional short form of the customer's name, as on New Workspace.</param>
 /// <param name="AddTemplateExtensions">Whether the template's own extensions and modules come along too.</param>
+/// <param name="FolderNames">
+/// Folder names the Admin gave moved extensions on the preview, by
+/// <see cref="MigrationExtension.Source"/> (#1830). A blank name puts the folder back to its own.
+/// </param>
 public sealed record MigrationTargetInput(
     string? TemplateKey,
     string? CustomerName,
     string? ShortName = null,
-    bool AddTemplateExtensions = false);
+    bool AddTemplateExtensions = false,
+    IReadOnlyDictionary<string, string>? FolderNames = null);

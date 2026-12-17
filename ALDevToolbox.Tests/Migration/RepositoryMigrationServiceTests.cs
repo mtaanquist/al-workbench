@@ -8,7 +8,9 @@ using ALDevToolbox.Services.Migration;
 using ALDevToolbox.Services.Templates;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
+using Bunit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ALDevToolbox.Tests.Migration;
@@ -111,6 +113,59 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Folder_names_given_on_the_preview_go_to_the_run_trimmed_and_blank_ones_dropped()
+    {
+        await SeedUserWithTokenAsync();
+        var target = Cronus with
+        {
+            FolderNames = new Dictionary<string, string> { ["cronus-payroll"] = "  Core ", ["cronus-base/App"] = " " },
+        };
+
+        var preview = await NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r2"], target);
+
+        preview.FolderNames.Should().BeEquivalentTo(new Dictionary<string, string> { ["cronus-payroll"] = "Core" });
+        _queue.Reader.TryRead(out var job).Should().BeTrue();
+        job!.Target.FolderNames.Should().BeEquivalentTo(new Dictionary<string, string> { ["cronus-payroll"] = "Core" });
+    }
+
+    [Theory]
+    [InlineData("Sales/Core")]
+    [InlineData(".github")]
+    [InlineData("Core.")]
+    [InlineData("CON")]
+    [InlineData("nul.txt")]
+    [InlineData("Core:1")]
+    [InlineData("Core\u0663")] // an Arabic-Indic digit
+    public async Task A_folder_name_that_is_not_one_plain_folder_is_refused_under_the_folder_field(string folder)
+    {
+        await SeedUserWithTokenAsync();
+        var target = Cronus with { FolderNames = new Dictionary<string, string> { ["cronus-payroll"] = folder } };
+
+        var act = () => NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r2"], target);
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors.Should().ContainKey(RepositoryMigrationService.FolderField);
+    }
+
+    [Fact]
+    public async Task A_folder_name_longer_than_the_limit_is_refused()
+    {
+        await SeedUserWithTokenAsync();
+        var target = Cronus with
+        {
+            FolderNames = new Dictionary<string, string> { ["cronus-payroll"] = new string('a', RepositoryMigrationService.MaxFolderLength + 1) },
+        };
+
+        var act = () => NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r2"], target);
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryMigrationService.FolderField].Should().Contain(RepositoryMigrationService.MaxFolderLength.ToString());
+    }
+
+    [Fact]
     public async Task No_repository_chosen_is_refused()
     {
         await SeedUserWithTokenAsync();
@@ -206,6 +261,24 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_repository_renamed_in_azure_devops_since_the_preview_is_refused()
+    {
+        await SeedUserWithTokenAsync();
+        var preview = await NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r1"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReady(preview.Id);
+
+        var renamed = Listing.Replace("\"cronus-base\"", "\"cronus-core\"");
+        var act = () => NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, renamed))
+            .StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as"));
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryMigrationService.RepositoryField].Should().Contain("cronus-core was renamed").And.Contain("Preview again");
+        _queue.Reader.TryRead(out _).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task A_ready_preview_is_refused_on_the_request_while_github_is_not_set_up()
     {
         await SeedUserWithTokenAsync();
@@ -219,6 +292,80 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         (await act.Should().ThrowAsync<PlanValidationException>())
             .Which.Errors[RepositoryMigrationService.RepositoryField].Should().Contain("GitHub is not set up");
         _queue.Reader.TryRead(out _).Should().BeFalse("nothing is queued before GitHub could take it");
+    }
+
+    [Fact]
+    public async Task Turning_on_the_lock_asks_azure_devops_up_front_whether_the_person_may_lock()
+    {
+        await SeedUserWithTokenAsync();
+        var allowed = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+        var svc = NewService(_db.NewContext(), allowed);
+        var preview = await svc.StartPreviewAsync(Project, ["r1"], Cronus);
+        _queue.Reader.TryRead(out _);
+
+        (await svc.CheckLockAsync(preview.Id, rename: true)).Should().BeNull();
+        allowed.Requests.Should().NotContain(r => r.Method != HttpMethod.Get, "a check changes nothing");
+
+        var refused = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { ManagePermissions = [false] };
+        (await NewService(_db.NewContext(), refused).CheckLockAsync(preview.Id, rename: false))
+            .Should().Contain("Manage permissions").And.Contain("cronus-base");
+        (await svc.CheckLockAsync(Guid.NewGuid(), rename: false)).Should().Contain("Preview again");
+    }
+
+    [Fact]
+    public async Task The_lock_check_counts_only_the_repositories_the_run_would_lock()
+    {
+        await SeedUserWithTokenAsync();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps();
+        var svc = NewService(_db.NewContext(), ado);
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        (await svc.CheckLockAsync(preview.Id, rename: false)).Should().BeNull();
+        ado.Requests.Where(r => r.Path.Contains("/_apis/permissions/")).Should()
+            .OnlyContain(r => r.Query.Contains("r1") && !r.Query.Contains("r2"), "cronus-payroll stays put unless it gets its own repository");
+
+        ado.Requests.Clear();
+        (await svc.CheckLockAsync(preview.Id, rename: false, companionIds: ["r2"])).Should().BeNull();
+        ado.Requests.Where(r => r.Path.Contains("/_apis/permissions/")).Should().Contain(r => r.Query.Contains("r2"));
+    }
+
+    [Fact]
+    public async Task Step_5_says_why_locking_cannot_happen_and_keeps_create_disabled_until_it_is_turned_off()
+    {
+        await SeedUserWithTokenAsync();
+        var ado = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { ManagePermissions = [false] };
+        var svc = NewService(_db.NewContext(), ado);
+        var preview = await svc.StartPreviewAsync(Project, ["r1"], Cronus);
+        _queue.Reader.TryRead(out _);
+
+        using var bunit = new Bunit.BunitContext();
+        bunit.Services.AddSingleton(svc);
+        bunit.Services.AddSingleton(new ALDevToolbox.Services.IconCatalog(NullLogger<ALDevToolbox.Services.IconCatalog>.Instance));
+        bunit.Services.AddSingleton(typeof(Microsoft.Extensions.Logging.ILogger<>), typeof(NullLogger<>));
+        var step = bunit.Render<ALDevToolbox.Components.Pages.Admin.Administration.MigrationCreateStep>(p => p
+            .Add(c => c.Preview, preview)
+            .Add(c => c.GitHub, new MigrationGitHubReadiness("cronus-dk", null)));
+        AngleSharp.Dom.IElement Create() => step.FindAll("button.btn--primary").Single();
+        Create().HasAttribute("disabled").Should().BeFalse("locking is off by default");
+        step.Markup.Should().NotContain("rename them");
+
+        AngleSharp.Dom.IElement LockSwitch() =>
+            step.FindAll("label.switch").Single(l => l.TextContent.Contains("Lock the Azure DevOps")).QuerySelector("input")!;
+        LockSwitch().Change(true);
+
+        // The check runs off the event: wait for the render that finishes it, not just the first one.
+        step.WaitForAssertion(() =>
+        {
+            step.Markup.Should().Contain("Manage permissions").And.Contain("cronus-base").And.NotContain("Checking your access");
+            Create().HasAttribute("disabled").Should().BeTrue("a lock that would fail is said before anything is created");
+        });
+        step.Markup.Should().Contain("Also rename them, e.g. cronus-base to cronus-base-ARCHIVED");
+
+        LockSwitch().Change(false);
+        step.WaitForAssertion(() => Create().HasAttribute("disabled").Should().BeFalse());
+        ado.Requests.Should().NotContain(r => r.Method != HttpMethod.Get);
     }
 
     [Fact]
@@ -241,6 +388,59 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         // Past the template: the next refusal is GitHub's, not "that template no longer exists".
         var errors = (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors;
         errors.Should().NotContainKey(RepositoryMigrationService.TemplateField);
+        errors[RepositoryMigrationService.RepositoryField].Should().Contain("GitHub is not set up");
+    }
+
+    [Fact]
+    public async Task A_companion_repository_named_like_another_in_the_run_is_refused_before_anything_starts()
+    {
+        await SeedUserWithTokenAsync();
+        var svc = NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing));
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        var act = () => svc.StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as",
+            Companions: [new MigrationCompanionRequest("r2", "Cronus-AS")]));
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryMigrationService.CompanionField("r2")].Should().Contain("already has that name");
+        _queue.Reader.TryRead(out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not a name")]
+    public async Task A_companion_repository_needs_a_name_github_accepts(string name)
+    {
+        await SeedUserWithTokenAsync();
+        var svc = NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing));
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        var act = () => svc.StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as",
+            Companions: [new MigrationCompanionRequest("r2", name)]));
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors.Should().ContainKey(RepositoryMigrationService.CompanionField("r2"));
+    }
+
+    [Fact]
+    public async Task Only_a_repository_without_extensions_can_be_moved_on_its_own()
+    {
+        await SeedUserWithTokenAsync();
+        var svc = NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing));
+        var preview = await svc.StartPreviewAsync(Project, ["r1", "r2"], Cronus);
+        _queue.Reader.TryRead(out _);
+        MarkReadyWithCompanion(preview.Id);
+
+        // r1 holds the extension: asking for it on its own is ignored, even with a name that would clash.
+        var act = () => svc.StartMigrationAsync(preview.Id, new MigrationCreateInput("cronus-as",
+            Companions: [new MigrationCompanionRequest("r1", "cronus-as")]));
+
+        var errors = (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors;
+        errors.Should().NotContainKey(RepositoryMigrationService.CompanionField("r1"));
         errors[RepositoryMigrationService.RepositoryField].Should().Contain("GitHub is not set up");
     }
 
@@ -336,6 +536,11 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         new([new MigrationExtension("cronus-base", "", "cronus-base", "id", "CRONUS Base", "CRONUS", "1.0.0.0")], []);
 
     private static readonly MigrationWorkspace ReadyWorkspace = new("Test Runtime", [], [], [], [], [], 3);
+
+    /// <summary>As <see cref="MarkReady"/>, with cronus-payroll (r2) holding no extension.</summary>
+    private void MarkReadyWithCompanion(Guid previewId) =>
+        _queue.MarkDone(previewId, ReadyAnalysis with { Companions = ["cronus-payroll"] }, ReadyWorkspace, MigrationTestServices.Target(),
+            [new MigrationCompanion("r2", "cronus-payroll", 4, [])]);
 
     /// <summary>A preview that read one extension cleanly, with the target it laid out.</summary>
     private void MarkReady(Guid previewId) =>
@@ -466,6 +671,7 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         new ApplicationVersionService(ctx, NullLogger<ApplicationVersionService>.Instance, _db.OrgContext),
         _db.NewGenerationService(ctx),
         _db.NewRepositoryMigrationPublisher(ctx),
+        _db.NewAzureDevOpsRepositoryLocker(ctx, handler),
         ctx,
         NullLogger<RepositoryMigrationService>.Instance);
 

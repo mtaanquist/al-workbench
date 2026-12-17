@@ -1,0 +1,25 @@
+@*
+    The time range row on the usage pages: real links, so a range can be
+    bookmarked and the back button works. Keeps the page's other query value
+    (which grid) when the range changes.
+*@
+@using ALDevToolbox.Services.Activity
+
+<PillTabs Items="@_items" AriaLabel="Time range" />
+
+@code {
+    [Parameter, EditorRequired] public string BasePath { get; set; } = string.Empty;
+    [Parameter] public int Days { get; set; } = UsageRanges.Default;
+
+    /// <summary>Extra query, already encoded, starting with <c>&amp;</c>.</summary>
+    [Parameter] public string? ExtraQuery { get; set; }
+
+    private IReadOnlyList<PillTabs.PillTabItem> _items = Array.Empty<PillTabs.PillTabItem>();
+
+    protected override void OnParametersSet()
+    {
+        _items = UsageRanges.All
+            .Select(d => new PillTabs.PillTabItem(UsageRanges.Label(d), $"{BasePath}?days={d}{ExtraQuery}", null, d == Days))
+            .ToList();
+    }
+}

@@ -58,6 +58,13 @@ internal static class UpgradesListWording
     public sealed record Part(string Text, string? Tone);
 
     /// <summary>
+    /// How many of the upgrade's environments are Production, said even when none are, so a
+    /// sandbox-only upgrade reads as such at a glance. Null while the upgrade has no environments.
+    /// </summary>
+    public static string? ProductionCount(EnvironmentUpgradeSummary u) =>
+        u.LineCount == 0 ? null : $"{u.ProductionCount} production";
+
+    /// <summary>
     /// "6 updated, 1 running, 1 failed": each state with lines, in the order a wave goes
     /// through them read backwards - what is done, what is under way, what went wrong, then
     /// what is still to come. Running and failed carry a tone, because those are the two

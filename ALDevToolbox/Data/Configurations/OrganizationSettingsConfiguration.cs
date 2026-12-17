@@ -80,6 +80,8 @@ internal sealed class OrganizationSettingsConfiguration : IEntityTypeConfigurati
             .HasColumnName("auto_import_previews_enabled").IsRequired().HasDefaultValue(false);
         entity.Property(e => e.AgentsMayDeployToProduction)
             .HasColumnName("agents_may_deploy_to_production").IsRequired().HasDefaultValue(false);
+        entity.Property(e => e.RecordUserActivity)
+            .HasColumnName("record_user_activity").IsRequired().HasDefaultValue(false);
         // text[] like default_supported_countries; empty array default so the
         // NOT NULL column backfills on existing rows (empty = all providers allowed).
         entity.Property(e => e.AllowedRepositoryProviders)

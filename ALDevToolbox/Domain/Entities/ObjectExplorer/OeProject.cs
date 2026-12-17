@@ -147,6 +147,15 @@ public class OeProject
     /// </summary>
     public long? BcStorageQuotaKb { get; set; }
 
+    /// <summary>The part of <see cref="BcStorageQuotaKb"/> every tenant gets by default, in kilobytes. Null until read.</summary>
+    public long? BcStorageDefaultKb { get; set; }
+
+    /// <summary>The part of <see cref="BcStorageQuotaKb"/> the customer's user licences add, in kilobytes. Null until read.</summary>
+    public long? BcStorageUserLicensesKb { get; set; }
+
+    /// <summary>The part of <see cref="BcStorageQuotaKb"/> the customer bought as additional capacity, in kilobytes. Null until read.</summary>
+    public long? BcStorageAdditionalKb { get; set; }
+
     /// <summary>When the storage figures were last read - this and each environment's size.</summary>
     public DateTime? BcStorageFetchedAt { get; set; }
 

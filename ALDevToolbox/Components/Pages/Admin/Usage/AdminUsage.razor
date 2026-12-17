@@ -1,0 +1,115 @@
+@page "/admin/usage"
+@attribute [Authorize(Roles = "Admin")]
+@using ALDevToolbox.Components.Shared.Usage
+@using ALDevToolbox.Services.Activity
+@inject ActivityService Activity
+
+<PageTitle>Usage · AL Workbench</PageTitle>
+
+@*
+    Who uses AL Workbench, and for what: the org admin's usage overview
+    (.design/usage.md). Static SSR; the range and the tab are links. While
+    "Record usage per person" is off the page shows the organisation's totals
+    and offers to turn it on; once on, the chart and the table of people.
+*@
+
+<div class="page">
+    <PageHead Title="Usage" Trail="@Trail">
+        <SubtitleContent>Which parts of AL Workbench your organisation uses, in the browser and through AI assistants.</SubtitleContent>
+    </PageHead>
+
+    <UsageTabs Active="UsageTabs.Tab.Overview" Days="@_days">
+        <UsageRangeTabs BasePath="/admin/usage" Days="@_days" />
+    </UsageTabs>
+
+    @if (_overview is null && _totals is null)
+    {
+        <LoadingBlock />
+    }
+    else if (_totals is not null)
+    {
+        <UsageCues Items="@OrgCues()" />
+
+        <section class="card">
+            <EmptyState Icon="chart-column" Title="See usage per person">
+                <Text>
+                    Record which parts each person uses, to see who has started using AL Workbench and
+                    what for. Only counts per day are kept, for 13 months.
+                </Text>
+                <Action><UsageRecordingControl Enabled="false" /></Action>
+            </EmptyState>
+        </section>
+
+        <div class="usage-cols">
+            <section class="card">
+                <div class="card__head"><h2 class="card__title">Pages opened, by area</h2></div>
+                <UsageCountList Items="@_totals.Areas" EmptyTitle="No pages opened in this period" />
+            </section>
+            <section class="card">
+                <div class="card__head"><h2 class="card__title">AI assistant tools</h2></div>
+                <UsageCountList Items="@_totals.Tools" EmptyTitle="No assistant calls in this period" />
+            </section>
+        </div>
+    }
+    else
+    {
+        var o = _overview!;
+        <UsageCues Items="@PeopleCues(o)" />
+
+        <section class="card">
+            <div class="card__head">
+                <h2 class="card__title">Active people per @(o.BinDays == 1 ? "day" : "week")</h2>
+                <UsageLegend />
+            </div>
+            <div class="card__body"><UsageChart Bins="@o.Bins" BinDays="@o.BinDays" Noun="people" /></div>
+        </section>
+
+        <section class="card card--flush">
+            <div class="card__head"><h2 class="card__title">People</h2></div>
+            <UsageTable Rows="@o.Rows" StripFrom="@o.To.AddDays(-(ActivityService.StripDays - 1))"
+                        RowHref="@(r => $"/admin/usage/people/{r.Id}?days={_days}")" />
+        </section>
+
+        <div class="usage-foot">
+            <span>Per-person figures are kept for 13 months. Each person can see their own under Account.</span>
+            <UsageRecordingControl Enabled="true" />
+        </div>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "days")] public int? Days { get; set; }
+
+    private static readonly IReadOnlyList<Crumb> Trail = new[] { new Crumb("Admin", "/admin"), new Crumb("Usage") };
+
+    private int _days;
+    private bool _perPerson;
+    private UsageOverview? _overview;
+    private UsageOrganizationTotals? _totals;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _days = UsageRanges.Normalise(Days);
+        _perPerson = await Activity.IsRecordingPerPersonAsync();
+        if (_perPerson) _overview = await Activity.GetPeopleOverviewAsync(_days);
+        else _totals = await Activity.GetOrganizationTotalsAsync(_days);
+    }
+
+    private IReadOnlyList<UsageCues.UsageCue> OrgCues() => new UsageCues.UsageCue[]
+    {
+        new("Pages opened", _totals!.Pages.ToString("N0"), UsageCues.Change(_totals.Pages, _totals.PagesBefore, _days)),
+        new("AI assistant calls", _totals.Calls.ToString("N0"),
+            _totals.Tools.FirstOrDefault() is { } top ? $"Most used: {top.Label}" : "None in this period"),
+    };
+
+    private IReadOnlyList<UsageCues.UsageCue> PeopleCues(UsageOverview o) => new UsageCues.UsageCue[]
+    {
+        new("Active people", o.Totals.Active.ToString("N0"),
+            o.Totals.Total - o.Totals.Active is var idle and > 0 ? $"{idle} not active in this period" : "Everyone was active",
+            $"of {o.Totals.Total}"),
+        new("Active days per person", o.Totals.MedianActiveDays.ToString("N0"), "Median, of those active"),
+        new("Pages opened", o.Totals.Pages.ToString("N0"), UsageCues.Change(o.Totals.Pages, o.Totals.PagesBefore, _days)),
+        new("AI assistant calls", o.Totals.Calls.ToString("N0"),
+            o.Totals.Calls == 0 ? "None in this period" : $"{o.Totals.CallSubjects} {(o.Totals.CallSubjects == 1 ? "person" : "people")}"),
+    };
+}

@@ -14,14 +14,15 @@ name: bc-api-version
 # trap. There is no failing build to prompt a bump, so the pin only moves if
 # something deliberately looks — which is this workflow.
 #
-# NO CREDENTIALS NEEDED. The probe distinguishes versions by status code alone:
+# NO CREDENTIALS NEEDED. The probe reads Microsoft's own API reference, where
+# every route section says "Currently, the latest version is v2.NN", and takes the
+# highest version any of a few reference pages states.
 #
-#   GET /admin/v2.29/applications/businesscentral/environments -> 401  (route exists)
-#   GET /admin/v2.30/applications/businesscentral/environments -> 400  (no such route)
-#
-# An unauthenticated request to a real version is rejected for *auth*; an unknown
-# version is rejected as a *bad request*. So we can map the version ceiling
-# without a token, which is why this runs with no secrets at all.
+# It used to probe the API itself instead: an unauthenticated call answered 401
+# for a real version and 400 for an unknown one. By December 2026 the API
+# answered 401 for every version string, even `bogus`, so that walk reported
+# v2.59 when the latest was v2.29 (#1822). Don't go back to status codes without
+# checking that an unknown version is still rejected differently.
 #
 # OUT OF BAND ON PURPOSE. It is not part of build.yml and is not a required
 # check. Version currency is not a property of a pull request, and wiring a live
@@ -66,51 +67,37 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "minor=${version#v2.}" >> "$GITHUB_OUTPUT"
 
-      - name: Probe for newer versions
+      - name: Read the latest documented version
         id: probe
         env:
           PINNED: ${{ steps.pinned.outputs.version }}
           PINNED_MINOR: ${{ steps.pinned.outputs.minor }}
         run: |
           set -euo pipefail
-          base=https://api.businesscentral.dynamics.com/admin
-          probe() {
-            curl -s -o /dev/null -w '%{http_code}' --max-time 20 --retry 2 --retry-delay 5 \
-              "$base/v2.$1/applications/businesscentral/environments" || echo "000"
-          }
+          base=https://learn.microsoft.com/en-us/dynamics365/business-central/dev-itpro/administration
+          # Several pages, so one page lagging behind (or moving) doesn't hide a
+          # new version. Each one repeats the sentence on every route.
+          pages="administration-center-api_environments administration-center-api_app_management administration-center-api_environment_settings administration-center-api_reschedule_updates"
+          ceiling=0
+          for page in $pages; do
+            html=$(curl -sL --max-time 30 --retry 2 --retry-delay 5 "$base/$page" || true)
+            found=$(printf '%s' "$html" | grep -oP 'latest version is v2\.\K\d+' | sort -n | tail -1 || true)
+            echo "$page -> ${found:-nothing found}"
+            if [ -n "$found" ] && [ "$found" -gt "$ceiling" ]; then
+              ceiling=$found
+            fi
+          done
 
-          # Sanity gate. If the version we actually ship does not answer 401, the
-          # 401/400 assumption this whole probe rests on no longer holds (or
-          # Microsoft is having a bad day). Either way, reporting "you are behind"
-          # would be guesswork -- say so and stop, rather than filing a wrong issue.
-          pinned_status=$(probe "$PINNED_MINOR")
-          if [ "$pinned_status" != "401" ]; then
-            echo "::warning::Pinned $PINNED returned $pinned_status, expected 401. Skipping the probe rather than guessing."
+          # Sanity gate. If no page states a version, the wording changed or the
+          # pages moved. Reporting "you are behind" (or "all clear") would be a
+          # guess, so warn and stop rather than file a wrong issue.
+          if [ "$ceiling" -eq 0 ]; then
+            echo "::warning::No reference page stated a latest version. The wording or the page names changed; update this workflow."
             echo "behind=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # Walk up until a version stops existing. Capped so a change in
-          # Microsoft's error semantics can't turn this into an unbounded loop
-          # hammering their API.
-          ceiling=$PINNED_MINOR
-          for offset in $(seq 1 30); do
-            candidate=$((PINNED_MINOR + offset))
-            status=$(probe "$candidate")
-            echo "v2.$candidate -> $status"
-            if [ "$status" = "401" ]; then
-              ceiling=$candidate
-            elif [ "$status" = "400" ]; then
-              break
-            else
-              # Anything else (5xx, timeout) is inconclusive rather than an
-              # answer. Stop here and report only what we confirmed.
-              echo "::warning::v2.$candidate returned $status; stopping the walk at v2.$ceiling."
-              break
-            fi
-          done
-
-          echo "Ceiling: v2.$ceiling (pinned v2.$PINNED_MINOR)"
+          echo "Latest documented: v2.$ceiling (pinned $PINNED)"
           echo "ceiling=v2.$ceiling" >> "$GITHUB_OUTPUT"
           if [ "$ceiling" -gt "$PINNED_MINOR" ]; then
             echo "behind=true" >> "$GITHUB_OUTPUT"
@@ -129,20 +116,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TITLE: Business Central Admin Center API has a newer version than we pin
           BODY: |
-            The monthly probe found a newer Admin Center API version than the one we address.
+            Microsoft's Admin Center API reference names a newer version than the one we address.
 
             | | Version |
             |---|---|
             | Pinned (`BcConstants.AdminApiVersion`) | `${{ steps.pinned.outputs.version }}` |
-            | Latest serving | `${{ steps.probe.outputs.ceiling }}` |
+            | Latest documented | `${{ steps.probe.outputs.ceiling }}` |
 
             ## What to do
 
             Update `AdminApiVersion` in `ALDevToolbox/Services/ObjectExplorer/Bc/BcConstants.cs`, then run a Test connection against a real tenant.
 
-            The probe confirms a version **exists** (it answers 401 rather than 400 unauthenticated); it does not confirm the response shape is unchanged. `BcAdminClient.ParseEnvironments` reads `value[].name` and `value[].type`, so a shape change would surface as an empty environment list rather than an error — worth an actual look, not just a green build.
+            The probe only reads the version number from the docs; it does not confirm the response shape is unchanged. `BcAdminClient.ParseEnvironments` reads `value[].name` and `value[].type`, so a shape change would surface as an empty environment list rather than an error — worth an actual look, not just a green build.
 
-            A bump on its own adds nothing: new endpoints only help once something calls them. Read the [Admin Center API release notes](https://learn.microsoft.com/en-us/dynamics365/business-central/dev-itpro/administration/administration-center-api) for every version between the two above and note anything Solutions, Releases or Upgrades could use (the App Management surface arrived this way in v2.29). Open a separate issue per feature worth wiring in, so the bump itself stays a one-line change.
+            A bump on its own adds nothing: new endpoints only help once something calls them. Read the [Admin Center API reference](https://learn.microsoft.com/en-us/dynamics365/business-central/dev-itpro/administration/administration-center-api) for anything marked "INTRODUCED IN" a version between the two above and note anything Solutions, Releases or Upgrades could use (the App Management surface arrived this way in v2.29). Open a separate issue per feature worth wiring in, so the bump itself stays a one-line change.
 
             ## No rush, but don't ignore it
 
