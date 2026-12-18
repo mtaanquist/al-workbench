@@ -295,6 +295,31 @@ public sealed class PipelineBuildsReleaseTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task With_only_a_disabled_release_pipeline_the_row_points_to_enabling_it()
+    {
+        var seed = await SeedAsync();
+        var rpId = await SeedReleasePipelineAsync(seed, "CRONUS App to UAT", seed.SandboxEnvId);
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeReleasePipelines.Where(r => r.Id == rpId)
+                .ExecuteUpdateAsync(u => u.SetProperty(r => r.DisabledAt, DateTime.UtcNow));
+        }
+        var cut = RenderPage(seed);
+
+        ActThen(cut,
+            () => cut.Find(ReleaseButton(seed.OlderBuildId)).Click(),
+            () => cut.Find("#pb-rel-title").TextContent.Should().StartWith($"Deploy build #{seed.OlderBuildId} from "));
+        cut.WaitForAssertion(() =>
+        {
+            System.Text.RegularExpressions.Regex.Replace(cut.Find(".modal-layer .confirm-dialog__body p").TextContent, @"\s+", " ").Trim()
+                .Should().Be($"The deployment pipeline for CRONUS App's builds is disabled. Enable it to deploy build #{seed.OlderBuildId}.");
+            cut.Find("a[aria-label='Open CRONUS App to UAT']").GetAttribute("href")
+                .Should().Be($"/pipelines/deployments/{rpId}?deploy={seed.OlderBuildId}");
+            cut.FindAll(".modal-layer .btn--primary").Should().BeEmpty("setting up another one is not the usual next step");
+        });
+    }
+
+    [Fact]
     public async Task With_no_release_pipeline_the_row_offers_to_set_one_up_and_then_carries_on_to_the_release()
     {
         var seed = await SeedAsync();
@@ -315,7 +340,7 @@ public sealed class PipelineBuildsReleaseTests : IAsyncDisposable
         editor.WaitForAssertion(() =>
         {
             editor.Find("#rpe-build").GetAttribute("value").Should().Be(seed.PipelineId.ToString());
-            editor.Markup.Should().Contain($"After you create it, you choose when build #{seed.OlderBuildId} installs.");
+            editor.Markup.Should().Contain($"After you create and enable it, you choose when build #{seed.OlderBuildId} installs.");
             editor.Find(".page-head__actions a.btn").GetAttribute("href").Should().Be($"/pipelines/{seed.PipelineId}");
         });
         // The editor can still render once more after the fields above settle, which
@@ -337,6 +362,15 @@ public sealed class PipelineBuildsReleaseTests : IAsyncDisposable
         });
 
         var detail = _ctx.Render<ReleasePipelineDetail>(p => p.Add(x => x.Id, releasePipelineId));
+        // A new pipeline starts disabled (#1852): Deploy waits until it is enabled.
+        detail.WaitForAssertion(() =>
+        {
+            System.Text.RegularExpressions.Regex.Replace(detail.Find(".alert--info").TextContent, @"\s+", " ").Trim()
+                .Should().Be($"This deployment pipeline is disabled, so nothing deploys through it. Enable it to deploy build #{seed.OlderBuildId}.");
+            detail.Markup.Should().Contain("No deployments yet");
+        });
+        detail.FindAll("#rb-title").Should().BeEmpty();
+        detail.WaitForAssertion(() => detail.FindAll("button.btn--primary").Single(b => b.TextContent.Contains("Enable pipeline")).Click());
         detail.WaitForAssertion(() =>
         {
             detail.Find("#rb-title").TextContent.Should().Be("Deploy to CRONUS Denmark — UAT");

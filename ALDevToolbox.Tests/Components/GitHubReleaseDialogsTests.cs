@@ -384,7 +384,7 @@ public sealed class GitHubReleaseDialogsTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_new_pipeline_starts_on_the_delivery_window_and_cannot_be_set_to_right_away()
+    public async Task A_new_production_pipeline_starts_on_the_delivery_window_and_cannot_be_set_to_right_away()
     {
         var seed = await SeedAsync();
         _db.AddGitHubServices(_ctx.Services, new FakeGitHubApi());
@@ -405,8 +405,8 @@ public sealed class GitHubReleaseDialogsTests : IAsyncDisposable
             cut.Find("#rpe-env").Change(production.ToString());
             cut.Find("#rpe-schedule").GetAttribute("value").Should().Be(BcDeploymentSchedule.OurDeliveryWindow);
             var rightAway = cut.Find($"#rpe-schedule option[value='{BcDeploymentSchedule.Immediate}']");
-            rightAway.HasAttribute("disabled").Should().BeTrue("installing right away is chosen when deploying, not on the pipeline");
-            rightAway.TextContent.Should().Be("Right away (choose it when you deploy)");
+            rightAway.HasAttribute("disabled").Should().BeTrue("on Production, installing right away is chosen when deploying, not on the pipeline");
+            rightAway.TextContent.Should().Be("Right away (not available on Production)");
         });
     }
 
