@@ -109,7 +109,7 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
         (await NewScheduler(api).SweepAsync(CancellationToken.None)).Should().Be(0);
 
         api.Calls.Should().Contain(c => c.StartsWith("POST") && c.Contains($"/repos/{repoA}/git/blobs"));
-        api.Calls.Should().NotContain(c => c.Contains($"/repos/{repoB}/pulls"),
+        api.Calls.Should().NotContain(c => c.Contains($"/repos/{repoB}/pulls") && c.Contains("bump-bc"),
             "the person's other solution waits for the next night");
         await using var read = _db.NewContext();
         var blocked = await read.OeProjects.AsNoTracking()
@@ -117,6 +117,47 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
             .ToDictionaryAsync(p => p.Id, p => p.AutoUpdatePullRequestsBlocked);
         blocked[first].Should().Be("stale");
         blocked[second].Should().Be("stale too");
+    }
+
+    [Fact]
+    public async Task The_nightly_pass_clears_a_workspace_files_pull_request_that_was_merged_since_the_last_check()
+    {
+        // No release, so only the workspace files part of the pass has anything to do.
+        const string repo = "cronus-dk/payment-import";
+        await SeedSolutionAsync("CRONUS A/S", repo, ownerId: null, blocked: null);
+        await ConnectGitHubAsync(link: false);
+        var yesterday = DateTime.UtcNow.AddDays(-1);
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                Repository = repo,
+                MissingPaths = [".gitignore"],
+                PullRequestNumber = 31,
+                PullRequestUrl = $"https://github.com/{repo}/pull/31",
+                CheckedAt = yesterday,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        // The pull request was merged: none is open, and nothing is missing any more.
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+            .On(HttpMethod.Get, "/installation/repositories", HttpStatusCode.OK,
+                FakeGitHubApi.InstallationRepositoriesJson(repo))
+            .On(HttpMethod.Get, $"/repos/{repo}/contents/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .On(HttpMethod.Get, $"/repos/{repo}/pulls", HttpStatusCode.OK, "[]")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/ref/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+
+        await NewScheduler(api).SweepAsync(CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.PullRequestNumber.Should().BeNull("the pull request is no longer open");
+        check.MissingPaths.Should().BeEmpty();
+        check.CheckedAt.Should().BeAfter(yesterday);
     }
 
     private const long InstallationId = 42;
@@ -134,7 +175,7 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
     }
 
     /// <summary>GitHub set up on the server, the organisation connected, and the person in scope linked.</summary>
-    private async Task ConnectGitHubAsync()
+    private async Task ConnectGitHubAsync(bool link = true)
     {
         await _db.NewSystemSettingsService(_db.NewContext()).SaveGitHubAppAsync(new ALDevToolbox.Services.Operations.GitHubAppInput(
             AppId: "123456", AppSlug: "al-workbench", ClientId: "Iv1.cronus",
@@ -152,6 +193,7 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
             });
             await ctx.SaveChangesAsync();
         }
+        if (!link) return;
         var oauth = new FakeGitHubApi()
             .On(HttpMethod.Post, "login/oauth/access_token", HttpStatusCode.OK, FakeGitHubApi.TokenJson())
             .On(HttpMethod.Get, "/user", HttpStatusCode.OK, FakeGitHubApi.UserJson());
@@ -250,6 +292,22 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
             var drift = _db.NewDependencyDriftService(ctx, client, _db.NewGitHubAccessService(ctx, client));
             drift.PauseAsync = (_, _) => Task.CompletedTask;
             return drift;
+        });
+        services.AddScoped(sp =>
+        {
+            var ctx = sp.GetRequiredService<AppDbContext>();
+            var client = _db.NewGitHubAppClient(ctx, api ?? new FakeGitHubApi());
+            var access = _db.NewGitHubAccessService(ctx, client);
+            return new RepositoryFilesService(
+                ctx,
+                client,
+                _db.NewGitHubConnectionService(ctx, access),
+                sp.GetRequiredService<DependencyDriftService>(),
+                new ALDevToolbox.Services.Generation.WorkspaceConfigService(ctx),
+                _db.NewGenerationService(ctx),
+                _db.OrgContext,
+                TimeProvider.System,
+                NullLogger<RepositoryFilesService>.Instance);
         });
         return new DependencyDriftScheduler(
             services.BuildServiceProvider(),

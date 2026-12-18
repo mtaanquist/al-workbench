@@ -1304,7 +1304,9 @@ Business Central, the way Dependabot does it, instead of remembering to press th
   may not see it yet. That path is internal to the service, so no page or agent can
   name a URL to skip the check with.
 - **`DependencyDriftScheduler` runs once a night at 05:00 UTC**, after the environment
-  refresh, for every organisation with an imported first-party release: it rescans (so a
+  refresh. For every organisation it first reads the workspace files of every repository
+  again (below), so a workspace files pull request merged during the day stops showing as
+  open; then, for every organisation with an imported first-party release, it rescans (so a
   customer moved to a new version during the day is measured against it, and the
   Solutions panel stays current with nobody pressing Check again), then for each solution
   with the setting on, opens the pull requests of its repositories that are behind, in a
@@ -1408,8 +1410,8 @@ organisation has them now. `RepositoryFilesService` owns it.
   `.code-workspace` that does not parse, or is not there, is left alone.
 - **Stored** in `github_repository_file_checks`, one row per repository with the missing and
   changed paths and the workspace files pull request open when it was read. Replaced per
-  repository by "Check again" and for the organisation by "Check all again"; nothing runs it
-  on a schedule yet. When an always-included file, a template or a standard was saved
+  repository by "Check again", and for the organisation by "Check all again" and by the
+  nightly pass of `DependencyDriftScheduler`. When an always-included file, a template or a standard was saved
   after the oldest stored check, the Repositories page says so above "Check all again",
   so a newly added file does not go unnoticed.
 - **The pull request** is opened with the person's own account on `aldt/workspace-files`,

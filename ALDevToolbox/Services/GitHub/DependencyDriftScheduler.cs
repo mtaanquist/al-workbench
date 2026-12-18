@@ -6,8 +6,9 @@ using Microsoft.EntityFrameworkCore;
 namespace ALDevToolbox.Services.GitHub;
 
 /// <summary>
-/// Hosted service that once a night checks every organisation's tracked repositories
-/// against their solutions' environments again, then opens the update pull requests of
+/// Hosted service that once a night reads every organisation's tracked repositories
+/// again - their workspace files, and their app.json against their solutions'
+/// environments - then opens the update pull requests of
 /// the solutions that have automatic update pull requests turned on (issue #1104).
 ///
 /// <para>
@@ -107,6 +108,12 @@ public sealed class DependencyDriftScheduler : PolledScheduler
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var drift = scope.ServiceProvider.GetRequiredService<DependencyDriftService>();
 
+        // The workspace files column is read again too, or a merged workspace files pull
+        // request keeps showing as open until somebody presses "Check all again". It needs
+        // no release, so it runs before that check and on its own: a failure here is the
+        // log's, and the drift pass below still runs.
+        await CheckWorkspaceFilesAsync(scope.ServiceProvider, orgId, ct).ConfigureAwait(false);
+
         // The scan needs an imported release to file its findings under; an
         // organisation without one has never had the panel either.
         if (await drift.NewestFirstPartyReleaseIdAsync(ct).ConfigureAwait(false) is not { } releaseId) return 0;
@@ -165,6 +172,18 @@ public sealed class DependencyDriftScheduler : PolledScheduler
             await SetBlockedAsync(db, solution.Id, blocked, ct).ConfigureAwait(false);
         }
         return opened;
+    }
+
+    private async Task CheckWorkspaceFilesAsync(IServiceProvider services, int orgId, CancellationToken ct)
+    {
+        try
+        {
+            await services.GetRequiredService<RepositoryFilesService>().CheckAllAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "DependencyDriftScheduler could not check the workspace files of org {OrgId}.", orgId);
+        }
     }
 
     /// <summary>
