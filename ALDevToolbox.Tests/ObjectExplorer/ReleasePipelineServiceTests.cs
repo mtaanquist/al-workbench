@@ -70,13 +70,42 @@ public sealed class ReleasePipelineServiceTests : IDisposable
         (await read.OeReleasePipelines.SingleAsync(r => r.Id == id)).SchemaSyncMode.Should().Be(BcSyncMode.Add);
     }
 
-    // ── "Right away" is chosen per deployment, not set on a pipeline (#1471) ────
-
-    [Theory]
-    [InlineData(BcDeploymentSchedule.Immediate)]
-    [InlineData("")]
-    public async Task A_new_pipeline_cannot_be_set_to_install_right_away(string schedule)
+    [Fact]
+    public async Task A_new_pipeline_starts_disabled()
     {
+        await using var ctx = _db.NewContext();
+        var projectId = await SeedProjectAsync(ctx);
+        var buildId = await SeedBuildPipelineAsync(ctx, projectId);
+        var envId = await SeedEnvironmentAsync(ctx, projectId, type: "Sandbox");
+
+        var id = await NewService(ctx).CreateReleasePipelineAsync(
+            new ReleasePipelineInput(projectId, "Rel", buildId, envId, BcDeploymentSchedule.Immediate, BcSyncMode.Add));
+
+        (await _db.NewContext().OeReleasePipelines.SingleAsync(r => r.Id == id)).DisabledAt.Should().NotBeNull();
+    }
+
+    // ── "Right away" is chosen per deployment on Production, not set on the pipeline (#1852) ────
+
+    [Fact]
+    public async Task A_blank_schedule_means_the_delivery_window()
+    {
+        await using var ctx = _db.NewContext();
+        var projectId = await SeedProjectAsync(ctx);
+        var buildId = await SeedBuildPipelineAsync(ctx, projectId);
+        var envId = await SeedEnvironmentAsync(ctx, projectId, type: "Sandbox",
+            windowStart: new TimeOnly(22, 0), windowEnd: new TimeOnly(4, 0));
+
+        var id = await NewService(ctx).CreateReleasePipelineAsync(
+            new ReleasePipelineInput(projectId, "Rel", buildId, envId, "", BcSyncMode.Add));
+
+        (await _db.NewContext().OeReleasePipelines.SingleAsync(r => r.Id == id)).DeploymentSchedule
+            .Should().Be(BcDeploymentSchedule.OurDeliveryWindow);
+    }
+
+    [Fact]
+    public async Task A_new_production_pipeline_cannot_be_set_to_install_right_away()
+    {
+        const string schedule = BcDeploymentSchedule.Immediate;
         await using var ctx = _db.NewContext();
         var projectId = await SeedProjectAsync(ctx);
         var buildId = await SeedBuildPipelineAsync(ctx, projectId);
@@ -86,12 +115,28 @@ public sealed class ReleasePipelineServiceTests : IDisposable
             new ReleasePipelineInput(projectId, "Rel", buildId, envId, schedule, BcSyncMode.Add));
 
         (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["DeploymentSchedule"]
-            .Should().Contain("choose that when you deploy it");
+            .Should().Contain("production environment").And.Contain("choose that when you deploy it");
         (await _db.NewContext().OeReleasePipelines.AnyAsync(r => r.ProjectId == projectId)).Should().BeFalse();
     }
 
     [Fact]
-    public async Task A_pipeline_cannot_be_changed_to_install_right_away()
+    public async Task A_sandbox_pipeline_can_be_set_to_install_right_away()
+    {
+        await using var ctx = _db.NewContext();
+        var projectId = await SeedProjectAsync(ctx);
+        var buildId = await SeedBuildPipelineAsync(ctx, projectId);
+        var envId = await SeedEnvironmentAsync(ctx, projectId, type: "Sandbox");
+        var input = new ReleasePipelineInput(projectId, "Rel", buildId, envId, BcDeploymentSchedule.NextMinorUpdate, BcSyncMode.Add);
+        var id = await NewService(ctx).CreateReleasePipelineAsync(input);
+
+        await NewService(_db.NewContext()).UpdateReleasePipelineAsync(id, input with { DeploymentSchedule = BcDeploymentSchedule.Immediate });
+
+        (await _db.NewContext().OeReleasePipelines.SingleAsync(r => r.Id == id)).DeploymentSchedule
+            .Should().Be(BcDeploymentSchedule.Immediate);
+    }
+
+    [Fact]
+    public async Task A_production_pipeline_cannot_be_changed_to_install_right_away()
     {
         await using var ctx = _db.NewContext();
         var projectId = await SeedProjectAsync(ctx);
@@ -108,7 +153,24 @@ public sealed class ReleasePipelineServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_pipeline_already_set_to_install_right_away_keeps_it_when_saved()
+    public async Task A_right_away_pipeline_cannot_be_moved_to_a_production_environment()
+    {
+        await using var ctx = _db.NewContext();
+        var projectId = await SeedProjectAsync(ctx);
+        var buildId = await SeedBuildPipelineAsync(ctx, projectId);
+        var sandbox = await SeedEnvironmentAsync(ctx, projectId, type: "Sandbox");
+        var production = await SeedEnvironmentAsync(ctx, projectId);
+        var input = new ReleasePipelineInput(projectId, "Rel", buildId, sandbox, BcDeploymentSchedule.Immediate, BcSyncMode.Add);
+        var id = await NewService(ctx).CreateReleasePipelineAsync(input);
+
+        var act = () => NewService(_db.NewContext()).UpdateReleasePipelineAsync(id, input with { ProjectEnvironmentId = production });
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("DeploymentSchedule");
+        (await _db.NewContext().OeReleasePipelines.SingleAsync(r => r.Id == id)).ProjectEnvironmentId.Should().Be(sandbox);
+    }
+
+    [Fact]
+    public async Task A_production_pipeline_already_set_to_install_right_away_keeps_it_when_saved()
     {
         await using var ctx = _db.NewContext();
         var projectId = await SeedProjectAsync(ctx);
@@ -619,6 +681,8 @@ public sealed class ReleasePipelineServiceTests : IDisposable
         var envId = await SeedEnvironmentAsync(ctx, projectId);
         var input = new ReleasePipelineInput(projectId, "Production", buildId, envId, BcDeploymentSchedule.NextMinorUpdate, BcSyncMode.Add);
         var id = await NewService(ctx).CreateReleasePipelineAsync(input);
+        // A new pipeline starts disabled (#1852); these start from one in use.
+        await NewService(ctx).SetReleasePipelineDisabledAsync(id, false);
         return (projectId, buildId, envId, id, input);
     }
 

@@ -924,7 +924,32 @@
                 <h2 id="pb-rel-title" class="confirm-dialog__title">Deploy build #@releasing.Id from <Timestamp Value="@(releasing.FinishedAt ?? releasing.StartedAt)" Relative="true" /></h2>
             </div>
             <div class="confirm-dialog__body">
-                @if (_releaseTargets.Count == 0)
+                @if (_releaseTargets.Count == 0 && _disabledTargets.Count > 0)
+                {
+                    <p>
+                        The deployment @(_disabledTargets.Count == 1 ? "pipeline" : "pipelines") for
+                        @(_header?.Name ?? "this pipeline")'s builds @(_disabledTargets.Count == 1 ? "is" : "are") disabled.
+                        Enable @(_disabledTargets.Count == 1 ? "it" : "one") to deploy build #@releasing.Id.
+                    </p>
+                    <div class="sub-rows sub-rows--plain">
+                        @foreach (var target in _disabledTargets)
+                        {
+                            <div class="sub-row">
+                                <div class="sub-row__stack">
+                                    <span class="sub-row__name">@target.Name</span>
+                                    <span class="sub-row__val">@TargetLine(target)</span>
+                                </div>
+                                <div class="sub-row__acts">
+                                    <a class="btn btn--sm" href="@($"/pipelines/deployments/{target.Id}?deploy={releasing.Id}")"
+                                       aria-label="@($"Open {target.Name}")">
+                                        <span>Open</span>
+                                    </a>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+                else if (_releaseTargets.Count == 0)
                 {
                     <p>
                         @(_header?.Name ?? "This pipeline") isn't set up to install anywhere yet. A deployment pipeline
@@ -959,7 +984,8 @@
                 <button type="button" class="btn" @onclick="CloseChooser">Cancel</button>
                 @if (_releaseTargets.Count == 0)
                 {
-                    <button type="button" class="btn btn--primary" @onclick="SetUpReleasePipeline">
+                    @* With a disabled pipeline there, enabling it is the usual next step, not another one. *@
+                    <button type="button" class="btn @(_disabledTargets.Count == 0 ? "btn--primary" : "")" @onclick="SetUpReleasePipeline">
                         <Icon Name="plus" Width="14" Height="14" />
                         <span>Set up a deployment pipeline</span>
                     </button>
@@ -1022,6 +1048,9 @@
     /// <summary>The build whose deployment target is being chosen; the chooser is open while set.</summary>
     private BuildRow? _releaseBuild;
     private List<ReleasePipelineRow> _releaseTargets = new();
+    // The disabled ones that would take this build, offered when no enabled one does:
+    // a new deployment pipeline starts disabled (#1852).
+    private List<ReleasePipelineRow> _disabledTargets = new();
     /// <summary>The deployment pipeline the open deployment dialog sends through, for the note after it.</summary>
     private (int Id, string EnvironmentName, int BuildId)? _releasingThrough;
     private ReleaseNote? _releaseNote;
@@ -1345,9 +1374,11 @@
         _releaseNote = null;
         try
         {
-            var targets = (await Releases.ListReleasePipelinesAsync(_header.ProjectId))
-                .Where(r => r.BuildPipelineId == PipelineId && r.ArtifactSource == ReleaseArtifactSource.Build && !r.Disabled)
+            var matching = (await Releases.ListReleasePipelinesAsync(_header.ProjectId))
+                .Where(r => r.BuildPipelineId == PipelineId && r.ArtifactSource == ReleaseArtifactSource.Build)
                 .ToList();
+            var targets = matching.Where(r => !r.Disabled).ToList();
+            _disabledTargets = matching.Where(r => r.Disabled).ToList();
             if (targets.Count == 1)
             {
                 await OpenReleaseDialogAsync(targets[0].Id, build.Id);

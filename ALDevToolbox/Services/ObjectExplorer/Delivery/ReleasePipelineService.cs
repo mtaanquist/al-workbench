@@ -346,7 +346,7 @@ public sealed class ReleasePipelineService
             .FirstOrDefaultAsync(ct);
     }
 
-    /// <summary>Creates a deployment pipeline under a project. Returns the new id.</summary>
+    /// <summary>Creates a deployment pipeline under a project, disabled until someone enables it. Returns the new id.</summary>
     public async Task<int> CreateReleasePipelineAsync(ReleasePipelineInput input, CancellationToken ct = default)
     {
         var orgId = RequireOrganizationId();
@@ -374,6 +374,9 @@ public sealed class ReleasePipelineService
             RestrictBranch = v.RestrictBranch,
             AllowedBranch = v.AllowedBranch,
             UnpublishPrevious = v.UnpublishPrevious,
+            // A new pipeline starts disabled (#1852), so nothing deploys through it while
+            // it is being set up; someone enables it on its page once it is right.
+            DisabledAt = now,
             CreatedAt = now,
             UpdatedAt = now,
         };
@@ -780,21 +783,26 @@ public sealed class ReleasePipelineService
         // Only the wire values Business Central still accepts pass. A pipeline saved
         // under the retired upload API stores wording this one rejects, so re-saving such
         // a pipeline means picking again rather than silently carrying the old value over.
+        // Blank means the delivery window, where a new pipeline starts in the editor too.
         var deploymentSchedule = string.IsNullOrWhiteSpace(input.DeploymentSchedule)
-            ? BcDeploymentSchedule.Immediate
+            ? BcDeploymentSchedule.OurDeliveryWindow
             : input.DeploymentSchedule;
         if (!BcDeploymentSchedule.Pickable.Contains(deploymentSchedule))
         {
             errors["DeploymentSchedule"] = "Choose when installs should run.";
         }
         else if (deploymentSchedule == BcDeploymentSchedule.Immediate
-                 && BcDeploymentSchedule.Normalize(existing?.DeploymentSchedule) != BcDeploymentSchedule.Immediate)
+                 && environment is not null
+                 && BcEnvironmentTypes.IsProduction(environment.Type)
+                 && !(existing is { } saved
+                      && BcDeploymentSchedule.Normalize(saved.DeploymentSchedule) == BcDeploymentSchedule.Immediate
+                      && saved.ProjectEnvironmentId == input.ProjectEnvironmentId))
         {
-            // "Right away" is a choice for one deployment, made with Now when deploying,
-            // not a standing setting (#1471). A pipeline that already has it keeps it until
-            // someone picks another time; nothing new is set to it.
+            // On Production, installing right away is a choice for one deployment, made
+            // with Now when deploying, not a standing setting (#1852). A Production
+            // pipeline that already has it keeps it until someone picks another time.
             errors["DeploymentSchedule"] =
-                "Choose the delivery window or a Business Central update. To install one deployment right away, choose that when you deploy it.";
+                $"'{environment.Name}' is a production environment, so installs can't be set to run right away. Choose the delivery window{(environment.OnPremises ? "" : " or a Business Central update")}. To install one deployment right away, choose that when you deploy it.";
         }
         else if (BcDeploymentSchedule.IsOurDeliveryWindow(deploymentSchedule)
                  && environment is not null

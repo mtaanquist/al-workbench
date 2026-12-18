@@ -129,7 +129,8 @@
                 <Icon Name="archive" Width="15" Height="15" /><span>Archive pipeline</span>
             </button>
             @* Disabled, enabling it is the main thing left to do here, so it takes the primary. *@
-            <button type="button" class="btn btn--primary" @onclick="() => SetDisabledAsync(false)" disabled="@_switching">
+            @* Not while the history is still loading: enabling reloads it through the same context. *@
+            <button type="button" class="btn btn--primary" @onclick="() => SetDisabledAsync(false)" disabled="@(_switching || _historyLoading)">
                 <Icon Name="circle-play" Width="15" Height="15" /><span>Enable pipeline</span>
             </button>
         }
@@ -171,7 +172,9 @@
             <Alert Tone="AlertTone.Info">
                 <span>
                     This deployment pipeline is disabled, so nothing deploys through it.
-                    @(_canManage ? "Enable it to deploy again." : "Ask someone who manages this solution to enable it.")
+                    @(!_canManage ? "Ask someone who manages this solution to enable it."
+                      : DeployBuildId is { } waitingBuild && !_deployOffered ? $"Enable it to deploy build #{waitingBuild}."
+                      : "Enable it when it is ready to deploy.")
                 </span>
             </Alert>
         }
@@ -1186,6 +1189,9 @@
     {
         // After the history too: Deploy writes through the same context the history reads.
         if (_deployOffered || DeployBuildId is not { } buildId || _loading || _historyLoading || _rp is null || _releaseDialog is null) return;
+        // A pipeline just set up to deploy this build starts disabled (#1852): offer the
+        // deploy once someone enables it, rather than a dialog the server would refuse.
+        if (Disabled && _canManage && !Archived) return;
         _deployOffered = true;
         // Out of the address, so a reload or Back doesn't offer the same deploy again.
         Nav.NavigateTo($"/pipelines/deployments/{Id}", replace: true);

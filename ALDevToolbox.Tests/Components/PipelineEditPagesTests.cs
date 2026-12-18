@@ -366,6 +366,62 @@ public sealed class PipelineEditPagesTests : IAsyncDisposable
         cut.FindAll("#rpe-without-approval").Should().BeEmpty();
     }
 
+    // ── Right away on Production (#1852) ─────────────────────────────────────
+
+    [Fact]
+    public async Task A_sandbox_pipeline_offers_right_away()
+    {
+        var seed = await SeedAsync();
+        var rpId = await SeedDeploymentPipelineAsync(seed, BcDeploymentSchedule.NextMinorUpdate);
+
+        var cut = _ctx.Render<ReleasePipelineEdit>(p => p.Add(x => x.Id, rpId));
+        cut.WaitForAssertion(() => cut.Find("#rpe-schedule"));
+
+        var rightAway = cut.Find($"#rpe-schedule option[value='{BcDeploymentSchedule.Immediate}']");
+        rightAway.HasAttribute("disabled").Should().BeFalse();
+        rightAway.TextContent.Should().NotContain("not available");
+    }
+
+    [Fact]
+    public async Task A_production_pipeline_greys_out_right_away_and_cannot_be_saved_with_it()
+    {
+        var seed = await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjectEnvironments.Where(e => e.Id == seed.TestEnvId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Type, "Production"));
+        }
+        var rpId = await SeedDeploymentPipelineAsync(seed, BcDeploymentSchedule.NextMinorUpdate);
+
+        var cut = _ctx.Render<ReleasePipelineEdit>(p => p.Add(x => x.Id, rpId));
+        cut.WaitForAssertion(() => cut.Find("#rpe-schedule"));
+
+        var rightAway = cut.Find($"#rpe-schedule option[value='{BcDeploymentSchedule.Immediate}']");
+        rightAway.HasAttribute("disabled").Should().BeTrue();
+        rightAway.TextContent.Should().EndWith("(not available on Production)");
+
+        cut.Find("#rpe-schedule").Change(BcDeploymentSchedule.Immediate);
+        cut.WaitForAssertion(() => cut.Find(".page-head .btn--primary").HasAttribute("disabled").Should().BeTrue());
+    }
+
+    [Fact]
+    public async Task A_production_pipeline_already_set_to_right_away_keeps_it()
+    {
+        var seed = await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjectEnvironments.Where(e => e.Id == seed.TestEnvId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.Type, "Production"));
+        }
+        var rpId = await SeedDeploymentPipelineAsync(seed, BcDeploymentSchedule.Immediate);
+
+        var cut = _ctx.Render<ReleasePipelineEdit>(p => p.Add(x => x.Id, rpId));
+        cut.WaitForAssertion(() => cut.Find("#rpe-schedule"));
+
+        cut.Find($"#rpe-schedule option[value='{BcDeploymentSchedule.Immediate}']").HasAttribute("disabled").Should().BeFalse();
+        cut.Find(".page-head .btn--primary").HasAttribute("disabled").Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_deployment_pipeline_that_is_gone_says_so_instead_of_drawing_a_form()
     {
@@ -574,13 +630,14 @@ public sealed class PipelineEditPagesTests : IAsyncDisposable
         return new Seed(project.Id, pipeline.Id, env.Id);
     }
 
-    private async Task<int> SeedDeploymentPipelineAsync(Seed seed)
+    private async Task<int> SeedDeploymentPipelineAsync(Seed seed, string schedule = BcDeploymentSchedule.Immediate)
     {
         await using var ctx = _db.NewContext();
         var rp = new OeReleasePipeline
         {
             OrganizationId = TestDb.DefaultOrgId, ProjectId = seed.ProjectId, Name = "Nightly to Test",
             BuildPipelineId = seed.PipelineId, ProjectEnvironmentId = seed.TestEnvId,
+            DeploymentSchedule = schedule,
             CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
         };
         ctx.OeReleasePipelines.Add(rp);
