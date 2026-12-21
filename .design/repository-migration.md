@@ -176,7 +176,9 @@ workspace again and hands it to `RepositoryMigrationPublisher`, which:
 - **fills it with one git push**, not the Contents API: the organisation's standard files are
   laid over the workspace, everything left is added with `git add --force` (the preview already
   removed what the template's `.gitignore` leaves out, and a standard `.gitignore` must not
-  silently drop files the preview listed), then one commit (author: the Admin's linked GitHub account; message:
+  silently drop files the preview listed), then one commit (author: the GitHub App's bot account, `{slug}[bot]`, with the Admin's linked
+  GitHub account as `Co-authored-by`, since a migration is a machine copy of others' code; the
+  Admin's account when the bot cannot be looked up; Mads 2026-12-21; message:
   the Azure DevOps project, each repository and the commit read, and the template) is pushed to
   the default branch on the installation token. A customer's source is thousands of files, and
   an API call each would spend the installation's hourly allowance that builds and webhooks
@@ -295,7 +297,7 @@ extensions'. So it moves into a plain repository of its own that sorts next to t
 - **What a companion gets.** Created after the main repository, its solution and pipelines, with
   the same visibility: `main` as it was, less `azure-pipelines*.yml`, `.azuredevops/` and
   `.pipelines/`, plus an `ARCHIVE.md` linking the source repository and commit, in one commit by
-  the same person. It keeps its own `.gitignore` and anything else: no template rules apply.
+  the same author. It keeps its own `.gitignore` and anything else: no template rules apply.
   No solution, pipelines or `test` branch, and none of the organisation's repository standards:
   the standard ruleset can require AL Workbench's build check, which never runs on a repository
   without AL, so every pull request there would be blocked.

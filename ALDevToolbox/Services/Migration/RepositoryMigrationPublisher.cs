@@ -108,6 +108,8 @@ public sealed class RepositoryMigrationPublisher
     private readonly AppDbContext _db;
     private readonly TimeProvider _clock;
     private readonly ILogger<RepositoryMigrationPublisher> _logger;
+    private GitHubCommitAuthor? _appAuthor;
+    private bool _appAuthorLooked;
 
     public RepositoryMigrationPublisher(
         GitHubWorkspaceRepositoryService repositories,
@@ -560,8 +562,16 @@ public sealed class RepositoryMigrationPublisher
         string folder, string message, GitHubCommitAuthor? author, string token, GitHubRepositorySummary repository, CancellationToken ct)
     {
         var git = RepositoryMigrationPreviewer.GitPath();
-        var name = author?.Name ?? "AL Workbench";
-        var email = author?.Email ?? "noreply@users.noreply.github.com";
+        // The app's bot account is the author (Mads, 2026-12-21): a migration is a
+        // machine copy of code others wrote. The person who ran it stays on the
+        // commit as a co-author, and on the history row and in the audit log.
+        var app = await AppAuthorAsync(token, ct);
+        var name = app?.Name ?? author?.Name ?? "AL Workbench";
+        var email = app?.Email ?? author?.Email ?? "noreply@users.noreply.github.com";
+        if (app is not null && author is not null)
+        {
+            message = $"{message.TrimEnd()}\n\nCo-authored-by: {author.Name} <{author.Email}>";
+        }
         string[] identity = ["-c", $"user.name={name}", "-c", $"user.email={email}", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
 
         await RunAsync(git, ["init", "--quiet", "--initial-branch", repository.DefaultBranch, folder], folder, null, token, repository, ct);
@@ -575,6 +585,35 @@ public sealed class RepositoryMigrationPublisher
 
         _logger.LogInformation("Pushed {FileCount} files to {RepoFullName} at {Commit}.", fileCount, repository.FullName, head);
         return (fileCount, head);
+    }
+
+    /// <summary>
+    /// The GitHub App's bot account as a commit author, <c>{slug}[bot]</c> with
+    /// the noreply address GitHub links to it, or null when it cannot be looked
+    /// up: the commit is then the person's, as New Workspace's are. Looked up
+    /// once per run, since the main repository and each companion share it.
+    /// </summary>
+    private async Task<GitHubCommitAuthor?> AppAuthorAsync(string token, CancellationToken ct)
+    {
+        if (_appAuthorLooked) return _appAuthor;
+        _appAuthorLooked = true;
+        try
+        {
+            var slug = (await _connection.GetStatusAsync(ct)).AppSlug;
+            if (string.IsNullOrWhiteSpace(slug)) return null;
+            var bot = await _github.GetUserAsync(token, $"{slug}[bot]", ct);
+            if (bot is null)
+            {
+                _logger.LogWarning("GitHub has no bot account for the app {AppSlug}; the migration commit is the person's.", slug);
+                return null;
+            }
+            _appAuthor = new GitHubCommitAuthor(bot.Login, $"{bot.Id}+{bot.Login}@users.noreply.github.com");
+        }
+        catch (GitHubApiException ex)
+        {
+            _logger.LogWarning(ex, "Could not look up the GitHub App's bot account; the migration commit is the person's.");
+        }
+        return _appAuthor;
     }
 
     /// <summary>
