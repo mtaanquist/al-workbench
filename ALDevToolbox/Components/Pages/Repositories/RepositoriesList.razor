@@ -269,25 +269,31 @@
                             @FilesCell(row)
                         </td>
                         <td class="data-table__actions">
-                            <RowActions Label="@($"Actions for {row.Repository}")">
-                                @if (_canUseGitHub && row.FullName is not null && row.HasAppJsonUpdate)
-                                {
-                                    <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
-                                            @onclick="() => OpenAsync([row])">@(row.PullRequest is null ? "Create app.json pull request" : "Update the app.json pull request")</button>
-                                }
-                                @if (_canUseGitHub && row.FullName is not null && row.Files is { Count: > 0 } files)
-                                {
-                                    <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
-                                            @onclick="() => OpenFilesAsync(row)">@(files.PullRequest is null ? "Create workspace files pull request" : "Update the workspace files pull request")</button>
-                                }
-                                @if (_canUseGitHub && row.FullName is not null)
-                                {
-                                    <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
-                                            @onclick="() => CheckAsync(row)">Check again</button>
-                                }
-                                <a class="menu__item" role="menuitem" href="@row.HtmlUrl" target="_blank" rel="noopener">Open repository</a>
-                                <a class="menu__item" role="menuitem" href="@row.SolutionHref">Open solution</a>
-                            </RowActions>
+                            <div class="u-row">
+                                <a class="btn btn--icon btn--sm" href="@RepositoryLinks.VsCodeCloneUrl(row.CloneUrl)"
+                                   title="Clone in VS Code" aria-label="@($"Clone {row.Repository} in VS Code")">
+                                    <Icon Name="code" Width="15" Height="15" />
+                                </a>
+                                <RowActions Label="@($"Actions for {row.Repository}")">
+                                    @if (_canUseGitHub && row.FullName is not null && row.HasAppJsonUpdate)
+                                    {
+                                        <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
+                                                @onclick="() => OpenAsync([row])">@(row.PullRequest is null ? "Create app.json pull request" : "Update the app.json pull request")</button>
+                                    }
+                                    @if (_canUseGitHub && row.FullName is not null && row.Files is { Count: > 0 } files)
+                                    {
+                                        <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
+                                                @onclick="() => OpenFilesAsync(row)">@(files.PullRequest is null ? "Create workspace files pull request" : "Update the workspace files pull request")</button>
+                                    }
+                                    @if (_canUseGitHub && row.FullName is not null)
+                                    {
+                                        <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
+                                                @onclick="() => CheckAsync(row)">Check again</button>
+                                    }
+                                    <a class="menu__item" role="menuitem" href="@row.HtmlUrl" target="_blank" rel="noopener">Open repository</a>
+                                    <a class="menu__item" role="menuitem" href="@row.SolutionHref">Open solution</a>
+                                </RowActions>
+                            </div>
                         </td>
                     </tr>
                 }
