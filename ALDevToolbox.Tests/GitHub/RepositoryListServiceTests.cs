@@ -54,6 +54,7 @@ public sealed class RepositoryListServiceTests : IDisposable
 
         row.Repository.Should().Be(RepoA);
         row.HtmlUrl.Should().Be($"https://github.com/{RepoA}");
+        row.CloneUrl.Should().Be($"https://github.com/{RepoA}.git");
         row.SolutionName.Should().Be("CRONUS A/S payments");
         row.BcVersion.Should().Be("28.2");
         row.Environment!.Name.Should().Be("Production");

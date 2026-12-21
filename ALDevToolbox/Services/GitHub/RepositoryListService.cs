@@ -36,6 +36,7 @@ public sealed record RepositoryListFiles(
 /// <param name="Repository">
 /// <c>owner/name</c> for a GitHub repository, else the display name it was added with.
 /// </param>
+/// <param name="CloneUrl">The address the repository was added with, for the Clone in VS Code link.</param>
 /// <param name="FullName">The GitHub <c>owner/name</c>, or null for a repository elsewhere.</param>
 /// <param name="Environment">What the customer runs: the solution's production environment, else its sandbox. Null when it has none.</param>
 /// <param name="AppJsonApplication">
@@ -49,6 +50,7 @@ public sealed record RepositoryListRow(
     int RepositoryId,
     string Repository,
     string HtmlUrl,
+    string CloneUrl,
     string? FullName,
     int SolutionId,
     string SolutionName,
@@ -234,6 +236,7 @@ public sealed class RepositoryListService
                 r.Id,
                 fullName ?? (string.IsNullOrWhiteSpace(r.DisplayName) ? htmlUrl : r.DisplayName),
                 htmlUrl,
+                r.Url,
                 fullName,
                 r.ProjectId,
                 r.ProjectName,
