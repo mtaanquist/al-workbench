@@ -96,6 +96,41 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
         row.RepositoryGitHubId.Should().Be(RepoGitHubId);
     }
 
+    [Fact]
+    public async Task The_migration_commit_is_the_apps_with_the_person_who_ran_it_as_co_author()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        var api = WritableApi().On(HttpMethod.Get, "/users/al-workbench%5Bbot%5D", HttpStatusCode.OK,
+            FakeGitHubApi.UserJson(149, "al-workbench[bot]"));
+
+        await using (var ctx = _db.NewContext())
+        {
+            await NewPublisher(ctx, api, bare).PublishAsync(Job(), Request(), workspace, Commits, CancellationToken.None);
+        }
+
+        Git(bare, "log", "-1", "--format=%an <%ae>|%cn <%ce>", "main").Trim()
+            .Should().Be("al-workbench[bot] <149+al-workbench[bot]@users.noreply.github.com>|al-workbench[bot] <149+al-workbench[bot]@users.noreply.github.com>");
+        Git(bare, "log", "-1", "--format=%B", "main").Should().MatchRegex(@"\nCo-authored-by: \S+ <\S+@users\.noreply\.github\.com>");
+    }
+
+    [Fact]
+    public async Task Without_the_apps_bot_account_the_commit_is_the_persons()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+
+        await using (var ctx = _db.NewContext())
+        {
+            await NewPublisher(ctx, WritableApi(), bare).PublishAsync(Job(), Request(), workspace, Commits, CancellationToken.None);
+        }
+
+        Git(bare, "log", "-1", "--format=%an", "main").Trim().Should().NotContain("[bot]");
+        Git(bare, "log", "-1", "--format=%B", "main").Should().NotContain("Co-authored-by");
+    }
+
     private const string CompanionName = "cronus-as-ridder-sync";
     private const string Companion = $"{OrgLogin}/{CompanionName}";
 

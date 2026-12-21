@@ -314,6 +314,21 @@ public sealed partial class GitHubAppClient
     }
 
     /// <summary>
+    /// The account called <paramref name="login"/>, or null when GitHub has none
+    /// by that name. A GitHub App's bot account (<c>{slug}[bot]</c>) is one.
+    /// </summary>
+    public async Task<GitHubUserIdentity?> GetUserAsync(string credential, string login, CancellationToken ct = default)
+    {
+        using var request = NewRequest(HttpMethod.Get, $"users/{Uri.EscapeDataString(login)}", credential);
+        using var document = await SendOrNotFoundAsync(request, ct);
+        if (document is null) return null;
+        var root = document.RootElement;
+        var id = root.TryGetProperty("id", out var idElement) && idElement.TryGetInt64(out var idValue) ? idValue : 0;
+        var name = root.TryGetProperty("login", out var loginElement) ? loginElement.GetString() ?? string.Empty : string.Empty;
+        return id > 0 && name.Length > 0 ? new GitHubUserIdentity(id, name) : null;
+    }
+
+    /// <summary>
     /// Whether <paramref name="userToken"/>'s owner can see
     /// <c>{owner}/{repo}</c>.
     ///
