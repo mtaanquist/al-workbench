@@ -270,10 +270,9 @@
                         </td>
                         <td class="data-table__actions">
                             <div class="u-row">
-                                <a class="btn btn--sm" href="@RepositoryLinks.VsCodeCloneUrl(row.CloneUrl)"
-                                   title="Opens VS Code and asks where to put the clone">
-                                    <Icon Name="code" Width="14" Height="14" />
-                                    <span>Clone in VS Code</span>
+                                <a class="btn btn--icon btn--sm" href="@RepositoryLinks.VsCodeCloneUrl(row.CloneUrl)"
+                                   title="Clone in VS Code" aria-label="@($"Clone {row.Repository} in VS Code")">
+                                    <Icon Name="code" Width="15" Height="15" />
                                 </a>
                                 <RowActions Label="@($"Actions for {row.Repository}")">
                                     @if (_canUseGitHub && row.FullName is not null && row.HasAppJsonUpdate)
