@@ -33,17 +33,31 @@ public sealed partial class AzureDevOpsClient
         AzureDevOpsProject project, IReadOnlyList<string> securityTokens, int permissions, string token, string scope,
         CancellationToken ct = default)
     {
-        var path = $"/{Uri.EscapeDataString(project.Organization)}/_apis/permissions/{GitRepositoriesNamespace}/{permissions}"
-            + $"?tokens={Uri.EscapeDataString(string.Join(",", securityTokens))}&alwaysAllowAdministrators=false&api-version={ApiVersion}";
-        var body = await SendAsync<ValueList<bool>>(HttpMethod.Get, new Uri(path, UriKind.Relative), null, token, scope,
-            "check your permissions on the repositories", project, ct);
-        var value = body?.Value ?? [];
-        if (value.Count != securityTokens.Count)
+        // The batch evaluation, one entry per token, rather than the GET that
+        // packs every token into one delimited query value: that one answered
+        // 500 in production for repository tokens.
+        var path = $"/{Uri.EscapeDataString(project.Organization)}/_apis/security/permissionevaluationbatch?api-version={ApiVersion}";
+        var payload = new
         {
-            throw new AzureDevOpsApiException(AzureDevOpsFailure.Unavailable,
-                "Azure DevOps answered the permission check with something unexpected. Try again in a moment.");
+            alwaysAllowAdministrators = false,
+            evaluations = securityTokens.Select(t => new { securityNamespaceId = GitRepositoriesNamespace, token = t, permissions }).ToList(),
+        };
+        var body = await SendAsync<EvaluationBatch>(HttpMethod.Post, new Uri(path, UriKind.Relative), payload, token, scope,
+            "check your permissions on the repositories", project, ct);
+        var answers = body?.Evaluations ?? [];
+        var result = new List<bool>(securityTokens.Count);
+        foreach (var asked in securityTokens)
+        {
+            // Matched by token, not position: a missing answer is a refusal to guess.
+            var answer = answers.FirstOrDefault(e => string.Equals(e.Token, asked, StringComparison.OrdinalIgnoreCase));
+            if (answer?.Value is not { } allowed)
+            {
+                throw new AzureDevOpsApiException(AzureDevOpsFailure.Unavailable,
+                    "Azure DevOps answered the permission check with something unexpected. Try again in a moment.");
+            }
+            result.Add(allowed);
         }
-        return value;
+        return result;
     }
 
     /// <summary>The graph descriptor of the project with id <paramref name="projectId"/>.</summary>
@@ -215,9 +229,13 @@ public sealed partial class AzureDevOpsClient
             }
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("Azure DevOps answered {Status} when asked to {What} in {Project}.", status, what, project.DisplayName);
-                throw new AzureDevOpsApiException(AzureDevOpsFailure.Unavailable,
-                    $"Azure DevOps could not {what} (it answered {status}). Try again in a moment.");
+                // Azure DevOps says why in the body; without it a 500 tells nobody anything.
+                var reason = await ReadErrorAsync(response, deadline.Token).ConfigureAwait(false);
+                _logger.LogWarning("Azure DevOps answered {Status} when asked to {What} in {Project}: {Reason}",
+                    status, what, project.DisplayName, reason ?? "(no message)");
+                throw new AzureDevOpsApiException(AzureDevOpsFailure.Unavailable, reason is null
+                    ? $"Azure DevOps could not {what} (it answered {status}). Try again in a moment."
+                    : $"Azure DevOps could not {what} (it answered {status}: {reason}). Try again in a moment.");
             }
 
             // The writes answer with what they changed, which nothing reads.
@@ -241,9 +259,42 @@ public sealed partial class AzureDevOpsClient
         }
     }
 
+    /// <summary>The <c>message</c> of an error answer, cut short, or null when there is none.</summary>
+    private static async Task<string?> ReadErrorAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var message = JsonSerializer.Deserialize<ErrorBody>(text)?.Message?.Trim();
+            if (string.IsNullOrEmpty(message)) return null;
+            return message.Length <= 300 ? message : message[..300] + "...";
+        }
+        catch (Exception ex) when (ex is JsonException or HttpRequestException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     private sealed class ValueList<T>
     {
         [JsonPropertyName("value")] public List<T>? Value { get; set; }
+    }
+
+    private sealed class EvaluationBatch
+    {
+        [JsonPropertyName("evaluations")] public List<Evaluation>? Evaluations { get; set; }
+    }
+
+    private sealed class Evaluation
+    {
+        [JsonPropertyName("token")] public string? Token { get; set; }
+        [JsonPropertyName("value")] public bool? Value { get; set; }
+    }
+
+    /// <summary>The message Azure DevOps puts in the body of an error answer.</summary>
+    private sealed class ErrorBody
+    {
+        [JsonPropertyName("message")] public string? Message { get; set; }
     }
 
     private sealed class SingleValue
