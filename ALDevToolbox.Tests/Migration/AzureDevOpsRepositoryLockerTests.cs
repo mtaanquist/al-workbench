@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
 using ALDevToolbox.Domain.ValueObjects;
@@ -92,7 +93,7 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
         var blocker = await NewLocker(ado).CheckAsync(Sales, [Base, Payroll], rename: false, CancellationToken.None);
 
         blocker.Should().Contain("Manage permissions").And.Contain("cronus-payroll").And.NotContain("cronus-base,");
-        ado.Requests.Should().NotContain(r => r.Method != HttpMethod.Get);
+        ado.Writes.Should().BeEmpty();
     }
 
     [Fact]
@@ -104,6 +105,38 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
         var blocker = await NewLocker(ado).CheckAsync(Sales, [Base], rename: false, CancellationToken.None);
 
         blocker.Should().Contain("Security (Manage)");
+    }
+
+    [Fact]
+    public async Task An_azure_devops_error_says_what_azure_devops_said()
+    {
+        await SeedUserWithTokenAsync();
+        var ado = new FakeAzureDevOps
+        {
+            PermissionStatus = HttpStatusCode.InternalServerError,
+            PermissionError = """{"message":"VS402381: The token is not valid for this namespace.","typeKey":"InvalidTokenException"}""",
+        };
+
+        var blocker = await NewLocker(ado).CheckAsync(Sales, [Base], rename: false, CancellationToken.None);
+
+        blocker.Should().Contain("500").And.Contain("VS402381: The token is not valid for this namespace.");
+    }
+
+    [Fact]
+    public async Task The_permission_check_asks_once_per_repository_in_the_git_repositories_namespace()
+    {
+        await SeedUserWithTokenAsync();
+        var ado = new FakeAzureDevOps();
+
+        (await NewLocker(ado).CheckAsync(Sales, [Base, Payroll], rename: false, CancellationToken.None)).Should().BeNull();
+
+        var check = ado.Requests.Single(r => r.Path.EndsWith("/_apis/security/permissionevaluationbatch"));
+        check.Method.Should().Be(HttpMethod.Post);
+        check.Path.Should().Be("/cronus/_apis/security/permissionevaluationbatch");
+        var evaluations = JsonNode.Parse(check.Body!)!["evaluations"]!.AsArray();
+        evaluations.Select(e => e!["token"]!.GetValue<string>()).Should().Equal($"repoV2/{ProjectId}/r1", $"repoV2/{ProjectId}/r2");
+        evaluations.Should().OnlyContain(e => e!["securityNamespaceId"]!.GetValue<string>() == AzureDevOpsClient.GitRepositoriesNamespace
+            && e["permissions"]!.GetValue<int>() == AzureDevOpsRepositoryLocker.ManagePermissionsBit);
     }
 
     [Fact]
@@ -176,7 +209,7 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
 
         result.Locked.Should().BeEmpty();
         result.Warnings.Should().ContainSingle().Which.Should().StartWith("The Azure DevOps repositories were not locked");
-        ado.Requests.Should().NotContain(r => r.Method != HttpMethod.Get);
+        ado.Writes.Should().BeEmpty();
     }
 
     // --- helpers ------------------------------------------------------------
@@ -213,9 +246,13 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
         public sealed record Call(HttpMethod Method, string Host, string Path, string Query, string? Body, string Authorization);
 
         public List<Call> Requests { get; } = [];
+
+        /// <summary>The calls that change something: the permission check is a POST that only reads.</summary>
+        public IEnumerable<Call> Writes => Requests.Where(r => r.Method != HttpMethod.Get && !r.Path.EndsWith("/_apis/security/permissionevaluationbatch"));
         public bool[]? ManagePermissions { get; init; }
         public bool[]? RenamePermissions { get; init; }
         public HttpStatusCode PermissionStatus { get; init; } = HttpStatusCode.OK;
+        public string? PermissionError { get; init; }
         public HttpStatusCode GraphStatus { get; init; } = HttpStatusCode.OK;
         public string[] ExtraRepositories { get; init; } = [];
         public string? RefuseDenyFor { get; init; }
@@ -230,12 +267,20 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
             var path = uri.AbsolutePath;
             var query = Uri.UnescapeDataString(uri.Query);
 
-            if (path.Contains("/_apis/permissions/"))
+            if (path.EndsWith("/_apis/security/permissionevaluationbatch"))
             {
-                if (PermissionStatus != HttpStatusCode.OK) return Answer(PermissionStatus, "");
-                var count = query.Split("tokens=")[1].Split('&')[0].Split(',').Length;
-                var answer = path.EndsWith("/1024") ? RenamePermissions : ManagePermissions;
-                return Answer(HttpStatusCode.OK, JsonSerializer.Serialize(new { count, value = answer ?? Enumerable.Repeat(true, count).ToArray() }));
+                if (PermissionStatus != HttpStatusCode.OK) return Answer(PermissionStatus, PermissionError ?? "");
+                var asked = JsonNode.Parse(body!)!["evaluations"]!.AsArray();
+                var answer = asked[0]!["permissions"]!.GetValue<int>() == 1024 ? RenamePermissions : ManagePermissions;
+                // Answered in reverse, as nothing promises the order.
+                var evaluations = asked.Select((e, i) => new
+                {
+                    securityNamespaceId = e!["securityNamespaceId"]!.GetValue<string>(),
+                    token = e["token"]!.GetValue<string>(),
+                    permissions = e["permissions"]!.GetValue<int>(),
+                    value = answer?[i] ?? true,
+                }).Reverse();
+                return Answer(HttpStatusCode.OK, JsonSerializer.Serialize(new { alwaysAllowAdministrators = false, evaluations }));
             }
             if (path.Contains("/_apis/graph/"))
             {

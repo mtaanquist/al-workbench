@@ -304,7 +304,7 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         _queue.Reader.TryRead(out _);
 
         (await svc.CheckLockAsync(preview.Id, rename: true)).Should().BeNull();
-        allowed.Requests.Should().NotContain(r => r.Method != HttpMethod.Get, "a check changes nothing");
+        allowed.Writes.Should().BeEmpty("a check changes nothing");
 
         var refused = new AzureDevOpsRepositoryLockerTests.FakeAzureDevOps { ManagePermissions = [false] };
         (await NewService(_db.NewContext(), refused).CheckLockAsync(preview.Id, rename: false))
@@ -323,12 +323,12 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
         MarkReadyWithCompanion(preview.Id);
 
         (await svc.CheckLockAsync(preview.Id, rename: false)).Should().BeNull();
-        ado.Requests.Where(r => r.Path.Contains("/_apis/permissions/")).Should()
-            .OnlyContain(r => r.Query.Contains("r1") && !r.Query.Contains("r2"), "cronus-payroll stays put unless it gets its own repository");
+        ado.Requests.Where(r => r.Path.EndsWith("/permissionevaluationbatch")).Should()
+            .OnlyContain(r => r.Body!.Contains("/r1") && !r.Body.Contains("/r2"), "cronus-payroll stays put unless it gets its own repository");
 
         ado.Requests.Clear();
         (await svc.CheckLockAsync(preview.Id, rename: false, companionIds: ["r2"])).Should().BeNull();
-        ado.Requests.Where(r => r.Path.Contains("/_apis/permissions/")).Should().Contain(r => r.Query.Contains("r2"));
+        ado.Requests.Where(r => r.Path.EndsWith("/permissionevaluationbatch")).Should().Contain(r => r.Body!.Contains("/r2"));
     }
 
     [Fact]
@@ -365,7 +365,7 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
 
         LockSwitch().Change(false);
         step.WaitForAssertion(() => Create().HasAttribute("disabled").Should().BeFalse());
-        ado.Requests.Should().NotContain(r => r.Method != HttpMethod.Get);
+        ado.Writes.Should().BeEmpty();
     }
 
     [Fact]
