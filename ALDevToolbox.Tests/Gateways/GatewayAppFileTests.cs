@@ -21,6 +21,17 @@ internal static class AppFiles
         return Wrap(package, signed, packageId);
     }
 
+    /// <summary>A test app: it depends on Microsoft's Library Assert, as every test app does (#1887).</summary>
+    public static byte[] TestApp(string name = "CRONUS Base Tests") => Build(Guid.NewGuid(), name, "CRONUS", "1.0.0.0", manifest: $"""
+        <?xml version="1.0" encoding="utf-8"?>
+        <Package xmlns="http://schemas.microsoft.com/navx/2015/manifest">
+          <App Id="{Guid.NewGuid()}" Name="{name}" Publisher="CRONUS" Brief="" Description="" Version="1.0.0.0" CompatibilityId="0.0.0.0" Platform="25.0.0.0" Application="25.0.0.0" Runtime="14.0" Target="OnPrem" ShowMyCode="False" />
+          <Dependencies>
+            <Dependency Id="dd0be2ea-f733-4d65-bb34-a28f4624fb14" Name="Library Assert" Publisher="Microsoft" MinVersion="25.0.0.0" />
+          </Dependencies>
+        </Package>
+        """);
+
     public static string Manifest(Guid id, string name, string publisher, string version) => $"""
         <?xml version="1.0" encoding="utf-8"?>
         <Package xmlns="http://schemas.microsoft.com/navx/2015/manifest">

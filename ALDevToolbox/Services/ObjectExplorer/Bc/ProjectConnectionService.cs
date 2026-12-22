@@ -1,6 +1,7 @@
 using System.Text.Json;
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
+using ALDevToolbox.Services.ObjectExplorer.Import;
 using ALDevToolbox.Services.Organizations;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
@@ -2313,6 +2314,7 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
         // Resolved for a booking too: a slot for tonight that cannot get a token should
         // fail now, at the form, not at 20:00 in the worker.
         var env = await ResolveEnvironmentAsync(projectId, environmentId, ct);
+        await RefuseTestAppsOnProductionAsync(env.Id, cleaned, ct);
         var now = _clock.GetUtcNow().UtcDateTime;
 
         var (applied, runsAt) = await ResolveBookingSlotAsync(environmentId, timing, at, now, ct);
@@ -2360,6 +2362,33 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
             "User {UserId} booked {Count} app(s) ({Files}) for {Environment} (project {ProjectId}) at {ExecuteAfter} ({Timing}).",
             _orgContext.CurrentUserId, cleaned.Count, string.Join(", ", cleaned.Select(c => c.Name)), env.Name, projectId, runsAt, applied);
         return new UploadAppOutcome(applied, runsAt, cleaned.Count);
+    }
+
+    /// <summary>
+    /// Refuses a test app - one built on Microsoft's test framework, or a framework app
+    /// itself - aimed at a production environment (#1887). A pipeline never delivers one
+    /// (test apps are not build artifacts); this closes the hand-upload door.
+    /// </summary>
+    private async Task RefuseTestAppsOnProductionAsync(int environmentId, IReadOnlyList<(string Name, byte[] Bytes)> packages, CancellationToken ct)
+    {
+        string? testApp = null;
+        foreach (var (name, bytes) in packages)
+        {
+            if (await AppPackageReader.TryReadManifestAsync(bytes, ct) is { } manifest && AppJsonManifestParser.IsTestApp(manifest))
+            {
+                testApp = name;
+                break;
+            }
+        }
+        if (testApp is null) return;
+        var type = await _db.OeProjectEnvironments.AsNoTracking()
+            .Where(e => e.Id == environmentId)
+            .Select(e => e.Type)
+            .FirstAsync(ct);
+        if (string.Equals(type, BcEnvironmentTypes.Production, StringComparison.OrdinalIgnoreCase))
+        {
+            throw Validation("App", $"{testApp} is a test app, and test apps can't be installed on a production environment. Install it on a sandbox.");
+        }
     }
 
     /// <summary>

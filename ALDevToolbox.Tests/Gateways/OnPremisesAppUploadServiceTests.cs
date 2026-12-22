@@ -105,6 +105,27 @@ public sealed class OnPremisesAppUploadServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_test_app_is_refused_on_a_production_environment_but_not_on_a_sandbox()
+    {
+        await SetPolicyAsync();
+        var tests = new OnPremisesUploadFile(AppFiles.TestApp(), "CRONUS_Base_Tests.app");
+
+        (await Refusal(null, Base(), tests)).Should().Contain("CRONUS Base Tests is a test app").And.Contain("production");
+
+        await using (var ctx = _db.NewContext())
+        {
+            var env = await ctx.OeProjectEnvironments.SingleAsync(e => e.Id == _environmentId);
+            env.Type = "Sandbox";
+            await ctx.SaveChangesAsync();
+        }
+        await using (var read = _db.NewContext())
+        {
+            (await read.GatewayCommands.CountAsync()).Should().Be(0, "nothing in the refused batch was sent");
+        }
+        (await InstallAsync(null, Base(), tests)).Count.Should().Be(2, "a sandbox is where tests run");
+    }
+
+    [Fact]
     public async Task A_missing_dependency_or_an_unreadable_file_is_refused()
     {
         await SetPolicyAsync();
