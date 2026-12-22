@@ -68,15 +68,18 @@ machine's memory.
 ### Licence
 
 An org Admin uploads the organisation's Business Central licence (typically a partner development
-licence) under Administration. It is needed for apps numbered outside what the container's demo
+licence) under Administration → Business Central, "Licence for test runs". It is needed for apps numbered outside what the container's demo
 licence covers.
 
 - **Stored encrypted** with the Data Protection key ring under its own purpose string, like the SMTP
   password (decided 2026-12-22). Losing `app-keys` means uploading it again. This differs from the
   customer licences on on-premises environments (`oe_project_licenses`, plain), because a partner
   licence is Consortio's own and works for every customer.
-- **Shown** as licensee, expiry and upload date and who uploaded it; it can be replaced or removed,
-  never downloaded.
+- **Shown** as its file name, upload date and who uploaded it. AL Workbench does not read the licence
+  itself, so it shows no licensee or expiry. It can be replaced or removed, never downloaded; the
+  audit log records each change without the file.
+- **Read** by a test run for whoever started the run, with no admin check; a licence that no longer
+  decrypts reads as none, and the run says to upload it again.
 - **Sent** with each `run-tests` command as a command file, hash-checked by the gateway, and gone
   with the container.
 
