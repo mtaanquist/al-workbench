@@ -38,8 +38,13 @@ public static class PlatformOrganizationFiles
     /// one passing test that shows the Library Assert and Any shape. Admins can
     /// change it at <c>/admin/templates/files</c>.
     /// </summary>
+    /// <remarks>
+    /// The codeunit's name carries its id because every test app gets this file and
+    /// they are published side by side into one test container, where two objects of
+    /// one type cannot share a name.
+    /// </remarks>
     public const string DefaultExampleTestContent = """
-        codeunit {{id_range_from}} "{{affix}}Example Test"
+        codeunit {{id_range_from}} "{{affix}}Example Test {{id_range_from}}"
         {
             Subtype = Test;
 

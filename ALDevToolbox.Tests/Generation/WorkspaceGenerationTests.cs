@@ -263,6 +263,9 @@ public sealed class WorkspaceGenerationTests : IDisposable
 
         var example = ReadEntry(zip.GetEntry("AcmeCustomer/CoreTests/src/ExampleTest.Codeunit.al")!);
         example.Should().StartWith("codeunit 60000 ").And.Contain("Subtype = Test;");
+        var second = zip.Entries.Single(e => e.FullName.EndsWith("/src/ExampleTest.Codeunit.al") && !e.FullName.Contains("/CoreTests/"));
+        ReadEntry(second).Split('\n')[0].Should().NotBe(example.Split('\n')[0],
+            "test apps are published into one container, where two codeunits cannot share a name");
         zip.GetEntry("AcmeCustomer/Core/src/ExampleTest.Codeunit.al").Should().BeNull("only test apps get it");
 
         ReadEntry(zip.GetEntry("AcmeCustomer/workspace.aldt.toml")!).Should().Contain("create_test_apps = true");

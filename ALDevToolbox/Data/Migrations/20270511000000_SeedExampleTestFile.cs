@@ -16,7 +16,7 @@ namespace ALDevToolbox.Data.Migrations
             // PlatformOrganizationFiles, so this migration means the same thing forever.
             migrationBuilder.Sql("""
                 INSERT INTO organization_files (organization_id, path, content, mustache_enabled, scope, ordering, updated_at)
-                SELECT o.id, 'src/ExampleTest.Codeunit.al', $body$codeunit {{id_range_from}} "{{affix}}Example Test"
+                SELECT o.id, 'src/ExampleTest.Codeunit.al', $body$codeunit {{id_range_from}} "{{affix}}Example Test {{id_range_from}}"
                 {
                     Subtype = Test;
 
