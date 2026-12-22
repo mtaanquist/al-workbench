@@ -543,7 +543,8 @@
     private async Task ReloadAsync()
     {
         var projects = await Projects.ListProjectsAsync();
-        _projectOptions = projects.Select(p => new PipelineProjectOption(p.Id, p.Name)).ToList();
+        // A shared extension has no environments to deploy to (#1870).
+        _projectOptions = projects.Where(p => p.Kind == ProjectKind.Customer).Select(p => new PipelineProjectOption(p.Id, p.Name)).ToList();
         Apply(await Releases.ListReleasePipelineOverviewAsync(includeArchived: true));
         _liveUpdatesStopped = false;
         _manageable = await Releases.ListManageableProjectIdsAsync(_all.Select(r => r.ProjectId).Distinct().ToList());

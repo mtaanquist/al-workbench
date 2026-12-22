@@ -48,8 +48,3 @@
 .sol-rail__strong { font-weight: var(--fw-semibold); color: var(--ink); }
 .sol-rail__version { font-family: var(--font-mono); font-size: var(--text-sm); }
 .sol-rail__foot { margin: 0; font-size: var(--text-sm); }
-
-/* Shared extensions sit under the customers as their own group, with the create
-   action for them beside the heading (the page's primary stays New solution). */
-.sol-shared { margin-top: var(--space-6); display: grid; gap: var(--space-3); }
-.sol-shared__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }

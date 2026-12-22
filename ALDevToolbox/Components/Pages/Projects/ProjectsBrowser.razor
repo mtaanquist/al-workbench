@@ -34,7 +34,7 @@
           Trail='@([new("Home", "/"), new("Solutions")])'>
     <SubtitleContent>
         One solution per customer: what they run, how to reach them, and the repositories that
-        build their extensions. Shared extensions several customers depend on are listed below.
+        build their extensions.
     </SubtitleContent>
     <Actions>
         <a class="btn btn--primary" href="/solutions/new">
@@ -98,10 +98,6 @@
                         <Icon Name="plus" Width="15" Height="15" />
                         <span>New solution</span>
                     </a>
-                    <a class="btn" href="/solutions/new?kind=shared">
-                        <Icon Name="plus" Width="15" Height="15" />
-                        <span>New shared extension</span>
-                    </a>
                 </Action>
             </EmptyState>
         </div>
@@ -115,8 +111,6 @@
         </div>
     </NoMatches>
     <ChildContent>
-        @if (Customers.Count > 0)
-        {
         <table class="data-table">
             <thead>
                 <tr>
@@ -128,7 +122,7 @@
                 </tr>
             </thead>
             <tbody>
-                @foreach (var p in Customers)
+                @foreach (var p in _rows ?? new())
                 {
                     @if (p.IsLocked)
                     {
@@ -201,58 +195,6 @@
                 }
             </tbody>
         </table>
-        }
-        @* Always shown, so the kind is discoverable before the first one exists. *@
-            @* Extensions other solutions depend on. Kept apart so they are never read as
-               customers: they have no hosting, version or deliveries of their own. *@
-            <section class="sol-shared" aria-labelledby="sol-shared-title">
-                <div class="sol-shared__head">
-                    <h2 class="card__title" id="sol-shared-title">Shared extensions</h2>
-                    <a class="btn btn--sm" href="/solutions/new?kind=shared">
-                        <Icon Name="plus" Width="14" Height="14" />
-                        <span>New shared extension</span>
-                    </a>
-                </div>
-                @if (SharedExtensions.Count == 0)
-                {
-                    <p class="u-muted">@(_search.Length > 0 || _moduleId is not null
-                        ? "No shared extension matches."
-                        : "None yet. An extension several customers depend on, such as a connector you maintain, goes here.")</p>
-                }
-                else
-                {
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th scope="col">Shared extension</th>
-                            <th scope="col">Repository</th>
-                            <th scope="col">Latest build</th>
-                            <th scope="col">Visibility</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var p in SharedExtensions)
-                        {
-                            <tr>
-                                <td><a href="@p.Href"><strong>@p.Name</strong></a></td>
-                                <td>@(p.RepoNames.Count == 0 ? "—" : string.Join(", ", p.RepoNames))</td>
-                                <td>
-                                    @if (p.Latest is { } latest)
-                                    {
-                                        <span>@BuildState(latest.Status)@(latest.BcVersion is { } bc ? $" on BC {bc}" : "")</span>
-                                    }
-                                    else
-                                    {
-                                        <span class="u-muted">No builds yet</span>
-                                    }
-                                </td>
-                                <td>@ProjectDetail.LevelName(p.Visibility)</td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-                }
-            </section>
     </ChildContent>
 </ListPage>
 
@@ -264,18 +206,6 @@
     private int? _moduleId;
     private Dictionary<int, CustomerListFacts> _facts = new();
     private int? _selectedId;
-
-    private List<ProjectArtifactsRow> Customers =>
-        (_rows ?? new()).Where(r => r.Kind == ProjectKind.Customer).ToList();
-    private List<ProjectArtifactsRow> SharedExtensions =>
-        (_rows ?? new()).Where(r => r.Kind == ProjectKind.SharedExtension).ToList();
-
-    private static string BuildState(string status) => status switch
-    {
-        ProjectBuildStatus.Ready => "Built",
-        ProjectBuildStatus.Failed => "Failed",
-        _ => "Building",
-    };
 
     /// <summary>The chosen solution's page, by its slug when the list has it.</summary>
     private string SelectedHref => _selectedId is { } id
@@ -289,7 +219,8 @@
     protected override async Task OnInitializedAsync()
     {
         _search = Http.HttpContext?.Request.Query["q"].ToString().Trim() ?? string.Empty;
-        var all = await Artifacts.ListProjectsAsync();
+        // Shared extensions are listed on Repositories, not among the customers (#1870).
+        var all = (await Artifacts.ListProjectsAsync()).Where(r => r.Kind == ProjectKind.Customer).ToList();
         _totalCount = all.Count;
         // One read for both the total and the rows: the search narrows in memory (#1263).
         _rows = string.IsNullOrEmpty(_search) ? all : all.Where(r => ArtifactService.MatchesSearch(r, _search)).ToList();
@@ -308,7 +239,7 @@
         // Only a row that is on screen and open to this person can be selected; anything
         // else in the address is ignored rather than answered.
         if (int.TryParse(Http.HttpContext?.Request.Query["selected"], out var selected)
-            && _rows.FirstOrDefault(r => r.Id == selected && !r.IsLocked && r.Kind == ProjectKind.Customer) is { } row
+            && _rows.FirstOrDefault(r => r.Id == selected && !r.IsLocked) is { } row
             && await CustomerInfo.GetAllAsync(selected) is { } info)
         {
             _selectedId = selected;
