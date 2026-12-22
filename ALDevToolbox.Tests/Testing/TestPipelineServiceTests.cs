@@ -158,6 +158,56 @@ public sealed class TestPipelineServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_refused_restore_leaves_the_page_reading_what_is_stored()
+    {
+        var (projectId, buildId) = await SeedAsync();
+        var first = await Create(projectId, buildId, "Tests");
+        await Service().SetArchivedAsync(first, archived: true);
+        await Create(projectId, buildId, "Tests");
+
+        // One service, one context, as a page keeps between clicks.
+        var page = Service();
+        var restore = () => page.SetArchivedAsync(first, archived: false);
+        (await restore.Should().ThrowAsync<PlanValidationException>()).Which.Errors["Name"].Should().Contain("Rename or archive that one");
+
+        var again = () => page.SetArchivedAsync(first, archived: false);
+        await again.Should().ThrowAsync<PlanValidationException>("the second try must not read the refused change and do nothing");
+        var enable = () => page.SetDisabledAsync(first, disabled: false);
+        await enable.Should().ThrowAsync<PlanValidationException>();
+        (await Stored(first)).ArchivedAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Update_refuses_a_build_pipeline_without_test_apps()
+    {
+        var (projectId, buildId) = await SeedAsync();
+        var plain = await SeedBuildPipelineAsync(projectId, compileTestApps: false);
+        var id = await Create(projectId, buildId, "Tests");
+
+        var act = () => Service().UpdateAsync(id, new TestPipelineInput(projectId, "Tests", plain, TestPipelineVersion.Build, TestPipelineTrigger.AfterBuild));
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("BuildPipelineId");
+        (await Stored(id)).BuildPipelineId.Should().Be(buildId);
+    }
+
+    [Fact]
+    public async Task Changes_are_audited()
+    {
+        var (projectId, buildId) = await SeedAsync();
+        await using (var audited = _db.NewContextWithAudit(TestDb.NewAuditInterceptor()))
+        {
+            var svc = new TestPipelineService(audited, _db.OrgContext, new ProjectAccess(audited, _db.OrgContext), TimeProvider.System,
+                NullLogger<TestPipelineService>.Instance);
+            var id = await svc.CreateAsync(new TestPipelineInput(projectId, "Tests", buildId, TestPipelineVersion.Build, TestPipelineTrigger.AfterBuild));
+            await svc.SetDisabledAsync(id, disabled: true);
+        }
+
+        await using var read = _db.NewContext();
+        (await read.AuditLog.AsNoTracking().Where(a => a.EntityType == AuditEntityType.TestPipeline).Select(a => a.Action).ToListAsync())
+            .Should().BeEquivalentTo([AuditAction.Created, AuditAction.Updated]);
+    }
+
+    [Fact]
     public async Task List_leaves_out_archived_unless_asked_and_shows_the_build_pipeline()
     {
         var (projectId, buildId) = await SeedAsync();

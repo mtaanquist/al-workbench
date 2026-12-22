@@ -161,7 +161,7 @@ public sealed class TestPipelineService
         pipeline.BcVersion = input.BcVersion;
         pipeline.RunsWhen = input.RunsWhen;
         pipeline.UpdatedAt = Now;
-        await SaveTranslatingNameClashAsync(ct);
+        await SaveOrForgetAsync(pipeline, ct);
         _logger.LogInformation("Updated test pipeline {TestPipelineId} ({Name}).", pipeline.Id, name);
     }
 
@@ -177,7 +177,7 @@ public sealed class TestPipelineService
         if ((pipeline.DisabledAt is not null) == disabled) return;
         pipeline.DisabledAt = disabled ? Now : null;
         pipeline.UpdatedAt = Now;
-        await _db.SaveChangesAsync(ct);
+        await SaveOrForgetAsync(pipeline, ct);
         _logger.LogInformation("{Action} test pipeline {TestPipelineId}.", disabled ? "Disabled" : "Enabled", id);
     }
 
@@ -202,7 +202,14 @@ public sealed class TestPipelineService
             pipeline.ArchivedAt = null;
         }
         pipeline.UpdatedAt = now;
-        await SaveTranslatingNameClashAsync(ct);
+        try
+        {
+            await SaveOrForgetAsync(pipeline, ct);
+        }
+        catch (PlanValidationException) when (!archived)
+        {
+            throw Validation("Name", "Another test pipeline in this solution has taken this name since. Rename or archive that one, then restore this one.");
+        }
         _logger.LogInformation("{Action} test pipeline {TestPipelineId}.", archived ? "Archived" : "Restored", id);
     }
 
@@ -257,6 +264,24 @@ public sealed class TestPipelineService
 
         if (errors.Count > 0) throw new PlanValidationException(errors);
         return name;
+    }
+
+    /// <summary>
+    /// Saves, and on any failure forgets the pipeline's unsaved changes: a page keeps its
+    /// DbContext between clicks, and the next action must read what is stored, not a
+    /// change that was refused.
+    /// </summary>
+    private async Task SaveOrForgetAsync(OeTestPipeline pipeline, CancellationToken ct)
+    {
+        try
+        {
+            await SaveTranslatingNameClashAsync(ct);
+        }
+        catch
+        {
+            _db.Entry(pipeline).State = EntityState.Detached;
+            throw;
+        }
     }
 
     private async Task SaveTranslatingNameClashAsync(CancellationToken ct)

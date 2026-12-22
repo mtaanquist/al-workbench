@@ -25,7 +25,7 @@
 
 <EditPage Title="@HeadTitle" Sticky="true"
           IsLoading="@_loadingPage" IsNotFound="@_notFound" Trail="@Trail"
-          Subtitle="@(_editing ? "Changes apply to the next test run." : "Run a build pipeline's test apps on Business Central, after each build or on a schedule.")">
+          Subtitle="@(_editing ? "Changes apply to the next test run." : "Run a build pipeline's test apps on Business Central, after each build or every night. Runs start once a test machine is connected.")">
     <Actions>
         <a class="btn btn--sm" href="@CancelHref">Cancel</a>
         @if (ShowPrimary)
@@ -49,6 +49,12 @@
         {
             <Alert Tone="AlertTone.Warn">
                 <span>Only people who manage the solution can change its test pipelines.</span>
+            </Alert>
+        }
+        else if (_archived)
+        {
+            <Alert Tone="AlertTone.Warn">
+                <span>This test pipeline is archived. Restore it on <a href="@($"/pipelines/tests/{Id}")">its page</a> before changing it.</span>
             </Alert>
         }
         else if (!_editing && _projectOptions is { Count: 0 })
@@ -218,6 +224,7 @@
     private bool _saving;
     private bool _solutionManageable = true;
     private bool _nameTouched;
+    private bool _archived;
     private string? _saveError;
     private string? _loadedName;
     private Dictionary<string, string> _errors = new();
@@ -255,7 +262,7 @@
 
     private bool HasOptions => !_loading && _projectId != 0 && _solutionManageable && _buildPipelines is { Count: > 0 };
 
-    private bool ShowPrimary => _canManage && !_loadingPage && !_notFound && HasOptions;
+    private bool ShowPrimary => _canManage && !_archived && !_loadingPage && !_notFound && HasOptions;
 
     private bool CanSave => !_saving && ChosenBuild is { CompileTestApps: true } && !string.IsNullOrWhiteSpace(_name);
 
@@ -280,6 +287,7 @@
                     return;
                 }
                 _loadedName = tp.Name;
+                _archived = tp.ArchivedAt is not null;
                 _canManage = await TestPipelines.CanManageAsync(id);
                 _projectId = tp.ProjectId;
                 _projectName = tp.Project?.Name;

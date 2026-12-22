@@ -39,7 +39,14 @@
         }
     </TitleRow>
     <SubtitleContent>
-        <span>Runs the test apps of <a href="@($"/pipelines/{_tp!.BuildPipelineId}")">@_tp.BuildPipeline?.Name</a> in <a href="@($"/solutions/{_tp.ProjectId}")">@_tp.Project?.Name</a>.</span>
+        @if (_tp!.BuildPipeline is { DeletedAt: null } source)
+        {
+            <span>Runs the test apps of <a href="@($"/pipelines/{source.Id}")">@source.Name</a> in <a href="@($"/solutions/{_tp.ProjectId}")">@_tp.Project?.Name</a>.</span>
+        }
+        else
+        {
+            <span>Its build pipeline has been deleted. Solution: <a href="@($"/solutions/{_tp.ProjectId}")">@_tp.Project?.Name</a>.</span>
+        }
     </SubtitleContent>
     <Actions>
         @if (_canManage)
@@ -47,11 +54,13 @@
             @if (_tp!.ArchivedAt is null)
             {
                 <a class="btn btn--sm" href="@($"/pipelines/tests/{Id}/edit")"><Icon Name="pencil" Width="14" Height="14" /><span>Edit</span></a>
-                <button type="button" class="btn btn--sm" @onclick="ToggleDisabledAsync" disabled="@_busy">
+                <button type="button" class="btn btn--sm" @onclick="ToggleDisabledAsync" disabled="@_busy"
+                        title="@(_tp.DisabledAt is null ? "Stop starting test runs. The pipeline stays listed and can be enabled again." : "Start test runs again.")">
                     <Icon Name="@(_tp.DisabledAt is null ? "circle-pause" : "circle-play")" Width="14" Height="14" />
                     <span>@(_tp.DisabledAt is null ? "Disable" : "Enable")</span>
                 </button>
-                <button type="button" class="btn btn--sm" @onclick="() => SetArchivedAsync(true)" disabled="@_busy">
+                <button type="button" class="btn btn--sm" @onclick="() => SetArchivedAsync(true)" disabled="@_busy"
+                        title="Hide it from lists and stop its runs. Its history is kept and you can restore it.">
                     <Icon Name="archive" Width="14" Height="14" /><span>Archive</span>
                 </button>
             }
@@ -69,7 +78,7 @@
             <span class="meta-item__value">@TestPipelineVersion.Describe(_tp!.BcVersion)</span>
         </span>
         <span class="meta-item">
-            <span class="meta-item__label">Runs</span>
+            <span class="meta-item__label">When it runs</span>
             <span class="meta-item__value">@TestPipelineTrigger.Describe(_tp.RunsWhen)</span>
         </span>
         <span class="meta-item">
@@ -96,7 +105,7 @@
             <div class="card__head"><h2 class="card__title">Test runs</h2></div>
             <div class="card__body">
                 <EmptyState Icon="flask-conical" Title="No test runs yet" Quiet="true">
-                    <Text>Tests run once a test host is set up for AL Workbench. Until then, this pipeline keeps its settings.</Text>
+                    <Text>Tests start running once your AL Workbench administrator connects a test machine. This pipeline's settings are saved until then.</Text>
                 </EmptyState>
             </div>
         </section>

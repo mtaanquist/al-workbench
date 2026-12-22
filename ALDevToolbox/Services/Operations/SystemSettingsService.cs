@@ -511,11 +511,12 @@ public sealed class SystemSettingsService
         if (_buildQueue is not null && buildConcurrencyChanged)
             ALDevToolbox.Services.ObjectExplorer.Import.BuildConcurrencyAdvice.WarnIfAboveRecommendation(_buildQueue.Limit, _logger);
         _logger.LogInformation(
-            "System settings updated (smtp_host={SmtpHost}, banner={HasBanner}, mcp={Mcp}, build_concurrency={BuildConcurrency}).",
+            "System settings updated (smtp_host={SmtpHost}, banner={HasBanner}, mcp={Mcp}, build_concurrency={BuildConcurrency}, test_containers={TestContainers}).",
             row.SmtpHost ?? "<unset>",
             !string.IsNullOrEmpty(row.BannerText),
             row.McpEnabled,
-            row.BuildConcurrency?.ToString() ?? "<default>");
+            row.BuildConcurrency?.ToString() ?? "<default>",
+            row.TestContainerConcurrency?.ToString() ?? "<default>");
     }
 
     /// <summary>The stored-log settings for <c>/site-admin/settings/logs</c>.</summary>

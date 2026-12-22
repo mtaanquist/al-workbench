@@ -28,6 +28,11 @@
             <span>New test pipeline</span>
         </a>
     </Actions>
+    <Notices>
+        <Alert Tone="AlertTone.Info">
+            <span>Test runs aren't switched on yet. You can set up test pipelines now; they start running once your AL Workbench administrator connects a test machine.</span>
+        </Alert>
+    </Notices>
     <Filters>
         @if (_archivedCount > 0)
         {
@@ -72,7 +77,7 @@
                         <th scope="col">Pipeline</th>
                         <th scope="col">Build pipeline</th>
                         <th scope="col">Business Central version</th>
-                        <th scope="col">Runs</th>
+                        <th scope="col">When it runs</th>
                     </tr>
                 </thead>
                 <tbody>
