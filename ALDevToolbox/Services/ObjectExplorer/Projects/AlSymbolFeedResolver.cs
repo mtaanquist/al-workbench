@@ -248,12 +248,44 @@ public sealed class AlSymbolFeedResolver
         using var searchDoc = await GetJsonAsync(http, searchUrl, ct).ConfigureAwait(false);
         var hits = searchDoc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array
             ? data.EnumerateArray()
-                .Select(e => e.TryGetProperty("id", out var id) ? id.GetString() : null)
-                .Where(id => id is not null).Select(id => id!).ToList()
-            : new List<string>();
-        var packageId = PickSearchHit(hits, want.AppId, want.PackageIdHint, request.Country);
-        if (packageId is null) return null;
+                .Select(e => (
+                    Id: e.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null,
+                    Latest: e.TryGetProperty("version", out var ver) && ver.ValueKind == JsonValueKind.String ? ver.GetString() : null))
+                .Where(h => h.Id is not null).Select(h => new SearchHit(h.Id!, h.Latest)).ToList()
+            : new List<SearchHit>();
+        // Usually one hit. More than one is the Microsoft feed's per-country packages,
+        // or an AppSource app whose package was renamed: Tasklet Mobile WMS is listed
+        // as both TaskletFactory.MobileWMS (stopped at 5.51) and
+        // TaskletFactory.TaskletMobileWMS (current) under one app id. So the hits are
+        // tried in order of preference until one has a version that fits.
+        var ranked = RankSearchHits(hits, want.AppId, want.PackageIdHint, request.Country);
+        for (var i = 0; i < ranked.Count; i++)
+        {
+            var packageId = ranked[i];
+            // With several packages, say which one a failure is about, or the log
+            // reads as if one feed gave two contradictory answers.
+            var source = ranked.Count > 1 ? $"{feedName} (package {packageId})" : feedName;
+            try
+            {
+                var found = await ResolvePackageAsync(http, endpoints, feedName, source, packageId, want, request, reasons, ct).ConfigureAwait(false);
+                if (found is not null) return found;
+            }
+            catch (Exception ex) when (i < ranked.Count - 1
+                && (ex is InvalidDataException || ex is HttpRequestException { StatusCode: HttpStatusCode.NotFound }))
+            {
+                // One unusable package is not the end while another carries the same app.
+                // The last one's failure goes to the caller, which reports it as before.
+                _logger.LogWarning(ex, "Skipping package {PackageId} on the {Feed} for app {AppId}.", packageId, feedName, want.AppId);
+                reasons.Add($"the {source} could not be used ({ex.Message})");
+            }
+        }
+        return null;
+    }
 
+    private async Task<CachedPackage?> ResolvePackageAsync(
+        HttpClient http, FeedEndpoints endpoints, string feedName, string source, string packageId,
+        Pending want, SymbolFeedRequest request, List<string> reasons, CancellationToken ct)
+    {
         var lowerId = packageId.ToLowerInvariant();
         using var indexDoc = await GetJsonAsync(http, $"{endpoints.PackageBase}{lowerId}/index.json", ct).ConfigureAwait(false);
         var versions = indexDoc.RootElement.TryGetProperty("versions", out var v) && v.ValueKind == JsonValueKind.Array
@@ -265,15 +297,15 @@ public sealed class AlSymbolFeedResolver
             candidates = candidates.Where(c => SameVersion(ParseVersion(c), exact)).ToList();
             if (candidates.Count == 0)
             {
-                reasons.Add($"the {feedName} does not have version {exact}");
+                reasons.Add($"the {source} does not have version {exact}");
                 return null;
             }
         }
         if (candidates.Count == 0)
         {
             reasons.Add(want.MinVersion is null
-                ? $"the {feedName} lists no versions of it"
-                : $"the {feedName} has no version at or above {want.MinVersion}");
+                ? $"the {source} lists no versions of it"
+                : $"the {source} has no version at or above {want.MinVersion}");
             return null;
         }
 
@@ -290,7 +322,7 @@ public sealed class AlSymbolFeedResolver
         var chosen = await PickVersionAsync(candidates, request.ApplicationVersion, Nuspec).ConfigureAwait(false);
         if (chosen is null)
         {
-            reasons.Add($"no version on the {feedName} fits Business Central {request.ApplicationVersion}");
+            reasons.Add($"no version on the {source} fits Business Central {request.ApplicationVersion}");
             return null;
         }
 
@@ -364,38 +396,65 @@ public sealed class AlSymbolFeedResolver
     }
 
     /// <summary>
-    /// Chooses the package for <paramref name="appId"/> among search hits. One hit
-    /// is the AppSource case. The Microsoft feed publishes one package per country
-    /// plus a worldwide one for the same app id; take the build's country when it
-    /// has one, else the worldwide package (the id with no country segment).
+    /// Orders the search hits for <paramref name="appId"/> by preference; the caller
+    /// tries each in turn. One hit is the usual AppSource case. The Microsoft feed
+    /// publishes one package per country plus a worldwide one for the same app id
+    /// (<c>Microsoft.X.DK.symbols.{id}</c> beside <c>Microsoft.X.symbols.{id}</c>):
+    /// only the build's country and the worldwide package are candidates, in that
+    /// order, so a build never compiles against another country's symbols. A package
+    /// id named by a nuspec dependency goes first. AppSource can also list one app
+    /// id under two unrelated package ids after a rename; those are all candidates,
+    /// newest reported version first.
     /// </summary>
-    internal static string? PickSearchHit(IEnumerable<string> hitIds, string appId, string? preferredId, string? country)
+    internal static IReadOnlyList<string> RankSearchHits(IEnumerable<SearchHit> hits, string appId, string? preferredId, string? country)
     {
         var suffix = ".symbols." + appId;
-        var matches = hitIds
-            .Where(id => id.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (matches.Count == 0) return null;
-        if (matches.Count == 1) return matches[0];
-
-        if (preferredId is not null)
-        {
-            var exact = matches.FirstOrDefault(m => string.Equals(m, preferredId, StringComparison.OrdinalIgnoreCase));
-            if (exact is not null) return exact;
-        }
-
         string Prefix(string id) => id[..^suffix.Length];
-        if (!string.IsNullOrWhiteSpace(country) && !string.Equals(country, "w1", StringComparison.OrdinalIgnoreCase))
+        var local = !string.IsNullOrWhiteSpace(country) && !string.Equals(country, "w1", StringComparison.OrdinalIgnoreCase)
+            ? country.Trim()
+            : null;
+
+        var matches = hits
+            .Where(h => h.Id.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            .DistinctBy(h => h.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        bool IsPreferred(SearchHit h) => preferredId is not null && string.Equals(h.Id, preferredId, StringComparison.OrdinalIgnoreCase);
+        bool IsLocal(SearchHit h) => local is not null && CountryOf(Prefix(h.Id)) is { } c && string.Equals(c.Country, local, StringComparison.OrdinalIgnoreCase);
+
+        // A country package is one whose prefix ends in a two-letter segment that
+        // another hit for the same app id shares the rest of the prefix with.
+        var countryFamilies = matches
+            .Select(h => CountryOf(Prefix(h.Id))?.Base ?? Prefix(h.Id))
+            .GroupBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool IsOtherCountry(SearchHit h) =>
+            CountryOf(Prefix(h.Id)) is { } c && countryFamilies.Contains(c.Base) && !IsLocal(h) && !IsPreferred(h);
+
+        var candidates = matches.Where(h => !IsOtherCountry(h)).ToList();
+        if (candidates.Count == 0 && matches.Count > 0)
         {
-            var local = matches.FirstOrDefault(m =>
-                Prefix(m).EndsWith("." + country.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (local is not null) return local;
+            // Only other countries' packages: keep the one stable pick the build always made.
+            candidates = [matches.OrderBy(h => h.Id, StringComparer.OrdinalIgnoreCase).First()];
         }
-        return matches
-            .OrderBy(m => Prefix(m).Count(c => c == '.'))
-            .ThenBy(m => m, StringComparer.OrdinalIgnoreCase)
-            .First();
+
+        return candidates
+            .OrderBy(h => IsPreferred(h) ? 0 : 1)
+            .ThenBy(h => IsLocal(h) ? 0 : 1)
+            .ThenByDescending(h => ParseVersion(h.LatestVersion) is { } latest ? Pad(latest) : new Version(0, 0, 0, 0))
+            .ThenBy(h => h.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(h => h.Id)
+            .ToList();
+    }
+
+    /// <summary>Splits <c>Microsoft.X.DK</c> into <c>Microsoft.X</c> and <c>DK</c>; null when the last segment is not two letters.</summary>
+    private static (string Base, string Country)? CountryOf(string prefix)
+    {
+        var dot = prefix.LastIndexOf('.');
+        if (dot <= 0 || prefix.Length - dot - 1 != 2) return null;
+        var segment = prefix[(dot + 1)..];
+        return segment.All(char.IsAsciiLetter) ? (prefix[..dot], segment) : null;
     }
 
     // ── Nuspec ──────────────────────────────────────────────────────────
@@ -717,6 +776,9 @@ public sealed class AlSymbolFeedResolver
     private sealed record Pending(string AppId, string? Name, Version? MinVersion, string? PackageIdHint);
 
     private sealed record FeedEndpoints(string Search, string PackageBase);
+
+    /// <summary>One search result: a package id and the newest version the search reports for it.</summary>
+    internal sealed record SearchHit(string Id, string? LatestVersion);
 
     private sealed record CacheSource(string Feed, string PackageId);
 

@@ -132,7 +132,7 @@ internal sealed class FakeSymbolFeeds : HttpMessageHandler, IHttpClientFactory
             var q = System.Web.HttpUtility.ParseQueryString(uri.Query)["q"] ?? string.Empty;
             var hits = packages.Where(p => p.PackageId.EndsWith(q, StringComparison.OrdinalIgnoreCase))
                 .GroupBy(p => p.PackageId, StringComparer.OrdinalIgnoreCase)
-                .Select(g => new { id = g.Key, version = g.First().Version })
+                .Select(g => new { id = g.Key, version = g.MaxBy(p => Version.Parse(p.Version))!.Version })
                 .ToList();
             // The Azure DevOps quirk: totalHits says nothing was found.
             return Task.FromResult(Json(new { totalHits = "0", data = hits }));
