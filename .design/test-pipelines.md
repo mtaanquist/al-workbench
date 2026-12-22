@@ -60,8 +60,9 @@ Workbench never starts, stops or creates machines; the machine is the organisati
 
 ### Slots: "Test containers at once"
 
-A site setting on `system_settings`, default 2: how many `run-tests` commands are out at once across
-the site. Runs beyond it wait as queued runs, in the build queue's order: pull requests, then runs
+A site setting on `system_settings` (`test_container_concurrency`, 1 to 8, default 2), on
+`/site-admin/settings/builds` beside the build limit: how many `run-tests` commands are out at once
+across the site. Runs beyond it wait as queued runs, in the build queue's order: pull requests, then runs
 after a build, then nightly runs. The gateway's own settings file may set a lower cap for its
 machine's memory.
 
@@ -75,8 +76,10 @@ licence covers.
   password (decided 2026-12-22). Losing `app-keys` means uploading it again. This differs from the
   customer licences on on-premises environments (`oe_project_licenses`, plain), because a partner
   licence is Consortio's own and works for every customer.
-- **Shown** as its file name, upload date and who uploaded it. AL Workbench does not read the licence
-  itself, so it shows no licensee or expiry. It can be replaced or removed, never downloaded; the
+- **Shown** as its file name, upload date, who uploaded it and its expiry date. The expiry is read
+  from the file where it shows it as text (Microsoft doesn't document the `.bclicense` layout, so
+  this is best effort), else the Admin types it; a new file never inherits the old date. The section
+  warns 30 days ahead and once it has expired. It can be replaced or removed, never downloaded; the
   audit log records each change without the file.
 - **Read** by a test run for whoever started the run, with no admin check; a licence that no longer
   decrypts reads as none, and the run says to upload it again.
@@ -88,8 +91,16 @@ licence covers.
 Its own pipeline kind, beside build and deployment pipelines, because a run takes minutes on another
 machine, may target another version, and wants its own history and schedule.
 
-- **Setup:** the build pipeline it follows, the test host, the version to test on (the build's own,
-  next minor, next major), and when (after every successful build, nightly, by hand).
+- **Setup:** the build pipeline it follows (which must have "Compile test apps" on), the version to
+  test on (the build's own, next minor, next major), and when (after every successful build, nightly,
+  by hand). No host is chosen: with one site-wide container limit there is one pool of test hosts. A
+  host field arrives if an organisation ever needs its own.
+- **As built (slice 2):** `oe_test_pipelines`; `/pipelines/tests` (list), `/pipelines/tests/new`,
+  `/pipelines/tests/{id}/edit` and `/pipelines/tests/{id}`, plus a section on the solution's
+  Pipelines tab and "Tests" under Pipelines in the sidebar. New pipelines start enabled, since a test
+  run changes nothing a customer sees. Archive (not delete) as with deployment pipelines: archiving
+  disables and frees the name; restoring leaves it disabled. The runs table and starting runs come
+  with the `run-tests` verb.
 - **A run** is a row with its build, the exact Business Central build tested on, the host, counts,
   duration and log; results per test method below it.
 - **Results show** on the test pipeline, on the build ("Tests: 212 passed, 3 failed"), beside build
