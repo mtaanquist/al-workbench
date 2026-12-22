@@ -435,6 +435,7 @@ public sealed class ProjectBuildService
             var download = artifactLease.Value;
             int? parentReleaseId;
             IReadOnlyList<ResolvedSymbolPackage> fromFeeds = [];
+            var sharedDependencies = new List<ResolvedBuildArtifact>();
             try
             {
                 try
@@ -454,7 +455,7 @@ public sealed class ProjectBuildService
                 // Stored uploads are read first so neither fetches an app the
                 // operator has deliberately supplied.
                 var supplemental = await LoadSupplementalSymbolsAsync(projectId, ct);
-                fromFeeds = await ResolveDependencySymbolsAsync(projectId, discovered, supplemental, symbolsDir, resolved.MajorMinor, country, logs, ct);
+                fromFeeds = await ResolveDependencySymbolsAsync(projectId, discovered, supplemental, symbolsDir, resolved.MajorMinor, country, logs, sharedDependencies, ct);
                 // Operator-supplied symbols (the manual-symbols recovery path) are
                 // written last so they win over a stale committed/artifact/feed/build
                 // copy of the same package — the upload is the deliberate fix.
@@ -629,6 +630,7 @@ public sealed class ProjectBuildService
             if (build is not null)
             {
                 await PersistArtifactsAsync(build, artifacts, ct);
+                await PersistSharedDependenciesAsync(build, sharedDependencies, ct);
             }
 
             // Project labels aren't unique (the release id is their identity), so
@@ -1592,6 +1594,35 @@ public sealed class ProjectBuildService
         await _db.SaveChangesAsync(ct);
     }
 
+    /// <summary>
+    /// Replaces the build's links to the shared extensions it compiled against (clears stale
+    /// rows so a retry doesn't duplicate). An app a stored upload later overwrote in the
+    /// symbols is never among them: the resolver skips anything an upload carries.
+    /// </summary>
+    private async Task PersistSharedDependenciesAsync(OeProjectBuild build, List<ResolvedBuildArtifact> shared, CancellationToken ct)
+    {
+        var stale = await _db.OeProjectBuildDependencies.Where(d => d.ProjectBuildId == build.Id).ToListAsync(ct);
+        if (stale.Count > 0) _db.OeProjectBuildDependencies.RemoveRange(stale);
+
+        var now = _clock.GetUtcNow().UtcDateTime;
+        foreach (var d in shared)
+        {
+            _db.OeProjectBuildDependencies.Add(new OeProjectBuildDependency
+            {
+                OrganizationId = build.OrganizationId,
+                ProjectBuildId = build.Id,
+                AppId = d.AppId,
+                AppName = Truncate(d.AppName, 250),
+                AppVersion = Truncate(d.AppVersion, 50),
+                SourceArtifactId = d.ArtifactId,
+                SourceProjectId = d.ProjectId,
+                SourceBuildId = d.BuildId,
+                CreatedAt = now,
+            });
+        }
+        await _db.SaveChangesAsync(ct);
+    }
+
     /// <summary>Replaces the build's logs with <paramref name="logs"/> (idempotent across the success-path and the failure finally).</summary>
     private async Task PersistLogsAsync(OeProjectBuild build, List<PendingLog> logs, CancellationToken ct)
     {
@@ -2099,11 +2130,12 @@ public sealed class ProjectBuildService
     /// already put it in the symbol dir, when this build compiles it, or when a
     /// stored upload carries it. Never fails the build: an unresolved app fails only
     /// the extensions that need it, at compile time, as a missing dependency always has.
-    /// Returns the packages the feeds supplied, which Part 4 ingests as vendor releases.
+    /// Returns the packages the feeds supplied, which Part 4 ingests as vendor releases,
+    /// and adds to <paramref name="shared"/> the apps taken from another solution's build.
     /// </summary>
     private async Task<IReadOnlyList<ResolvedSymbolPackage>> ResolveDependencySymbolsAsync(
         int projectId, IReadOnlyList<DiscoveredApp> discovered, List<SupplementalSymbol> supplemental, string symbolsDir,
-        string applicationVersion, string country, List<PendingLog> logs, CancellationToken ct)
+        string applicationVersion, string country, List<PendingLog> logs, List<ResolvedBuildArtifact> shared, CancellationToken ct)
     {
         var provided = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var app in discovered) provided.Add(NormalizeAppId(app.Manifest.Id));
@@ -2136,6 +2168,7 @@ public sealed class ProjectBuildService
             foreach (var hit in outcome.Resolved)
             {
                 fromBuilds.Add(hit.AppId);
+                if (hit.ProjectId != projectId) shared.Add(hit);
                 var source = hit.ProjectId == projectId
                     ? $"this solution's build #{hit.BuildId}"
                     : $"solution {hit.ProjectName}'s build #{hit.BuildId}";

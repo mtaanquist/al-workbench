@@ -432,6 +432,29 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         var log = await SymbolsLogAsync(buildId);
         log.Should().Contain($"Resolved Someone's PTE 1.2.0.0 from solution Contoso's build #{siblingBuild}.");
         log.Should().NotContain("Could not resolve Someone's PTE", "the feed's miss is not the last word when a build had it");
+
+        await using var read = _db.NewContext();
+        var siblingProjectId = await read.OeProjectBuilds.Where(b => b.Id == siblingBuild).Select(b => b.ProjectId).SingleAsync();
+        var siblingArtifactId = await read.OeProjectBuildArtifacts.Where(a => a.ProjectBuildId == siblingBuild).Select(a => a.Id).SingleAsync();
+        var link = await read.OeProjectBuildDependencies.AsNoTracking().SingleAsync(d => d.ProjectBuildId == buildId);
+        link.AppId.Should().Be(PteId.ToLowerInvariant());
+        link.AppVersion.Should().Be("1.2.0.0");
+        link.SourceProjectId.Should().Be(siblingProjectId);
+        link.SourceBuildId.Should().Be(siblingBuild);
+        link.SourceArtifactId.Should().Be(siblingArtifactId, "a delivery installs exactly the .app the build compiled against");
+    }
+
+    [Fact]
+    public async Task A_rerun_records_the_shared_dependency_once()
+    {
+        var (projectId, releaseId, buildId) = await SeedAsync();
+        await SeedSiblingBuildAsync("Contoso", ProjectVisibility.Public, "1.2.0.0");
+
+        await BuildAsync(projectId, releaseId);
+        await BuildAsync(projectId, releaseId);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuildDependencies.CountAsync(d => d.ProjectBuildId == buildId)).Should().Be(1);
     }
 
     [Fact]
@@ -476,6 +499,9 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
 
         Status(outcome, "CRONUS PTE Extension").Should().Be(ProjectBuildResultStatus.Compiled);
         (await SymbolsLogAsync(buildId)).Should().Contain($"from this solution's build #{earlier}.");
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuildDependencies.AnyAsync(d => d.ProjectBuildId == buildId)).Should()
+            .BeFalse("a solution's own earlier build is not a shared extension");
     }
 
     [Fact]

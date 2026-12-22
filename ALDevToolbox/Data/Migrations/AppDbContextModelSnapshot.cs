@@ -19,7 +19,7 @@ namespace ALDevToolbox.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
@@ -3955,6 +3955,73 @@ namespace ALDevToolbox.Data.Migrations
                     b.HasIndex("ProjectRepositoryId");
 
                     b.ToTable("oe_project_build_commits", (string)null);
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildDependency", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("AppId")
+                        .IsRequired()
+                        .HasMaxLength(36)
+                        .HasColumnType("character varying(36)")
+                        .HasColumnName("app_id");
+
+                    b.Property<string>("AppName")
+                        .IsRequired()
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)")
+                        .HasColumnName("app_name");
+
+                    b.Property<string>("AppVersion")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("app_version");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<int>("ProjectBuildId")
+                        .HasColumnType("integer")
+                        .HasColumnName("project_build_id");
+
+                    b.Property<int?>("SourceArtifactId")
+                        .HasColumnType("integer")
+                        .HasColumnName("source_artifact_id");
+
+                    b.Property<int>("SourceBuildId")
+                        .HasColumnType("integer")
+                        .HasColumnName("source_build_id");
+
+                    b.Property<int?>("SourceProjectId")
+                        .HasColumnType("integer")
+                        .HasColumnName("source_project_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.HasIndex("ProjectBuildId")
+                        .HasDatabaseName("ix_oe_project_build_dependencies_build");
+
+                    b.HasIndex("SourceArtifactId")
+                        .HasDatabaseName("ix_oe_project_build_dependencies_source_artifact");
+
+                    b.HasIndex("SourceProjectId")
+                        .HasDatabaseName("ix_oe_project_build_dependencies_source_project");
+
+                    b.ToTable("oe_project_build_dependencies", (string)null);
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildDiagnostic", b =>
@@ -9694,6 +9761,39 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("ProjectRepository");
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildDependency", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuild", "ProjectBuild")
+                        .WithMany("Dependencies")
+                        .HasForeignKey("ProjectBuildId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifact", "SourceArtifact")
+                        .WithMany()
+                        .HasForeignKey("SourceArtifactId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProject", "SourceProject")
+                        .WithMany()
+                        .HasForeignKey("SourceProjectId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Organization");
+
+                    b.Navigation("ProjectBuild");
+
+                    b.Navigation("SourceArtifact");
+
+                    b.Navigation("SourceProject");
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildDiagnostic", b =>
                 {
                     b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
@@ -11057,6 +11157,8 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("Artifacts");
 
                     b.Navigation("Changelog");
+
+                    b.Navigation("Dependencies");
 
                     b.Navigation("Diagnostics");
 
