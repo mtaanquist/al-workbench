@@ -60,6 +60,16 @@
                 </span>
             </Alert>
         }
+        @if (_testsOpened is { } opened)
+        {
+            <Alert Tone="AlertTone.Success">
+                <span>
+                    Pull request <a href="@opened.PullRequest.HtmlUrl" target="_blank" rel="noopener noreferrer">#@opened.PullRequest.Number</a>
+                    on @opened.Repository.FullName adds @(opened.Proposals.Count(p => !p.IsSkipped) == 1 ? "1 test app" : $"{opened.Proposals.Count(p => !p.IsSkipped)} test apps").
+                    To have builds compile them, turn on Compile test apps too on the build pipeline.
+                </span>
+            </Alert>
+        }
         @if (Edit.Repos.Count == 0)
         {
             <div class="empty-state empty-state--quiet">
@@ -161,6 +171,15 @@
                                                 <Icon Name="code" Width="14" Height="14" />
                                                 <span>Clone in VS Code</span>
                                             </a>
+                                            @if (CanManage && CanPickFromGitHub && repo.AccessConfirmed
+                                                 && RepositoryLinks.GitHubFullName(repo.Provider, repo.Url) is { } fullName)
+                                            {
+                                                <button type="button" class="btn btn--sm" disabled="@Saving"
+                                                        @onclick="() => _addTestsTo = fullName">
+                                                    <Icon Name="flask-conical" Width="14" Height="14" />
+                                                    <span>Add test apps</span>
+                                                </button>
+                                            }
                                         </div>
                                     }
                                     else if (!string.IsNullOrWhiteSpace(repo.Url) && repo.Url != repo.SavedUrl)
@@ -242,6 +261,11 @@
     </div>
 }
 
+@if (_addTestsTo is not null)
+{
+    <AddTestAppsDialog Repository="@_addTestsTo" OnOpened="d => _testsOpened = d" OnClosed="() => _addTestsTo = null" />
+}
+
 @code {
     /// <summary>Whether this person may change the solution. A viewer sees the rows read-only.</summary>
     [Parameter] public bool CanManage { get; set; }
@@ -284,6 +308,12 @@
     [Parameter] public EventCallback<ProjectDetail.RepoRow> OnConfirmAccess { get; set; }
 
     private bool _resuming;
+
+    /// <summary>The repository "Add test apps" is open for, or null when it is not.</summary>
+    private string? _addTestsTo;
+
+    /// <summary>The last "Add test apps" pull request opened from here, for the note above the list.</summary>
+    private ALDevToolbox.Services.GitHub.GitHubTestAppDelivery? _testsOpened;
 
     /// <summary>The row whose access is being checked, so its button says so and the others wait.</summary>
     private ProjectDetail.RepoRow? _confirming;

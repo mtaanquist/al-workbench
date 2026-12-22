@@ -299,6 +299,60 @@ public sealed class ProjectDetailRepositoryPickerTests : IAsyncDisposable
             .AccessConfirmedByUserId.Should().Be(OwnerUserId);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Add_test_apps_is_offered_on_a_github_repository_someone_confirmed(bool confirmed)
+    {
+        var projectId = await SeedProjectAsync("https://github.com/cronus-dk/base-app", confirmed: confirmed);
+        var api = ListableApi("cronus-dk/base-app");
+        await ReadyAsync(api);
+        _db.AddGitHubServices(_ctx.Services, api);
+
+        var cut = RenderOnSettings(projectId);
+        await OpenReposTabAsync(cut);
+
+        // An unconfirmed repository is not in builds yet; its test apps would not be either.
+        ButtonLabels(cut).Contains("Add test apps").Should().Be(confirmed);
+    }
+
+    [Fact]
+    public async Task Add_test_apps_shows_what_the_pull_request_will_hold_before_anything_is_written()
+    {
+        var projectId = await SeedProjectAsync("https://github.com/cronus-dk/base-app", confirmed: true);
+        const string repo = "cronus-dk/base-app";
+        var api = ListableApi(repo)
+            .On(HttpMethod.Get, $"/repos/{repo}/git/ref/heads/main", HttpStatusCode.OK,
+                "{\"ref\":\"refs/heads/main\",\"object\":{\"sha\":\"base\"}}")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/trees/main", HttpStatusCode.OK,
+                "{\"sha\":\"t\",\"truncated\":false,\"tree\":["
+                + "{\"path\":\"Core/app.json\",\"type\":\"blob\",\"sha\":\"a\"},"
+                + "{\"path\":\"app.json\",\"type\":\"blob\",\"sha\":\"b\"}]}")
+            .On(HttpMethod.Get, $"/repos/{repo}/contents/Core/app.json", HttpStatusCode.OK,
+                FakeGitHubApi.FileContentsJson("Core/app.json",
+                    "{\"id\":\"11111111-1111-1111-1111-111111111111\",\"name\":\"CRONUS Core\",\"publisher\":\"CRONUS\","
+                    + "\"version\":\"1.0.0.0\",\"application\":\"26.0.0.0\",\"idRanges\":[{\"from\":50000,\"to\":50999}]}"))
+            .On(HttpMethod.Get, $"/repos/{repo}/contents/app.json", HttpStatusCode.OK,
+                FakeGitHubApi.FileContentsJson("app.json",
+                    "{\"id\":\"22222222-2222-2222-2222-222222222222\",\"name\":\"CRONUS Root\",\"publisher\":\"CRONUS\","
+                    + "\"version\":\"1.0.0.0\",\"application\":\"26.0.0.0\"}"));
+        await ReadyAsync(api);
+        _db.AddGitHubServices(_ctx.Services, api);
+        _ctx.Services.AddScoped(sp => _db.NewGenerationService(sp.GetRequiredService<ALDevToolbox.Data.AppDbContext>()));
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Generation.WorkspaceConfigService>();
+
+        var cut = RenderOnSettings(projectId);
+        await OpenReposTabAsync(cut);
+        await ClickAsync(cut, "Add test apps");
+
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("CRONUS Core Tests"));
+        cut.Markup.Should().Contain("In CoreTests/, object IDs 60000-60999");
+        cut.Markup.Should().Contain("CRONUS Root").And.Contain("root of the repository");
+        ButtonLabels(cut).Should().Contain("Open pull request with 1 test app");
+        api.Calls.Should().NotContain(c => c.StartsWith("POST /repos", StringComparison.Ordinal), "nothing is written until the person says so");
+        if (Environment.GetEnvironmentVariable("DUMP_MARKUP") is { Length: > 0 } dump) await File.WriteAllTextAsync(dump, cut.Markup);
+    }
+
     [Fact]
     public async Task An_unconnected_organisation_gets_the_tab_it_had_before_rather_than_a_blocker()
     {

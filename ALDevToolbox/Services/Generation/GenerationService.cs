@@ -949,6 +949,58 @@ public class GenerationService
         if (errors.Count > 0) throw new PlanValidationException(errors);
     }
 
+    // ===== Test apps for an existing repository =====
+
+    /// <summary>
+    /// The organisation's "every test app" files (the example test, and whatever an
+    /// admin added), rendered for one test app being added to a repository that
+    /// already exists (#1888). The values come from the test app's own
+    /// <paramref name="testAppJson"/>, as <see cref="TestAppScaffolder.BuildAppJson"/>
+    /// made it. <paramref name="templateKey"/> is the template the repository's saved
+    /// settings name, when there are any, and only lends its affix.
+    /// </summary>
+    public async Task<IReadOnlyList<(string Path, string Content)>> RenderTestAppFilesAsync(
+        string testAppJson, string? templateKey, CancellationToken ct = default)
+    {
+        var orgConfig = await GetOrgConfigAsync(ct);
+        var template = templateKey is null
+            ? null
+            : await _db.RuntimeTemplates.AsNoTracking()
+                .Where(t => t.Key == templateKey && t.DeletedAt == null)
+                .FirstOrDefaultAsync(ct);
+
+        var app = System.Text.Json.Nodes.JsonNode.Parse(testAppJson)!.AsObject();
+        string Value(string key) => app[key] is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var text) ? text : string.Empty;
+        var range = app["idRanges"]![0]!;
+        var name = Value("name");
+        var ctx = new MustacheContext(
+            Name: name,
+            WorkspaceName: string.Empty,
+            ShortName: string.Empty,
+            ModuleName: name,
+            Publisher: Value("publisher"),
+            ExtensionPrefix: string.Empty,
+            Affix: template is null || template.Defaults.AffixType == AffixType.None ? string.Empty : template.Defaults.Affix,
+            FolderPath: string.Empty,
+            ExtensionId: Value("id"),
+            ExtensionName: name,
+            PlatformVersion: Value("platform"),
+            ApplicationVersion: Value("application"),
+            Runtime: Value("runtime"),
+            DependenciesArrayJson: app["dependencies"]!.ToJsonString(),
+            IdRangesArrayJson: app["idRanges"]!.ToJsonString(),
+            IdRangeFrom: range["from"]!.ToJsonString(),
+            FolderStyle: orgConfig.Settings.NamingFolderStyle);
+
+        return orgConfig.Files
+            .Where(f => f.Scope == OrganizationFileScope.EveryTestApp)
+            .OrderBy(f => f.Ordering)
+            .Select(f => (f.Path, f.MustacheEnabled
+                ? _mustache.Render(f.Content, ctx with { FolderPath = f.Path }, jsonStrings: f.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                : f.Content))
+            .ToList();
+    }
+
     // ===== Mustache substitution =====
 
     /// <summary>

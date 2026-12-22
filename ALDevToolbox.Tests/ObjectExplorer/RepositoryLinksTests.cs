@@ -65,4 +65,12 @@ public sealed class RepositoryLinksTests
     public void The_vs_code_link_carries_the_clone_url_escaped() =>
         RepositoryLinks.VsCodeCloneUrl("https://cronus@dev.azure.com/cronus/Base/_git/BaseApp")
             .Should().Be("vscode://vscode.git/clone?url=https%3A%2F%2Fcronus%40dev.azure.com%2Fcronus%2FBase%2F_git%2FBaseApp");
+
+    [Theory]
+    [InlineData(RepositoryProvider.GitHub, "https://github.com/cronus-dk/base-app.git", "cronus-dk/base-app")]
+    [InlineData(RepositoryProvider.GitHub, "https://github.com/cronus-dk/base-app", "cronus-dk/base-app")]
+    [InlineData(RepositoryProvider.GitHub, "https://github.com/cronus-dk", null)]
+    [InlineData(RepositoryProvider.AzureDevOps, "https://dev.azure.com/cronus/Base/_git/BaseApp", null)]
+    public void A_github_url_names_its_repository_as_owner_and_name(RepositoryProvider provider, string url, string? expected) =>
+        RepositoryLinks.GitHubFullName(provider, url).Should().Be(expected);
 }
