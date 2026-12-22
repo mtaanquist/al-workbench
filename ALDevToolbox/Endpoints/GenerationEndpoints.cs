@@ -59,7 +59,8 @@ internal static class GenerationEndpoints
                     .Where(s => !string.IsNullOrEmpty(s))
                     .Select(s => s!)
                     .ToList(),
-                TenantId: form["TenantId"].ToString().Trim());
+                TenantId: form["TenantId"].ToString().Trim(),
+                CreateTestApps: form["CreateTestApps"] == "true" || form["CreateTestApps"] == "on");
 
             try
             {

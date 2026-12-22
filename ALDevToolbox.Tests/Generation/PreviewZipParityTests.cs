@@ -30,9 +30,10 @@ public sealed class PreviewZipParityTests : IDisposable
     public void Dispose() => _db.Dispose();
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task The_preview_lists_exactly_the_files_the_zip_holds(bool includeExamples)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task The_preview_lists_exactly_the_files_the_zip_holds(bool includeExamples, bool createTestApps)
     {
         var template = TemplateBuilder.Default()
             .WithCoreFolder("src/codeunits", ("Install.Codeunit.al", "codeunit 90000 Install { }"))
@@ -68,7 +69,7 @@ public sealed class PreviewZipParityTests : IDisposable
         var plan = PlanBuilder.WorkspacePlan(
             includeExamples: includeExamples,
             selectedExtensions: new[] { "Test" },
-            selectedModules: new[] { "document-capture" });
+            selectedModules: new[] { "document-capture" }) with { CreateTestApps = createTestApps };
 
         var zipPaths = await GenerateZipPathsAsync(plan);
         var previewPaths = await BuildPreviewPathsAsync(plan);
@@ -78,6 +79,7 @@ public sealed class PreviewZipParityTests : IDisposable
             .And.Contain("AcmeCustomer/.alpackages/.gitkeep")
             .And.NotContain("AcmeCustomer/.assets/.gitkeep");
         zipPaths.Contains("AcmeCustomer/Core/src/samples/.gitkeep").Should().Be(!includeExamples);
+        zipPaths.Contains("AcmeCustomer/CoreTests/src/ExampleTest.Codeunit.al").Should().Be(createTestApps);
     }
 
     private async Task<List<string>> GenerateZipPathsAsync(ProjectPlan plan)
@@ -120,7 +122,8 @@ public sealed class PreviewZipParityTests : IDisposable
             modules,
             plan.SelectedModuleKeys.ToList(),
             orgConfig,
-            plan.IncludeExamples);
+            plan.IncludeExamples,
+            testFolderFor: plan.CreateTestApps ? path => TestApps.FolderFor(path, NamingStyle.PascalCase) : null);
 
         var paths = new List<string>();
         Flatten(root, string.Empty, paths);

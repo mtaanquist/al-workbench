@@ -104,6 +104,30 @@ public static class IdRangeAllocator
     }
 
     /// <summary>
+    /// The ranges for the test apps generated beside <paramref name="extensions"/>
+    /// (#1889), one per extension in the same order: a slice of the template's
+    /// module size each, from the test apps' own range
+    /// (<see cref="TestApps.IdRangeFrom"/>), so test code stays apart from the
+    /// shipped extensions' ids and theirs stay exactly as they were. A slice past
+    /// the end of that range, or one a shipped extension already holds, is
+    /// refused by the plan validation like any other overlap.
+    /// </summary>
+    public static List<AllocatedIdRange> AllocateTestApps(
+        RuntimeTemplate template, IReadOnlyList<AllocatedIdRange> extensions, Func<string, string> testFolderFor)
+    {
+        var cursor = TestApps.IdRangeFrom;
+        var allocated = new List<AllocatedIdRange>(extensions.Count);
+        foreach (var ext in extensions)
+        {
+            var from = cursor;
+            var to = from + template.ModuleIdRangeSize - 1;
+            cursor = to + 1;
+            allocated.Add(new AllocatedIdRange(testFolderFor(ext.Path), from, to));
+        }
+        return allocated;
+    }
+
+    /// <summary>
     /// Where the first auto-allocated slot after the Core range begins for a
     /// workspace whose Core range ends at <paramref name="coreIdRangeTo"/>.
     ///

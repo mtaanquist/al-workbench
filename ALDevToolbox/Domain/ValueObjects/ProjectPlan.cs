@@ -45,7 +45,12 @@ public record ProjectPlan(
     /// mustache substitution as <c>{{tenant_id}}</c> so always-included
     /// files and the workspace JSON can embed it.
     /// </summary>
-    string TenantId = ""
+    string TenantId = "",
+    /// <summary>
+    /// Whether a test app is generated beside each extension (#1889). Off unless
+    /// the person asks. See <c>.design/generation-engine.md</c>, "Test apps".
+    /// </summary>
+    bool CreateTestApps = false
 )
 {
     /// <summary>

@@ -85,6 +85,7 @@ public class WorkspaceConfigService
                 SelectedExtensions = plan.SelectedExtensionPaths.ToList(),
                 Modules = plan.SelectedModuleKeys.ToList(),
                 TenantId = plan.TenantId,
+                CreateTestApps = plan.CreateTestApps,
                 CodeWorkspace = codeWorkspaceFileName ?? string.Empty,
                 Extensions = extensions
                     .Select(e => new ExtensionIdentitySection
@@ -316,7 +317,8 @@ public class WorkspaceConfigService
             IncludeExamples: section.IncludeExamples,
             SelectedExtensionPaths: section.SelectedExtensions.ToList(),
             SelectedModuleKeys: section.Modules.ToList(),
-            TenantId: section.TenantId);
+            TenantId: section.TenantId,
+            CreateTestApps: section.CreateTestApps);
     }
 
     private async Task<StandaloneExtensionPlan> BuildExtensionImportAsync(UnionDoc doc, CancellationToken ct)
@@ -414,6 +416,8 @@ public class WorkspaceConfigService
         public int CoreIdRangeFrom { get; set; }
         public int CoreIdRangeTo { get; set; }
         public bool IncludeExamples { get; set; } = true;
+        /// <summary>Whether a test app was generated beside each extension (#1889). False on older files.</summary>
+        public bool CreateTestApps { get; set; }
         public string ExtensionPrefix { get; set; } = string.Empty;
         /// <summary>
         /// Paths of optional template-declared extensions the user ticked on
@@ -517,6 +521,9 @@ public record WorkspaceExtensionIdentity(
 {
     public const string CoreKind = "core";
     public const string ModuleKind = "module";
+
+    /// <summary>A test app generated beside an extension (#1889).</summary>
+    public const string TestKind = "test";
 
     /// <summary>An extension added to the workspace after it was generated, from New Extension.</summary>
     public const string AddedKind = "added";

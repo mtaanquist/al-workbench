@@ -104,6 +104,7 @@ public sealed class MustacheRenderer
                 "runtime" => ctx.Runtime,
                 "dependencies_array" => ctx.DependenciesArrayJson,
                 "id_ranges_array" => ctx.IdRangesArrayJson,
+                "id_range_from" => ctx.IdRangeFrom,
                 _ => null,
             };
             if (value is null) return UnknownVariable(match.Value, key);
@@ -186,6 +187,11 @@ public record MustacheContext(
     string Runtime = "",
     string DependenciesArrayJson = "[]",
     string IdRangesArrayJson = "[]",
+    /// <summary>
+    /// The first object id of the current extension's range, for an example
+    /// object that needs one (#1889). Empty outside an extension.
+    /// </summary>
+    string IdRangeFrom = "",
     /// <summary>
     /// The organisation's folder naming style, which
     /// <see cref="WorkspaceFolder"/> applies. Passed in rather than read from

@@ -1091,7 +1091,7 @@
             {
                 perExtension.Add(file.Path);
             }
-            else
+            else if (file.Scope == OrganizationFileScope.WorkspaceRoot)
             {
                 workspaceRoot.Add(file.Path);
             }

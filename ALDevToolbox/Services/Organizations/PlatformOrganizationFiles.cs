@@ -31,6 +31,40 @@ public static class PlatformOrganizationFiles
     public const string RulesetPath = ".assets/rulesets/Company.ruleset.json";
     public const string ReadmePath = "README.md";
     public const string AppJsonPath = "app.json";
+    public const string ExampleTestPath = "src/ExampleTest.Codeunit.al";
+
+    /// <summary>
+    /// The example test codeunit every generated test app starts with (#1889):
+    /// one passing test that shows the Library Assert and Any shape. Admins can
+    /// change it at <c>/admin/templates/files</c>.
+    /// </summary>
+    /// <remarks>
+    /// The codeunit's name carries its id because every test app gets this file and
+    /// they are published side by side into one test container, where two objects of
+    /// one type cannot share a name.
+    /// </remarks>
+    public const string DefaultExampleTestContent = """
+        codeunit {{id_range_from}} "{{affix}}Example Test {{id_range_from}}"
+        {
+            Subtype = Test;
+
+            var
+                Assert: Codeunit "Library Assert";
+                Any: Codeunit Any;
+
+            [Test]
+            procedure RandomValueIsInRange()
+            var
+                Value: Integer;
+            begin
+                // [GIVEN] A random value between 1 and 100
+                Value := Any.IntegerInRange(1, 100);
+
+                // [THEN] It is in that range
+                Assert.IsTrue((Value >= 1) and (Value <= 100), 'The value should be between 1 and 100.');
+            end;
+        }
+        """;
 
     /// <summary>
     /// Canonical per-extension <c>app.json</c> template. Mustache-substituted
@@ -166,5 +200,13 @@ public static class PlatformOrganizationFiles
             MustacheEnabled: true,
             Ordering: 0,
             Scope: OrganizationFileScope.EveryExtension),
+        // The example test in every generated test app (#1889). Not opted into
+        // per template: asking for test apps is the opt-in.
+        new(
+            Path: ExampleTestPath,
+            Content: DefaultExampleTestContent,
+            MustacheEnabled: true,
+            Ordering: 1,
+            Scope: OrganizationFileScope.EveryTestApp),
     };
 }
