@@ -226,6 +226,8 @@ public sealed class ProjectBuildServiceTests
     [InlineData("{ }", "Test Runner", true)]
     [InlineData("63ca2fa4-4f03-4f2b-a480-172fef340d3f", "System Application", false)]
     [InlineData("11111111-0000-0000-0000-000000000001", "CRONUS Test Helpers", false)]
+    [InlineData("d852d5d2-a39d-4179-baeb-f99a19e32510", "Application Test Library", true)]
+    [InlineData("bee8cf2f-494a-42f4-aabd-650e87934d39", "Business Foundation Test Libraries", true)]
     public void An_app_that_depends_on_Microsofts_test_framework_is_a_test_app(string id, string name, bool expected)
     {
         var manifest = new AppJsonManifest("app", "CRONUS App", "CRONUS", "1.0.0.0", "29.0.0.0", null, null,

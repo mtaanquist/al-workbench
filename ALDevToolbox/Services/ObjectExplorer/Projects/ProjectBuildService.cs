@@ -439,7 +439,8 @@ public sealed class ProjectBuildService
             {
                 try
                 {
-                    ExtractArtifactSymbols(download, symbolsDir);
+                    ExtractArtifactSymbols(download, symbolsDir,
+                        includeTestFramework: discovered.Any(d => AppJsonManifestParser.IsTestApp(d.Manifest)));
                 }
                 catch (InvalidDataException)
                 {
@@ -2030,14 +2031,24 @@ public sealed class ProjectBuildService
 
     // ── Symbols ─────────────────────────────────────────────────────────
 
-    /// <summary>Extracts every Microsoft <c>.app</c> from the downloaded artifact set into <paramref name="symbolsDir"/>.</summary>
-    private void ExtractArtifactSymbols(BcArtifactDownload download, string symbolsDir)
+    /// <summary>
+    /// Extracts every Microsoft <c>.app</c> from the downloaded artifact set into
+    /// <paramref name="symbolsDir"/>. With <paramref name="includeTestFramework"/> it adds
+    /// Microsoft's test framework and test libraries from the same artifact, so a test app
+    /// compiles against the exact build it targets, preview versions included (#1022).
+    /// </summary>
+    private void ExtractArtifactSymbols(BcArtifactDownload download, string symbolsDir, bool includeTestFramework)
     {
         var openedStreams = new List<Stream>();
         try
         {
             var (appUploads, appArchive) = ReleaseZipStaging.OpenBcArtifactZip(download.ApplicationZipPath, isPlatform: false, openedStreams);
             using (appArchive) WriteSymbolApps(appUploads, symbolsDir);
+            if (includeTestFramework)
+            {
+                var (testUploads, testArchive) = ReleaseZipStaging.OpenBcArtifactTestFrameworkZip(download.ApplicationZipPath, openedStreams);
+                using (testArchive) WriteSymbolApps(testUploads, symbolsDir);
+            }
             if (download.PlatformZipPath is not null)
             {
                 var (platUploads, platArchive) = ReleaseZipStaging.OpenBcArtifactZip(download.PlatformZipPath, isPlatform: true, openedStreams);
