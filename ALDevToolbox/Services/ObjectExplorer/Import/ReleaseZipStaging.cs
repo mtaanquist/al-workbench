@@ -77,6 +77,20 @@ public static class ReleaseZipStaging
     }
 
     /// <summary>
+    /// Opens a downloaded application artifact zip for Microsoft's test framework and
+    /// test libraries only (<see cref="FolderZipWalker.WalkBcArtifactTestFramework"/>),
+    /// for a build that compiles a test app (#1022). Ownership as for
+    /// <see cref="OpenBcArtifactZip"/>.
+    /// </summary>
+    public static (List<AppFileUpload> Uploads, ZipArchive Archive) OpenBcArtifactTestFrameworkZip(
+        string tempZipPath, List<Stream> openedStreams)
+    {
+        var archive = new ZipArchive(File.OpenRead(tempZipPath), ZipArchiveMode.Read);
+        GuardEntryCount(archive);
+        return (BuildUploads(FolderZipWalker.WalkBcArtifactTestFramework(archive), openedStreams), archive);
+    }
+
+    /// <summary>
     /// Upper bound on the number of entries we'll enumerate in an uploaded
     /// archive before refusing it. A real BC DVD or artifact zip holds at most a
     /// few thousand files; a central directory with hundreds of thousands of

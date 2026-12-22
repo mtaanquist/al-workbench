@@ -484,6 +484,59 @@ public sealed class FolderZipWalkerTests
     }
 
     [Fact]
+    public void Artifact_test_framework_walk_keeps_only_what_a_test_app_compiles_against()
+    {
+        // Names as the 29.2 dk sandbox artifact ships them (read live, 2026-12-22): flat
+        // in Applications.DK/, most repeated in Extensions/.
+        using var archive = BuildArchive(
+            "Applications.DK/Microsoft_Base Application_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Any_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Library Assert_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Library Variable Storage_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Permissions Mock_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Test Runner_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_AI Test Toolkit_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Tests-TestLibraries_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_System Application Test Library_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Business Foundation Test Libraries_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Tests-Bank_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_TestRunner-Internal_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_Performance Toolkit_29.2.59433.60351.app",
+            "Applications.DK/Microsoft_BuildTools_29.2.59433.60351.app",
+            "Extensions/Microsoft_Any_29.2.59433.60351.app",
+            "Extensions/Microsoft_Agent Test Library_29.2.59433.60351.app",
+            "manifest.json");
+
+        var entries = FolderZipWalker.WalkBcArtifactTestFramework(archive);
+
+        entries.Select(e => e.FileName).Should().BeEquivalentTo(
+            "Microsoft_Any_29.2.59433.60351.app",
+            "Microsoft_Library Assert_29.2.59433.60351.app",
+            "Microsoft_Library Variable Storage_29.2.59433.60351.app",
+            "Microsoft_Permissions Mock_29.2.59433.60351.app",
+            "Microsoft_Test Runner_29.2.59433.60351.app",
+            "Microsoft_AI Test Toolkit_29.2.59433.60351.app",
+            "Microsoft_Tests-TestLibraries_29.2.59433.60351.app",
+            "Microsoft_System Application Test Library_29.2.59433.60351.app",
+            "Microsoft_Business Foundation Test Libraries_29.2.59433.60351.app",
+            "Microsoft_Agent Test Library_29.2.59433.60351.app");
+        entries.Single(e => e.FileName.StartsWith("Microsoft_Any")).AppEntry.FullName
+            .Should().StartWith("Applications.DK/", "the country-folder copy wins, as in the application walk");
+    }
+
+    [Fact]
+    public void Artifact_test_framework_walk_ignores_apps_outside_the_application_folders()
+    {
+        using var archive = BuildArchive(
+            "Applications.DK/Microsoft_Test Runner_29.2.59433.60351.app",
+            "Other/Microsoft_Library Assert_29.2.59433.60351.app");
+
+        FolderZipWalker.WalkBcArtifactTestFramework(archive)
+            .Select(e => e.FileName)
+            .Should().ContainSingle().Which.Should().StartWith("Microsoft_Test Runner");
+    }
+
+    [Fact]
     public void Artifact_application_walk_keeps_the_product_apps()
     {
         // The core localized product apps must survive the test/tooling filter.
