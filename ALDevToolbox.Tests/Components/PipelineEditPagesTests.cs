@@ -140,6 +140,8 @@ public sealed class PipelineEditPagesTests : IAsyncDisposable
         cut.Find("#pe-changed-apps-only").HasAttribute("checked").Should().BeTrue("only changed extensions are published unless turned off");
         cut.Find("#pe-branch").Input("test");
         cut.Find("#pe-changed-apps-only").Change(false);
+        cut.Find("#pe-compile-test-apps").HasAttribute("checked").Should().BeFalse("test apps are left out unless turned on");
+        cut.Find("#pe-compile-test-apps").Change(true);
         cut.Find(".page-head .btn--primary").Click();
 
         cut.WaitForAssertion(() => Nav.ToBaseRelativePath(Nav.Uri).Should().Be($"pipelines/{seed.PipelineId}"));
@@ -147,6 +149,7 @@ public sealed class PipelineEditPagesTests : IAsyncDisposable
         var saved = await read.OePipelines.AsNoTracking().SingleAsync(p => p.Id == seed.PipelineId);
         saved.Branch.Should().Be("test");
         saved.ChangedAppsOnly.Should().BeFalse();
+        saved.CompileTestApps.Should().BeTrue();
     }
 
     [Fact]
