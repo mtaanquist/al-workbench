@@ -2314,7 +2314,7 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
         // Resolved for a booking too: a slot for tonight that cannot get a token should
         // fail now, at the form, not at 20:00 in the worker.
         var env = await ResolveEnvironmentAsync(projectId, environmentId, ct);
-        await RefuseTestAppsOnProductionAsync(env.Id, cleaned, ct);
+        await RefuseTestAppsOnProductionAsync(projectId, env.Id, cleaned, ct);
         var now = _clock.GetUtcNow().UtcDateTime;
 
         var (applied, runsAt) = await ResolveBookingSlotAsync(environmentId, timing, at, now, ct);
@@ -2365,27 +2365,41 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
     }
 
     /// <summary>
-    /// Refuses a test app - one built on Microsoft's test framework, or a framework app
-    /// itself - aimed at a production environment (#1887). A pipeline never delivers one
-    /// (test apps are not build artifacts); this closes the hand-upload door.
+    /// Refuses a test app aimed at a production environment (#1887): one built on
+    /// Microsoft's test framework or part of it, or one this Solution's builds compiled as
+    /// a test app (which also counts an app in a test folder). A pipeline never delivers
+    /// one, since test apps are not build artifacts; this closes the hand-upload door, at
+    /// booking and again when the booking is sent, since a refresh can turn the
+    /// environment into a production one in between. A file whose manifest cannot be read
+    /// (a protected vendor app) is let through, as it always has been: a test app is the
+    /// partner's own and readable.
     /// </summary>
-    private async Task RefuseTestAppsOnProductionAsync(int environmentId, IReadOnlyList<(string Name, byte[] Bytes)> packages, CancellationToken ct)
+    private async Task RefuseTestAppsOnProductionAsync(
+        int projectId, int environmentId, IReadOnlyList<(string Name, byte[] Bytes)> packages, CancellationToken ct)
     {
-        string? testApp = null;
-        foreach (var (name, bytes) in packages)
-        {
-            if (await AppPackageReader.TryReadManifestAsync(bytes, ct) is { } manifest && AppJsonManifestParser.IsTestApp(manifest))
-            {
-                testApp = name;
-                break;
-            }
-        }
-        if (testApp is null) return;
         var type = await _db.OeProjectEnvironments.AsNoTracking()
             .Where(e => e.Id == environmentId)
             .Select(e => e.Type)
-            .FirstAsync(ct);
-        if (string.Equals(type, BcEnvironmentTypes.Production, StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefaultAsync(ct);
+        if (!string.Equals(type, BcEnvironmentTypes.Production, StringComparison.OrdinalIgnoreCase)) return;
+
+        var manifests = new List<(string Name, AppManifest Manifest)>(packages.Count);
+        foreach (var (name, bytes) in packages)
+        {
+            if (await AppPackageReader.TryReadManifestAsync(bytes, ct) is { } manifest)
+            {
+                manifests.Add((name, manifest));
+            }
+        }
+        var ids = manifests.Select(m => m.Manifest.AppId.ToString()).ToList();
+        var builtAsTests = await _db.OeProjectBuildTestApps.AsNoTracking()
+            .Where(t => t.ProjectBuild!.ProjectId == projectId && t.AppId != null && ids.Contains(t.AppId.ToLower()))
+            .Select(t => t.AppId!.ToLower())
+            .Distinct()
+            .ToListAsync(ct);
+        var testApp = manifests.FirstOrDefault(m =>
+            AppJsonManifestParser.IsTestApp(m.Manifest) || builtAsTests.Contains(m.Manifest.AppId.ToString())).Name;
+        if (testApp is not null)
         {
             throw Validation("App", $"{testApp} is a test app, and test apps can't be installed on a production environment. Install it on a sandbox.");
         }
@@ -2492,6 +2506,7 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
         Func<BcAppOperation, CancellationToken, Task>? accepted, CancellationToken ct, Action? progress = null)
     {
         var env = await ResolveEnvironmentAsync(projectId, environmentId, ct);
+        await RefuseTestAppsOnProductionAsync(projectId, env.Id, [(fileName, appBytes)], ct);
 
         BcAppOperation operation;
         try

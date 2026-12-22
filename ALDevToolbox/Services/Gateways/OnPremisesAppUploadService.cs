@@ -137,8 +137,9 @@ public sealed class OnPremisesAppUploadService
 
         var (apps, fileRefusal) = ReadApps(files);
         var refusal = ServerRefusal(facts, group) ?? fileRefusal;
-        // A pipeline never delivers a test app; this closes the hand-upload door (#1887).
-        if (refusal is null && IsProduction(env.Type) && apps.FirstOrDefault(a => a.IsTest) is { } testApp)
+        // A pipeline never delivers a test app; this closes the hand-upload door (#1887). A
+        // booking is planned again when it is sent, so this holds then too.
+        if (refusal is null && IsProduction(env.Type) && await TestAppAsync(env.ProjectId, apps, ct) is { } testApp)
         {
             refusal = $"{testApp.Name} is a test app, and test apps can't be installed on a production environment. Install it on a sandbox.";
         }
@@ -553,6 +554,22 @@ public sealed class OnPremisesAppUploadService
     }
 
     private sealed record ReadApp(OnPremisesUploadApp App, AppManifest Manifest);
+
+    /// <summary>
+    /// The first of <paramref name="apps"/> that is a test app: built on Microsoft's test
+    /// framework, or compiled as a test app by this Solution's builds (which also counts an
+    /// app in a test folder). Null when there is none.
+    /// </summary>
+    private async Task<OnPremisesUploadApp?> TestAppAsync(int projectId, IReadOnlyList<OnPremisesUploadApp> apps, CancellationToken ct)
+    {
+        if (apps.FirstOrDefault(a => a.IsTest) is { } byManifest) return byManifest;
+        var ids = apps.Select(a => a.AppId.ToString()).ToList();
+        var built = await _db.OeProjectBuildTestApps.AsNoTracking()
+            .Where(t => t.ProjectBuild!.ProjectId == projectId && t.AppId != null && ids.Contains(t.AppId.ToLower()))
+            .Select(t => t.AppId!.ToLower())
+            .ToListAsync(ct);
+        return apps.FirstOrDefault(a => built.Contains(a.AppId.ToString()));
+    }
 
     /// <summary>The customer's publisher allow-list and unsigned rule, for each app; null when they all pass.</summary>
     private static string? PolicyRefusalFor(OnPremisesDeployFacts facts, IReadOnlyList<OnPremisesUploadApp> apps)
