@@ -12,6 +12,8 @@ internal static class RouteConstants
     public const string AccountSecurity = "/account/security";
     public const string EmailChangeCancel = "/account/email-change/cancel";
     public const string EmailChangeConfirm = "/account/email-change/confirm";
+    /// <summary>Where Microsoft returns after a customer grants admin consent; see <c>EntraAuthEndpoints.OnMessageReceived</c>.</summary>
+    public const string MicrosoftConsent = "/microsoft/consent";
     public const string AdminUsers = "/admin/administration/users";
     public const string AdminUsersNew = "/admin/administration/users/new";
     public const string AdminTemplates = "/admin/templates";

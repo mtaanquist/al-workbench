@@ -184,6 +184,42 @@ internal static class EntraAuthEndpoints
             ? id : null;
 
     /// <summary>
+    /// Forwards an admin-consent landing to the page that says what happened.
+    /// When a customer grants consent to an app registration whose redirect URI
+    /// is this callback (from Business Central's "Authorized Microsoft Entra
+    /// apps", say), Microsoft returns here with <c>admin_consent</c>/<c>tenant</c>
+    /// or <c>error</c> and no state of ours. The handler would fail that as a
+    /// broken sign-in and send the person, often signed in to another tenant
+    /// entirely, to the login page with an error. A response to our own
+    /// challenge always carries our state, so one without it and with no code
+    /// was never a sign-in; only the outcome and a GUID tenant id are passed on.
+    /// </summary>
+    public static Task OnMessageReceived(MessageReceivedContext ctx)
+    {
+        var message = ctx.ProtocolMessage;
+        // The handler hands this event empty properties when the state is
+        // missing or not ours, so "ours" means carrying the client id our
+        // challenge always stashes.
+        var ours = ctx.Properties?.Items.ContainsKey(ClientIdItem) == true;
+        if (ours || !string.IsNullOrEmpty(message.Code)) return Task.CompletedTask;
+
+        var query = ctx.Request.Query;
+        var adminConsent = query["admin_consent"].ToString();
+        var tenant = query["tenant"].ToString();
+        var error = message.Error;
+        if (adminConsent.Length == 0 && string.IsNullOrEmpty(error)) return Task.CompletedTask;
+
+        var forward = new Dictionary<string, string?>();
+        if (!string.IsNullOrEmpty(error)) forward["error"] = "1";
+        else forward["admin_consent"] = string.Equals(adminConsent, "true", StringComparison.OrdinalIgnoreCase) ? "True" : "False";
+        if (Guid.TryParse(tenant, out var tenantId)) forward["tenant"] = tenantId.ToString();
+
+        ctx.HandleResponse();
+        ctx.Response.Redirect(Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(RouteConstants.MicrosoftConsent, forward));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
     /// The OIDC handler's terminal event. Always handles the response
     /// itself — the handler never signs its (external) principal into our
     /// cookie; a successful resolution mints the standard

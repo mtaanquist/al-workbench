@@ -4,6 +4,7 @@
 @inject ALDevToolbox.Services.ObjectExplorer.Bc.ProjectConnectionService Connection
 @inject ALDevToolbox.Services.Organizations.OrganizationAdminService OrgAdmin
 @inject ILogger<AdminAdministrationBusinessCentral> Log
+@inject NavigationManager Nav
 @using ALDevToolbox.Domain.ValueObjects
 @using ALDevToolbox.Domain.ValueObjects.ObjectExplorer
 @using ALDevToolbox.Services.ObjectExplorer.Bc
@@ -219,7 +220,7 @@
                 <ol class="bc-setup">
                     <li>
                         <span class="bc-setup__where">Microsoft Entra admin center, in your own tenant</span>
-                        <span>Register an app that accounts in <b>any organisational directory</b> can use, and add the Business Central <b>application</b> permission <code>AdminCenter.ReadWrite.All</code> - not the delegated one, because the connection signs in as the app rather than as a person. Create a client secret and copy its value and expiry date into this form.</span>
+                        <span>Register an app that accounts in <b>any organisational directory</b> can use, and add the Business Central <b>application</b> permission <code>AdminCenter.ReadWrite.All</code> - not the delegated one, because the connection signs in as the app rather than as a person. Add a <b>Web</b> redirect URI <code>@ConsentRedirectUri</code>, so customers see a confirmation after granting consent. Create a client secret and copy its value and expiry date into this form.</span>
                     </li>
                     <li>
                         <span class="bc-setup__where">Each customer's Business Central admin center → Authorized Microsoft Entra apps</span>
@@ -249,6 +250,7 @@
     private string _secret = string.Empty;
     private DateTime? _expires;
     private ConfirmDialog? _confirm;
+    private string ConsentRedirectUri => Nav.BaseUri.TrimEnd('/') + "/microsoft/consent";
     private readonly WindowEditor _production = new("Production", "default-window-production");
     private readonly WindowEditor _sandbox = new("Sandbox", "default-window-sandbox");
 

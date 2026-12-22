@@ -189,6 +189,7 @@ public static class AuthenticationRegistration
                         }
                         return Task.CompletedTask;
                     },
+                    OnMessageReceived = ALDevToolbox.Endpoints.EntraAuthEndpoints.OnMessageReceived,
                     OnTicketReceived = ALDevToolbox.Endpoints.EntraAuthEndpoints.OnTicketReceivedAsync,
                     OnRemoteFailure = ctx =>
                     {
