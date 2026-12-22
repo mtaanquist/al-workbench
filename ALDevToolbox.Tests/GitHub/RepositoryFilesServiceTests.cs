@@ -186,7 +186,8 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         var expected = await ExpectedAsync(CodeWorkspace);
         var repository = System.Text.Json.Nodes.JsonNode.Parse(expected.Single(f => f.IsWorkspaceSettings).Content)!.AsObject();
         var settings = repository["settings"]!.AsObject();
-        var (key, _) = settings.First(p => p.Value is System.Text.Json.Nodes.JsonValue);
+        settings.Should().NotBeEmpty("the test template sets workspace settings");
+        var key = settings.First().Key;
         settings[key] = "changed by hand";
 
         var api = RepositoryApi(codeWorkspace: repository.ToJsonString());
@@ -196,6 +197,42 @@ public sealed class RepositoryFilesServiceTests : IDisposable
 
         await using var read = _db.NewContext();
         (await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync()).ChangedPaths.Should().Contain(CodeWorkspace);
+    }
+
+    [Fact]
+    public void A_workspace_file_is_told_to_hide_its_own_folders_under_the_root_not_the_templates()
+    {
+        var expected = new ExpectedRepositoryFile("cronus.code-workspace",
+            RepositoryFilesService.WithoutFolderExclusions("""
+                {"folders":[{"path":"Core"},{"path":"Hotfix"},{"path":".","name":"Root"}],
+                 "settings":{"files.exclude":{"Core":true,"Hotfix":true,"**/.alpackages":true}}}
+                """),
+            IsWorkspaceSettings: true);
+
+        RepositoryFilesService.Updated(expected, """
+            {"folders":[{"path":"Payments"},{"path":".","name":"Root"}],
+             "settings":{"files.exclude":{"Payments":true,"**/.alpackages":true}}}
+            """).Should().BeNull("the repository hides its own folder and nothing else is asked of it");
+
+        var updated = RepositoryFilesService.Updated(expected, """
+            {"folders":[{"path":"Payments"},{"path":".","name":"Root"}],"settings":{}}
+            """);
+
+        updated.Should().NotBeNull();
+        var exclude = System.Text.Json.Nodes.JsonNode.Parse(updated!)!["settings"]!["files.exclude"]!.AsObject();
+        exclude.Select(p => p.Key).Should().BeEquivalentTo(["Payments", "**/.alpackages"]);
+    }
+
+    [Fact]
+    public void Without_a_root_entry_no_folder_is_asked_to_be_hidden()
+    {
+        var expected = new ExpectedRepositoryFile("cronus.code-workspace",
+            """{"folders":[{"path":"Core"}],"settings":{"files.exclude":{"Core":true}}}""", IsWorkspaceSettings: true);
+
+        RepositoryFilesService.WithoutFolderExclusions(expected.Content).Should().NotContain("files.exclude",
+            "an exclude list left empty is dropped rather than demanded");
+        RepositoryFilesService.Updated(expected with { Content = RepositoryFilesService.WithoutFolderExclusions(expected.Content) },
+            """{"folders":[{"path":"Payments"}],"settings":{}}""").Should().BeNull();
     }
 
     // ── The pull request ─────────────────────────────────────────────────
