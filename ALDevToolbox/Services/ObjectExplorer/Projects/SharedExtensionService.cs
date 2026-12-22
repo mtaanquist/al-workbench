@@ -67,14 +67,15 @@ public sealed class SharedExtensionService
         // from the newer one.
         foreach (var artifact in artifacts)
         {
+            AppManifest? manifest = null;
             if (!Guid.TryParse(artifact.AppId, out var appGuid))
             {
-                var manifest = await ReadManifestAsync(db, artifact.Id, ct);
+                manifest = await ReadManifestAsync(db, artifact.Id, ct);
                 if (manifest is null) continue;
                 appGuid = manifest.AppId;
             }
             var publisher = indexed.FirstOrDefault(m => m.ReleaseId == artifact.ReleaseId && m.AppId == appGuid)?.Publisher;
-            if (string.IsNullOrWhiteSpace(publisher)) publisher = (await ReadManifestAsync(db, artifact.Id, ct))?.Publisher;
+            if (string.IsNullOrWhiteSpace(publisher)) publisher = (manifest ??= await ReadManifestAsync(db, artifact.Id, ct))?.Publisher;
             // An app.json dependency needs a publisher; an app that gives none can't be offered.
             if (string.IsNullOrWhiteSpace(publisher) || !seen.Add(appGuid.ToString())) continue;
             var projectId = byBuild[artifact.ProjectBuildId];

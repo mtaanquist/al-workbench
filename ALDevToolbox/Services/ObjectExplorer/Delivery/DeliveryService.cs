@@ -1339,13 +1339,14 @@ public sealed class DeliveryService
         var userId = _orgContext.CurrentUserId;
 
         // The rows are rewritten before the status moves, in one transaction with the
-        // delivery locked, so the scheduler can never claim it half rewritten and a second
-        // approval waits rather than rewriting the same rows (#1871).
-        var orgId = RequireOrganizationId();
+        // delivery's row locked, so the scheduler can never claim it half rewritten and a
+        // second approval waits, then finds it no longer waiting (#1871). The lock is taken
+        // by an update through the query filter rather than raw SQL.
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        await _db.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT 1 FROM oe_project_deliveries WHERE id = {deliveryId} AND organization_id = {orgId} FOR UPDATE", ct);
-        if (!await _db.OeProjectDeliveries.AnyAsync(d => d.Id == deliveryId && d.Status == ProjectDeliveryStatus.Proposed, ct))
+        var locked = await _db.OeProjectDeliveries
+            .Where(d => d.Id == deliveryId && d.Status == ProjectDeliveryStatus.Proposed)
+            .ExecuteUpdateAsync(u => u.SetProperty(d => d.UpdatedAt, now), ct);
+        if (locked == 0)
         {
             throw Validation("Delivery", NoLongerWaiting);
         }
