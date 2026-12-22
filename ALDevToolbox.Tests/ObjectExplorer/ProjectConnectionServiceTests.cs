@@ -3089,6 +3089,65 @@ public sealed class ProjectConnectionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_test_app_is_refused_on_a_production_environment_and_booked_on_a_sandbox()
+    {
+        var (projectId, envId) = await SeedEnvironmentAsync();
+        var tests = new UploadPackage(ALDevToolbox.Tests.Gateways.AppFiles.TestApp(), "CRONUS_Base_Tests.app");
+
+        await using (var ctx = _db.NewContext())
+        {
+            var act = () => Svc(ctx, TokenOk(), new FakeAdminClient(), new FakeAppManagementClient())
+                .InstallUploadedAppsAsync(projectId, envId, new[] { Pkg("Partner.app", 1), tests }, UploadAppTiming.Now);
+            (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["App"]
+                .Should().Contain("CRONUS_Base_Tests.app is a test app");
+        }
+        await using (var read = _db.NewContext())
+        {
+            (await read.OeEnvironmentUpgradeActions.CountAsync(a => a.EnvironmentId == envId)).Should().Be(0, "nothing in the batch is booked");
+            var env = await read.OeProjectEnvironments.SingleAsync(e => e.Id == envId);
+            env.Type = "Sandbox";
+            await read.SaveChangesAsync();
+        }
+
+        await using var ctx2 = _db.NewContext();
+        var outcome = await Svc(ctx2, TokenOk(), new FakeAdminClient(), new FakeAppManagementClient())
+            .InstallUploadedAppsAsync(projectId, envId, new[] { tests }, UploadAppTiming.Now);
+        outcome.Count.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task An_app_this_solutions_builds_compiled_as_a_test_app_is_refused_on_production()
+    {
+        var (projectId, envId) = await SeedEnvironmentAsync();
+        var appId = Guid.NewGuid();
+        await using (var seed = _db.NewContext())
+        {
+            // A test app found by its folder: no test framework dependency to give it away.
+            var build = new OeProjectBuild
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectId = projectId, Status = ProjectBuildStatus.Ready,
+                StartedAt = DateTime.UtcNow,
+            };
+            seed.OeProjectBuilds.Add(build);
+            await seed.SaveChangesAsync();
+            seed.OeProjectBuildTestApps.Add(new OeProjectBuildTestApp
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = build.Id, FileName = "CRONUS_Helpers.app",
+                AppId = appId.ToString().ToUpperInvariant(), AppName = "CRONUS Helpers", AppVersion = "1.0.0.0",
+                Content = [1], SizeBytes = 1, CreatedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var ctx = _db.NewContext();
+        var act = () => Svc(ctx, TokenOk(), new FakeAdminClient(), new FakeAppManagementClient())
+            .InstallUploadedAppsAsync(projectId, envId,
+                new[] { new UploadPackage(ALDevToolbox.Tests.Gateways.AppFiles.Build(appId, "CRONUS Helpers", "CRONUS", "1.0.0.0"), "CRONUS_Helpers.app") },
+                UploadAppTiming.Now);
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["App"].Should().Contain("is a test app");
+    }
+
+    [Fact]
     public async Task Several_apps_are_booked_as_one_batch_in_the_order_given()
     {
         var (projectId, envId) = await SeedEnvironmentAsync();

@@ -1009,6 +1009,30 @@ public sealed class UpgradeActionWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_test_app_booked_on_a_sandbox_that_has_since_become_production_is_not_sent()
+    {
+        var (projectId, envId) = await _f.SeedCustomerAsync();
+        var actionId = (await BookUploadAsync(projectId, envId, hoursAhead: 12, "CRONUS_Tests.app"))[0];
+        await using (var ctx = _f.Db.NewContext())
+        {
+            // As a refresh after the sandbox was replaced by a production environment would leave it (#1887).
+            var row = await ctx.OeEnvironmentUpgradeActions.SingleAsync(a => a.Id == actionId);
+            row.PackageContent = ALDevToolbox.Tests.Gateways.AppFiles.TestApp();
+            var env = await ctx.OeProjectEnvironments.SingleAsync(e => e.Id == envId);
+            env.Type = "Production";
+            await ctx.SaveChangesAsync();
+        }
+
+        _f.Clock.Advance(TimeSpan.FromHours(13));
+        await _f.Worker().RunDueActionsAsync(TestDb.DefaultOrgId, isSystem: false, CancellationToken.None);
+
+        _f.Apps.Installed.Should().BeNull("a test app never reaches a production environment");
+        var stored = await _f.ReadActionAsync(actionId);
+        stored.Status.Should().Be(UpgradeActionStatus.Failed);
+        stored.Outcome.Should().Contain("test app");
+    }
+
+    [Fact]
     public async Task An_upload_business_central_fails_to_install_is_a_failed_row_in_its_words_without_its_package()
     {
         var (projectId, envId) = await _f.SeedCustomerAsync();

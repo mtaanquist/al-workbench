@@ -111,6 +111,17 @@ public static class AppJsonManifestParser
                 : TestFrameworkAppNames.Contains(d.Name.Trim());
         });
 
+    /// <summary>
+    /// <see cref="IsTestApp(AppJsonManifest)"/> for a compiled package's manifest, and also
+    /// true for one of Microsoft's test framework apps itself. What keeps a test app off a
+    /// production environment when somebody uploads one by hand (#1887).
+    /// </summary>
+    public static bool IsTestApp(AppManifest manifest) =>
+        TestFrameworkAppIds.Contains(manifest.AppId.ToString())
+        || manifest.Dependencies.Any(d => d.AppId != Guid.Empty
+            ? TestFrameworkAppIds.Contains(d.AppId.ToString())
+            : TestFrameworkAppNames.Contains(d.Name.Trim()));
+
     /// <summary>True when a walk should not descend into <paramref name="segment"/> at all.</summary>
     public static bool IsExcludedSegment(string segment) => ExcludedFolderNames.Contains(segment);
 
