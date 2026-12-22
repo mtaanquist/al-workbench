@@ -1,6 +1,7 @@
 using System.Text;
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
+using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Services.ObjectExplorer;
@@ -80,7 +81,12 @@ public sealed record MigrationGitHubReadiness(string? OrgLogin, string? Blocker)
 /// that migration's repository is gone from GitHub, which is what makes deleting it
 /// safe to offer (Mads, #1701).
 /// </param>
-public sealed record MigrationSolutionClash(int Id, string Name, string? Slug, bool CanJoin, bool CanReplace);
+/// <param name="OtherKind">
+/// True when it is the other kind of solution: a customer's, when a shared extension
+/// is moving, or a shared extension, when a customer's repositories are (#1875).
+/// Neither joining nor replacing is offered then.
+/// </param>
+public sealed record MigrationSolutionClash(int Id, string Name, string? Slug, bool CanJoin, bool CanReplace, bool OtherKind = false);
 
 /// <summary>
 /// The last step of a migration (issue #1701): creates the GitHub repository and
@@ -142,9 +148,10 @@ public sealed class RepositoryMigrationPublisher
     /// customer's name and may not be replaced.
     /// </summary>
     /// <exception cref="PlanValidationException">Keyed to the repository-name, repository or solution field.</exception>
-    public async Task CheckAsync(string customerName, MigrationCreateRequest request, CancellationToken ct)
+    public async Task CheckAsync(
+        string customerName, MigrationCreateRequest request, CancellationToken ct, ProjectKind kind = ProjectKind.Customer)
     {
-        var solution = await CheckSolutionAsync(customerName, request.ReplaceSolutionId, ct);
+        var solution = await CheckSolutionAsync(customerName, request.ReplaceSolutionId, kind, ct);
         await _repositories.CheckCanCreateAsync(request.RepositoryName, solution.JoinId, ct);
         await CheckCompanionNamesAsync(request, ct);
     }
@@ -201,7 +208,8 @@ public sealed class RepositoryMigrationPublisher
     /// The solution that already has <paramref name="customerName"/>, if any, and
     /// whether the migration joins it or may replace it. Null when the name is free.
     /// </summary>
-    public async Task<MigrationSolutionClash?> FindSolutionClashAsync(string customerName, CancellationToken ct)
+    public async Task<MigrationSolutionClash?> FindSolutionClashAsync(
+        string customerName, CancellationToken ct, ProjectKind kind = ProjectKind.Customer)
     {
         var name = (customerName ?? string.Empty).Trim();
         if (name.Length == 0) return null;
@@ -213,10 +221,15 @@ public sealed class RepositoryMigrationPublisher
                 p.Id,
                 p.Name,
                 p.Slug,
+                p.Kind,
                 HasGitHub = p.Repositories.Any(r => r.Provider == RepositoryProvider.GitHub),
             })
             .FirstOrDefaultAsync(ct);
         if (existing is null) return null;
+        if (existing.Kind != kind)
+        {
+            return new MigrationSolutionClash(existing.Id, existing.Name, existing.Slug, CanJoin: false, CanReplace: false, OtherKind: true);
+        }
         if (!existing.HasGitHub) return new MigrationSolutionClash(existing.Id, existing.Name, existing.Slug, CanJoin: true, CanReplace: false);
 
         var migrated = await _db.RepositoryMigrations.AsNoTracking()
@@ -252,7 +265,7 @@ public sealed class RepositoryMigrationPublisher
         GitHubCommitAuthor? commitAuthor = null;
         try
         {
-            var (joinId, replace) = await CheckSolutionAsync(job.Target.CustomerName, request.ReplaceSolutionId, ct);
+            var (joinId, replace) = await CheckSolutionAsync(job.Target.CustomerName, request.ReplaceSolutionId, KindOf(job.Target), ct);
             gate = await _repositories.CheckCanCreateAsync(request.RepositoryName, joinId, ct);
             await CheckCompanionNamesAsync(request, ct);
             created = await _repositories.CreateAndFillAsync(
@@ -270,7 +283,8 @@ public sealed class RepositoryMigrationPublisher
                     if (replace is { } old) await DeleteReplacedAsync(job, old, fillCt);
                     return filled;
                 },
-                ct);
+                ct,
+                KindOf(job.Target));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -502,10 +516,17 @@ public sealed class RepositoryMigrationPublisher
     /// neither means a new solution. Refuses any other clash.
     /// </summary>
     private async Task<(int? JoinId, MigrationSolutionClash? Replace)> CheckSolutionAsync(
-        string customerName, int? replaceSolutionId, CancellationToken ct)
+        string customerName, int? replaceSolutionId, ProjectKind kind, CancellationToken ct)
     {
-        var clash = await FindSolutionClashAsync(customerName, ct);
+        var clash = await FindSolutionClashAsync(customerName, ct, kind);
         if (clash is null) return (null, null);
+        if (clash.OtherKind)
+        {
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                [RepositoryMigrationService.SolutionField] = OtherKindMessage(clash.Name, kind),
+            });
+        }
         if (clash.CanJoin) return (clash.Id, null);
         if (clash.CanReplace && replaceSolutionId == clash.Id) return (null, clash);
         throw new PlanValidationException(new Dictionary<string, string>
@@ -517,6 +538,15 @@ public sealed class RepositoryMigrationPublisher
                   + "or remove that repository from the solution first.",
         });
     }
+
+    /// <summary>The kind of solution a migration of <paramref name="target"/> creates or joins.</summary>
+    public static ProjectKind KindOf(MigrationTarget target) =>
+        target.IsSharedExtension ? ProjectKind.SharedExtension : ProjectKind.Customer;
+
+    /// <summary>Why a solution of the other kind can't take the new repository.</summary>
+    public static string OtherKindMessage(string name, ProjectKind moving) => moving == ProjectKind.SharedExtension
+        ? $"{name} is a customer's solution, so a shared extension can't be added to it. Use another name."
+        : $"{name} is a shared extension, so a customer's repository can't be added to it. Use another customer name.";
 
     /// <summary>
     /// The fill: the organisation's standard files laid over the workspace, one
@@ -757,6 +787,7 @@ public sealed class RepositoryMigrationPublisher
                 ShortName = string.IsNullOrWhiteSpace(job.Target.Plan.ShortName) ? null : job.Target.Plan.ShortName,
                 TemplateKey = job.Target.TemplateKey,
                 AddTemplateExtensions = job.Target.AddTemplateExtensions,
+                SharedExtension = job.Target.IsSharedExtension,
                 RepositoryFullName = repository?.FullName,
                 RepositoryUrl = repository?.HtmlUrl,
                 RepositoryGitHubId = repository?.Id,
