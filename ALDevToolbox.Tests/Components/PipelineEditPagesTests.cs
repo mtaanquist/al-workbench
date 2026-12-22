@@ -394,11 +394,16 @@ public sealed class PipelineEditPagesTests : IAsyncDisposable
         var rpId = await SeedDeploymentPipelineAsync(seed, BcDeploymentSchedule.NextMinorUpdate);
 
         var cut = _ctx.Render<ReleasePipelineEdit>(p => p.Add(x => x.Id, rpId));
-        cut.WaitForAssertion(() => cut.Find("#rpe-schedule"));
-
-        var rightAway = cut.Find($"#rpe-schedule option[value='{BcDeploymentSchedule.Immediate}']");
-        rightAway.HasAttribute("disabled").Should().BeTrue();
-        rightAway.TextContent.Should().EndWith("(not available on Production)");
+        // Wait for the solution's environments to finish loading, not just for the select to
+        // appear: it renders before that load ends, and a change sent in between goes to a
+        // handler the next render has already replaced.
+        cut.WaitForAssertion(() =>
+        {
+            cut.Markup.Should().NotContain("Loading the solution's build pipelines and environments");
+            var option = cut.Find($"#rpe-schedule option[value='{BcDeploymentSchedule.Immediate}']");
+            option.HasAttribute("disabled").Should().BeTrue();
+            option.TextContent.Should().EndWith("(not available on Production)");
+        });
 
         cut.Find("#rpe-schedule").Change(BcDeploymentSchedule.Immediate);
         cut.WaitForAssertion(() => cut.Find(".page-head .btn--primary").HasAttribute("disabled").Should().BeTrue());
