@@ -599,8 +599,19 @@ public sealed class RepositoryMigrationPublisher
         _appAuthorLooked = true;
         try
         {
-            var slug = (await _connection.GetStatusAsync(ct)).AppSlug;
-            if (string.IsNullOrWhiteSpace(slug)) return null;
+            // GitHub's own answer first: the saved slug goes stale when the App is
+            // renamed, and the bot account follows the new name (#1862).
+            var saved = (await _connection.GetStatusAsync(ct)).AppSlug;
+            var slug = await CurrentAppSlugAsync(ct) ?? saved;
+            if (string.IsNullOrWhiteSpace(slug))
+            {
+                _logger.LogWarning("The GitHub App's name is not known; the migration commit is the person's.");
+                return null;
+            }
+            if (saved is not null && !string.Equals(saved, slug, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning("The GitHub App is called {AppSlug} on GitHub but {SavedSlug} in the site settings; update the settings.", slug, saved);
+            }
             var bot = await _github.GetUserAsync(token, $"{slug}[bot]", ct);
             if (bot is null)
             {
@@ -614,6 +625,19 @@ public sealed class RepositoryMigrationPublisher
             _logger.LogWarning(ex, "Could not look up the GitHub App's bot account; the migration commit is the person's.");
         }
         return _appAuthor;
+    }
+
+    private async Task<string?> CurrentAppSlugAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await _github.GetAppSlugAsync(ct);
+        }
+        catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException)
+        {
+            _logger.LogWarning(ex, "Could not ask GitHub for the App's name; using the one in the site settings.");
+            return null;
+        }
     }
 
     /// <summary>
