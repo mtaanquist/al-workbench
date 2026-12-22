@@ -31,4 +31,11 @@ public enum OrganizationFileScope
     /// overrides, etc.
     /// </summary>
     EveryExtension = 1,
+
+    /// <summary>
+    /// Copied into every test app the generator creates beside an extension
+    /// (#1889, #1888), with the variables resolved for that test app. Not opted
+    /// into per template: asking for test apps is the opt-in.
+    /// </summary>
+    EveryTestApp = 2,
 }

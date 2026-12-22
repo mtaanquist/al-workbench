@@ -50,6 +50,7 @@ public static class MustacheVariableCatalog
         new("application_version_minor", "Minor part of the application version (e.g. \"2\" for \"28.2.0.0\"), or \"0\" when the version has no minor part. Per-extension scope only.", AvailableInAdminContent: true),
         new("runtime", "AL runtime version resolved for the current extension.", AvailableInAdminContent: true),
         new("dependencies_array", "Raw JSON array of resolved dependency objects, e.g. [{\"id\":\"...\",\"name\":\"...\"}]. Embed verbatim where a JSON array is expected.", AvailableInAdminContent: true),
+        new("id_range_from", "First object id in the current extension's range (e.g. \"50100\"). Per-extension scope only.", AvailableInAdminContent: true),
         new("id_ranges_array", "Raw JSON array of resolved id range objects, e.g. [{\"from\":50000,\"to\":50099}].", AvailableInAdminContent: true),
         new("name", "Resolved name of the current extension (per-file context only — prefer {{extension_name}} in admin-edited files).", AvailableInAdminContent: false),
         new("module_name", "Module name when generating from a catalogue module clone.", AvailableInAdminContent: false),

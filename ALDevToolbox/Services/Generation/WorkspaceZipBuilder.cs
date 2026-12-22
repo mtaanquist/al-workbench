@@ -122,7 +122,8 @@ public sealed class WorkspaceZipBuilder
                     workspaceJsonCtx));
             fileCount++;
             var identities = extensions.Select(e => new WorkspaceExtensionIdentity(
-                Kind: e.IsModuleClone ? WorkspaceExtensionIdentity.ModuleKind : WorkspaceExtensionIdentity.CoreKind,
+                Kind: e.IsTest ? WorkspaceExtensionIdentity.TestKind
+                    : e.IsModuleClone ? WorkspaceExtensionIdentity.ModuleKind : WorkspaceExtensionIdentity.CoreKind,
                 Key: e.ModuleKey,
                 Id: e.Id,
                 Name: e.Name,
@@ -376,6 +377,12 @@ public sealed class WorkspaceZipBuilder
         // resolves the per-extension app.json inputs through the renderer
         // context built below.
         fileCount += WritePerExtensionOrgFiles(archive, extPath, includedFiles, ext, allExtensions, template, plan, orgConfig, logoPath: null, ct);
+        if (ext.IsTest)
+        {
+            // Not filtered by the template: asking for test apps is the opt-in (#1889).
+            fileCount += WritePerExtensionOrgFiles(archive, extPath, orgConfig.Files, ext, allExtensions, template, plan, orgConfig, logoPath: null, ct,
+                Domain.ValueObjects.OrganizationFileScope.EveryTestApp);
+        }
 
         var substitutionCtx = BuildExtensionMustacheContext(ext, allExtensions, template, plan, orgConfig);
 
@@ -425,6 +432,7 @@ public sealed class WorkspaceZipBuilder
             Runtime: ext.Runtime,
             DependenciesArrayJson: deps.ToJsonString(CompactJsonOptions),
             IdRangesArrayJson: idRanges.ToJsonString(CompactJsonOptions),
+            IdRangeFrom: ext.IdRangeFrom.ToString(System.Globalization.CultureInfo.InvariantCulture),
             FolderStyle: orgConfig.Settings.NamingFolderStyle);
     }
 
@@ -783,7 +791,8 @@ public sealed class WorkspaceZipBuilder
         ProjectPlan plan,
         OrganizationConfig orgConfig,
         string? logoPath,
-        CancellationToken ct)
+        CancellationToken ct,
+        Domain.ValueObjects.OrganizationFileScope scope = Domain.ValueObjects.OrganizationFileScope.EveryExtension)
     {
         if (files.Count == 0) return 0;
         var written = 0;
@@ -798,7 +807,7 @@ public sealed class WorkspaceZipBuilder
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
-            if (file.Scope != Domain.ValueObjects.OrganizationFileScope.EveryExtension) continue;
+            if (file.Scope != scope) continue;
             var content = file.MustacheEnabled
                 ? _mustache.Render(file.Content, ctx with { FolderPath = file.Path }, jsonStrings: IsJsonFile(file.Path))
                 : file.Content;

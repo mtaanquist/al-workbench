@@ -384,6 +384,16 @@ When the extension joins a workspace the workbench generated (the New Extension 
 
 Committing into a GitHub repository (`GitHubExtensionDeliveryService`) reads the repository's own `workspace.aldt.toml` and uses it in preference to anything the caller passed, so the page and the MCP tools join a solution identically. Example files stay out of any repository, saved settings or not.
 
+## Test apps
+
+New Workspace's **Create a test app for each extension** (`ProjectPlan.CreateTestApps`, off by default, recorded as `create_test_apps` in `workspace.aldt.toml`; #1889) adds one test app beside every extension the workspace emits, template and module alike. Adding test apps to an existing repository (#1888) uses the same rules from `TestApps`.
+
+- **Folder and name.** Beside its extension, in the organisation's folder style: `CoreTests` (PascalCase), `core-tests`, `Core Tests` and so on (`TestApps.FolderFor`). The name is the extension's with " Tests" after it.
+- **Dependencies.** The extension, then everything the extension depends on (a module clone's implicit dependencies on the required extensions included), then Microsoft's Library Assert and Any at the extension's application version. A test of a flow that starts in Warehouse and reads MasterData's tables lives in Warehouse's test app, and AL only lets an app use objects from apps it lists itself.
+- **Object ids.** From a range of their own, `60000..69999` (`TestApps.IdRangeFrom`, Mads 2026-12-22), one module-sized slice each, so test code never takes an id shippable code might want. Not fitting, or a shipped extension already in that range, is refused against `CreateTestApps`.
+- **Files.** The template's per-extension files (so `app.json`), plus the organisation's files with scope `EveryTestApp`, which no template opts into: asking for test apps is the opt-in. The platform seeds one, `src/ExampleTest.Codeunit.al`, a passing test that shows the Library Assert and Any shape, numbered `{{id_range_from}}`.
+- **Identity.** Each test app is recorded in `workspace.aldt.toml` with kind `test`.
+
 ## Error handling
 
 - Invalid `ProjectPlan` (validation failed) → throw `PlanValidationException` with a dictionary of field-keyed errors. The page catches this and renders inline next to the offending field.

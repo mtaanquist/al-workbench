@@ -826,7 +826,11 @@
         _availableModules = await Templates.GetModulesAsync(includeDeprecated: true);
         _availableApplicationVersions = await Versions.GetActiveAsync(includeDeprecated: true);
         var orgConfig = await OrgConfig.GetCurrentAsync();
-        _availableOrgFiles = orgConfig.Files.OrderBy(f => f.Ordering).ToList();
+        // A test app file is not the template's to opt into: asking for test apps
+        // is the opt-in (#1889), so it is left off this list.
+        _availableOrgFiles = orgConfig.Files
+            .Where(f => f.Scope != ALDevToolbox.Domain.ValueObjects.OrganizationFileScope.EveryTestApp)
+            .OrderBy(f => f.Ordering).ToList();
         _orgCodeWorkspaceJson = PrettyPrintJson(orgConfig.Settings.CodeWorkspaceJson);
 
         if (!IsEdit)

@@ -29,7 +29,9 @@ public sealed record ProjectPlanInput(
     [property: Description("Which modules to generate, by key, from list_modules. Leave it out to use the template's own default modules, which get_template lists; pass an empty list for none.")]
     IReadOnlyList<string>? SelectedModuleKeys = null,
     [property: Description("Optional short form of the customer's name used in extension names, e.g. JM. Leave out to use the full name.")]
-    string? ShortName = null)
+    string? ShortName = null,
+    [property: Description("True to generate a test app beside each extension, depending on that extension and on Microsoft's test libraries. Off when left out.")]
+    bool CreateTestApps = false)
 {
     public ProjectPlan ToDomain() => new(
         TemplateKey,
@@ -44,7 +46,8 @@ public sealed record ProjectPlanInput(
         CoreIdRangeTo,
         IncludeExamples,
         SelectedExtensionPaths ?? Array.Empty<string>(),
-        SelectedModuleKeys ?? Array.Empty<string>());
+        SelectedModuleKeys ?? Array.Empty<string>(),
+        CreateTestApps: CreateTestApps);
 
     /// <summary>
     /// <see cref="ToDomain"/>, with a left-out <see cref="SelectedModuleKeys"/>
@@ -315,7 +318,7 @@ public sealed record TemplateExtensionSummary(
 /// <summary>One always-included file.</summary>
 public sealed record TemplateIncludedFileSummary(
     string Path,
-    [property: Description("WorkspaceRoot for a file at the top of the workspace, EveryExtension for one copied into each extension folder.")]
+    [property: Description("WorkspaceRoot for a file at the top of the workspace, EveryExtension for one copied into each extension folder, EveryTestApp for one copied into each generated test app.")]
     string Scope);
 
 /// <summary>The template's app.json defaults.</summary>

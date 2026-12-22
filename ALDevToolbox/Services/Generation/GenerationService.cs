@@ -554,8 +554,52 @@ public class GenerationService
             list.Add(BuildFromModule(module, template, plan, range.From, range.To, publisher, folderStyle));
         }
 
+        if (plan.CreateTestApps)
+        {
+            var testRanges = IdRangeAllocator.AllocateTestApps(template, ranges, path => TestApps.FolderFor(path, folderStyle));
+            ValidateTestAppRanges(list, testRanges);
+            var extensions = list.ToList();
+            list.AddRange(extensions.Select((ext, i) => BuildTestApp(ext, extensions, testRanges[i])));
+        }
+
         return list;
     }
+
+    /// <summary>
+    /// The test app beside <paramref name="ext"/> (#1889). It depends on the extension,
+    /// on everything the extension depends on, and on Microsoft's test libraries: a
+    /// test of a flow that starts in Warehouse and reads MasterData's tables lives in
+    /// Warehouse's test app, and AL only lets an app use objects from the apps it lists
+    /// itself. It carries no folders of its own - its files are the organisation's
+    /// "every test app" files.
+    /// </summary>
+    private static EmittableExtension BuildTestApp(EmittableExtension ext, IReadOnlyList<EmittableExtension> extensions, AllocatedIdRange range) => new(
+        Path: range.Path,
+        Name: TestApps.NameFor(ext.Name),
+        Id: Guid.NewGuid(),
+        IdRangeFrom: range.From,
+        IdRangeTo: range.To,
+        Application: ext.Application,
+        Runtime: ext.Runtime,
+        Publisher: ext.Publisher,
+        IsModuleClone: false,
+        ModuleKey: null,
+        ModuleName: TestApps.NameFor(ext.Name),
+        FolderRoots: [],
+        Dependencies:
+        [
+            new EmittableDependency(ext.Path, null, null, null, null, null),
+            // A module clone's implicit dependencies on the required extensions,
+            // which WorkspaceZipBuilder adds to the clone itself at emit time.
+            .. ext.IsModuleClone
+                ? extensions.Where(e => e.Required && !e.IsModuleClone).Select(e => new EmittableDependency(e.Path, null, null, null, null, null))
+                : [],
+            .. ext.Dependencies,
+            .. TestApps.Libraries.Select(l => new EmittableDependency(null, null, l.Id, l.Name, TestApps.LibraryPublisher, ext.Application)),
+        ],
+        Required: false,
+        IsTest: true,
+        TestedPath: ext.Path);
 
     private EmittableExtension BuildFromTemplate(WorkspaceExtension ext, RuntimeTemplate template, ProjectPlan plan, int from, int to, string publisher, NamingStyle folderStyle)
     {
@@ -860,6 +904,32 @@ public class GenerationService
     /// workspace's allocated ranges have to be disjoint or AL refuses to
     /// compile a multi-extension app.
     /// </summary>
+    /// <summary>
+    /// Test apps take ids from their own range (<see cref="TestApps.IdRangeFrom"/>):
+    /// refused, against the test app switch, when they don't fit in it or a shipped
+    /// extension already uses part of it.
+    /// </summary>
+    private static void ValidateTestAppRanges(IReadOnlyList<EmittableExtension> extensions, IReadOnlyList<AllocatedIdRange> testRanges)
+    {
+        var span = $"{TestApps.IdRangeFrom}-{TestApps.IdRangeTo}";
+        if (testRanges.Count > 0 && testRanges[^1].To > TestApps.IdRangeTo)
+        {
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                [nameof(ProjectPlan.CreateTestApps)] =
+                    $"Test apps use object ids {span}, which has no room for {testRanges.Count} of them. Choose fewer extensions or modules, or leave out test apps.",
+            });
+        }
+        if (extensions.FirstOrDefault(e => e.IdRangeFrom <= TestApps.IdRangeTo && TestApps.IdRangeFrom <= e.IdRangeTo) is { } clash)
+        {
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                [nameof(ProjectPlan.CreateTestApps)] =
+                    $"Test apps use object ids {span}, and {clash.Name} already uses {clash.IdRangeFrom}-{clash.IdRangeTo}. Move its range, or leave out test apps.",
+            });
+        }
+    }
+
     private static void ValidateIdRanges(IReadOnlyList<EmittableExtension> extensions)
     {
         var errors = new Dictionary<string, string>();

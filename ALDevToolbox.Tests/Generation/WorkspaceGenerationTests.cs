@@ -6,9 +6,11 @@ using ALDevToolbox.Services;
 using ALDevToolbox.Tests.Builders;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using ALDevToolbox.Services.Generation;
 using ALDevToolbox.Services.Templates;
+using ALDevToolbox.Services.Organizations;
 
 namespace ALDevToolbox.Tests.Generation;
 
@@ -201,6 +203,80 @@ public sealed class WorkspaceGenerationTests : IDisposable
         var coreId = ReadId(zip.GetEntry("AcmeCustomer/Core/app.json")!);
         deps.Should().ContainSingle(d => d.GetProperty("name").GetString() == "ACME Core")
             .Which.GetProperty("id").GetString().Should().Be(coreId);
+    }
+
+    [Fact]
+    public async Task Test_apps_are_left_out_unless_asked_for()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+
+        using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan());
+
+        zip.Entries.Should().NotContain(e => e.FullName.Contains("Tests/"), "off by default (#1889)");
+    }
+
+    [Fact]
+    public async Task A_test_app_beside_each_extension_depends_on_it_on_what_it_uses_and_on_the_test_libraries()
+    {
+        // The flow a test exercises can start in a module and read Core's tables, and
+        // AL only lets an app use objects from apps it lists itself (#1889).
+        await SeedTemplateAsync(TemplateBuilder.Default(),
+            ModuleBuilder.Default("document-capture", "Document Capture"));
+        await using (var ctx = _db.NewContext())
+        {
+            // Every organisation has it from the platform seed; make sure this one does.
+            if (!await ctx.OrganizationFiles.AnyAsync(f => f.Path == PlatformOrganizationFiles.ExampleTestPath))
+            {
+                ctx.OrganizationFiles.Add(new OrganizationFile
+                {
+                    OrganizationId = TemplateBuilder.DefaultOrganizationId, Path = PlatformOrganizationFiles.ExampleTestPath,
+                    Content = PlatformOrganizationFiles.DefaultExampleTestContent, MustacheEnabled = true,
+                    Scope = OrganizationFileScope.EveryTestApp, Ordering = 1, UpdatedAt = DateTime.UtcNow,
+                });
+                await ctx.SaveChangesAsync();
+            }
+        }
+
+        using var zip = await GenerateAsync(
+            PlanBuilder.WorkspacePlan(selectedModules: new[] { "document-capture" }) with { CreateTestApps = true });
+
+        var coreId = ReadId(zip.GetEntry("AcmeCustomer/Core/app.json")!);
+        var moduleId = ReadId(zip.GetEntry("AcmeCustomer/DocumentCapture/app.json")!);
+
+        var coreTests = JsonDocument.Parse(ReadEntry(zip.GetEntry("AcmeCustomer/CoreTests/app.json")!)).RootElement;
+        coreTests.GetProperty("name").GetString().Should().Be("ACME Core Tests");
+        coreTests.GetProperty("dependencies").EnumerateArray().Select(d => d.GetProperty("id").GetString())
+            .Should().Equal(coreId, "dd0be2ea-f733-4d65-bb34-a28f4624fb14", "e7320ebb-08b3-4406-b1ec-b4927d3e280b");
+
+        var moduleTests = JsonDocument.Parse(ReadEntry(zip.GetEntry("AcmeCustomer/DocumentCaptureTests/app.json")!)).RootElement;
+        moduleTests.GetProperty("dependencies").EnumerateArray().Select(d => d.GetProperty("id").GetString())
+            .Should().StartWith(new[] { moduleId, coreId }, "the module itself, then what the module uses");
+
+        // Test apps take ids from their own range, apart from shipped code (Mads, 2026-12-22).
+        var ranges = new[] { "CoreTests", "DocumentCaptureTests" }
+            .Select(f => JsonDocument.Parse(ReadEntry(zip.GetEntry($"AcmeCustomer/{f}/app.json")!)).RootElement
+                .GetProperty("idRanges")[0])
+            .Select(r => (From: r.GetProperty("from").GetInt32(), To: r.GetProperty("to").GetInt32()))
+            .ToList();
+        ranges[0].From.Should().Be(60000);
+        ranges[1].From.Should().Be(ranges[0].To + 1);
+
+        var example = ReadEntry(zip.GetEntry("AcmeCustomer/CoreTests/src/ExampleTest.Codeunit.al")!);
+        example.Should().StartWith("codeunit 60000 ").And.Contain("Subtype = Test;");
+        zip.GetEntry("AcmeCustomer/Core/src/ExampleTest.Codeunit.al").Should().BeNull("only test apps get it");
+
+        ReadEntry(zip.GetEntry("AcmeCustomer/workspace.aldt.toml")!).Should().Contain("create_test_apps = true");
+    }
+
+    [Fact]
+    public async Task Test_apps_are_refused_when_a_shipped_extension_uses_their_range()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+
+        var act = () => GenerateAsync(PlanBuilder.WorkspacePlan(coreFrom: 60000, coreTo: 60999) with { CreateTestApps = true });
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors[nameof(ProjectPlan.CreateTestApps)]
+            .Should().Contain("60000-69999").And.Contain("already uses 60000-60999");
     }
 
     [Fact]

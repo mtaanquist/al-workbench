@@ -410,6 +410,23 @@
                 <FieldError Field="SelectedModuleKeys" Errors="_errors" />
             }
         </section>
+
+        <section class="form-sec">
+            <div class="form-sec__head">
+                <span class="section-label">Test apps</span>
+            </div>
+            <label class="@(_createTestApps ? "check is-checked" : "check")">
+                <input id="nw-create-test-apps" type="checkbox" name="CreateTestApps" value="true"
+                       checked="@_createTestApps"
+                       @onchange="e => _createTestApps = (bool)(e.Value ?? false)" />
+                <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                <span>Create a test app for each extension</span>
+            </label>
+            <span class="field__hint">
+                Each sits beside its extension with an example test, and can use everything that extension uses.
+            </span>
+            <FieldError Field="CreateTestApps" Errors="_errors" />
+        </section>
     </Form>
     <Preview>
         <div class="card">
@@ -806,6 +823,7 @@
     /// <summary>Cache of the picked template's optional extensions for rendering checkboxes.</summary>
     private List<WorkspaceExtension> _optionalExtensions = new();
     private bool _includeExamples = true;
+    private bool _createTestApps;
     /// <summary>
     /// Microsoft Entra tenant ID surfaced via <c>{{tenant_id}}</c> mustache
     /// substitution. Optional - users who don't know it leave it blank;
@@ -1106,7 +1124,8 @@
             IncludeExamples: _includeExamples,
             SelectedExtensionPaths: _selectedExtensionPaths.ToList(),
             SelectedModuleKeys: SelectedModulesInOrder().Select(m => m.Key).ToList(),
-            TenantId: _tenantId.Trim());
+            TenantId: _tenantId.Trim(),
+            CreateTestApps: _createTestApps);
 
         SetErrors(await Gen.ValidateWorkspaceAsync(plan));
         return _errors.Count > 0 ? null : plan;
@@ -1454,19 +1473,24 @@
         // (#546). Keyed by the folder name each range belongs to, which is what
         // the tree rows are labelled with, so a row finds its own range without
         // having to stay index-aligned with the allocator.
-        var ranges = _selected is null
-            ? new Dictionary<string, string>(StringComparer.Ordinal)
-            : IdRangeAllocator
-                .Allocate(_selected, _selectedExtensionPaths, SelectedModulesInOrder(),
-                          _coreIdRangeFrom, _coreIdRangeTo)
-                .GroupBy(r => r.Path, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.First().Label, StringComparer.Ordinal);
+        Func<string, string>? testFolderFor = _createTestApps ? path => TestApps.FolderFor(path, FolderStyle) : null;
+        var allocated = _selected is null
+            ? new List<AllocatedIdRange>()
+            : IdRangeAllocator.Allocate(_selected, _selectedExtensionPaths, SelectedModulesInOrder(),
+                                        _coreIdRangeFrom, _coreIdRangeTo);
+        if (_selected is not null && testFolderFor is not null)
+        {
+            allocated.AddRange(IdRangeAllocator.AllocateTestApps(_selected, allocated, testFolderFor));
+        }
+        var ranges = allocated
+            .GroupBy(r => r.Path, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Label, StringComparer.Ordinal);
 
         // The tree itself is assembled in WorkspacePreviewBuilder, where a
         // test holds it against a generated ZIP.
         return WorkspacePreviewBuilder.Build(
             PreviewRootName, _selected, _selectedExtensionPaths, _modules, _selectedModuleKeys,
-            _orgConfig, _includeExamples, ranges);
+            _orgConfig, _includeExamples, ranges, testFolderFor);
     }
 
 }

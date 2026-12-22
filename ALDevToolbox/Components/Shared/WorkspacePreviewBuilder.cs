@@ -27,7 +27,8 @@ public static class WorkspacePreviewBuilder
         IReadOnlyCollection<string> selectedModuleKeys,
         OrganizationConfig? orgConfig,
         bool includeExamples,
-        IReadOnlyDictionary<string, string>? ranges = null)
+        IReadOnlyDictionary<string, string>? ranges = null,
+        Func<string, string>? testFolderFor = null)
     {
         var children = new List<PreviewNode>();
 
@@ -62,7 +63,7 @@ public static class WorkspacePreviewBuilder
                 {
                     perExtensionPaths.Add(file.Path);
                 }
-                else
+                else if (file.Scope == OrganizationFileScope.WorkspaceRoot)
                 {
                     workspaceRootPaths.Add(file.Path);
                 }
@@ -92,6 +93,22 @@ public static class WorkspacePreviewBuilder
                     module.ExtensionName,
                     ExtensionPreviewBuilder.BuildContents(module.ExtensionFolders, includeExamples, perExtensionPaths))
                     with { Meta = ranges?.GetValueOrDefault(module.ExtensionName) });
+            }
+        }
+
+        // A test app beside each extension when asked (#1889): the per-extension
+        // files plus the organisation's "every test app" ones, which no template
+        // opts into - asking for test apps is the opt-in.
+        if (testFolderFor is not null)
+        {
+            var testAppPaths = perExtensionPaths
+                .Concat(orgConfig?.Files.Where(f => f.Scope == OrganizationFileScope.EveryTestApp).OrderBy(f => f.Ordering).Select(f => f.Path) ?? [])
+                .ToList();
+            foreach (var extension in children.Where(c => c.Kind == PreviewNodeKind.Extension).ToList())
+            {
+                var folder = testFolderFor(extension.Name);
+                children.Add(PreviewNode.Extension(folder, ExtensionPreviewBuilder.BuildContents(Array.Empty<WorkspaceExtensionFolder>(), includeExamples, testAppPaths))
+                    with { Meta = ranges?.GetValueOrDefault(folder) });
             }
         }
 

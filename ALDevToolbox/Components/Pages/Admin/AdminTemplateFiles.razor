@@ -69,7 +69,12 @@
                                         <span class="u-row">
                                             <span class="code-block__name">@file.Path</span>
                                             <span class="field__hint">
-                                                @(file.Scope == OrganizationFileScope.EveryExtension ? "per extension" : "workspace root")
+                                                @(file.Scope switch
+                                                {
+                                                    OrganizationFileScope.EveryExtension => "per extension",
+                                                    OrganizationFileScope.EveryTestApp => "per test app",
+                                                    _ => "workspace root",
+                                                })
                                                 · @(file.MustacheEnabled ? "variables on" : "variables off")
                                             </span>
                                         </span>
@@ -128,6 +133,13 @@
                                            @onchange="@(() => _editScope = OrganizationFileScope.EveryExtension)" />
                                     <span class="check__dot"></span>
                                     <span>Every extension - a copy inside each extension folder, with variables resolved per extension.</span>
+                                </label>
+                                <label class="check @(_editScope == OrganizationFileScope.EveryTestApp ? "is-checked" : "")">
+                                    <input type="radio" name="cfg-file-scope"
+                                           checked="@(_editScope == OrganizationFileScope.EveryTestApp)"
+                                           @onchange="@(() => _editScope = OrganizationFileScope.EveryTestApp)" />
+                                    <span class="check__dot"></span>
+                                    <span>Every test app - a copy inside each test app created beside an extension.</span>
                                 </label>
                             </div>
                         </div>
