@@ -55,6 +55,8 @@ public sealed class AdminBusinessCentralDefaultWindowTests : IDisposable
             opts.UseNpgsql(_db.ConnectionString).AddInterceptors(_db.CommandTracker));
         _ctx.Services.AddScoped<ProjectAccess>();
         _ctx.Services.AddScoped<ProjectConnectionService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Gateways.TestLicenceService>();
+        _ctx.Services.AddDisplayTimeZone(_db);
         _ctx.Services.AddScoped(sp => _db.NewOrganizationAdminService(sp.GetRequiredService<AppDbContext>()));
         _ctx.Services.AddSingleton<IBcAdminClient>(new UnreachableAdminClient());
         _ctx.Services.AddSingleton<IBcAppManagementClient>(new UnreachableAppManagementClient());
@@ -96,6 +98,40 @@ public sealed class AdminBusinessCentralDefaultWindowTests : IDisposable
             cut.Markup.Should().Contain("No window yet — new Production environments accept deliveries at any time.");
             cut.Find("#default-window-production-start").GetAttribute("value").Should().BeNullOrEmpty();
             cut.Find("#default-window-sandbox-end").GetAttribute("value").Should().BeNullOrEmpty();
+        });
+    }
+
+    [Fact]
+    public void The_licence_for_test_runs_offers_an_upload_when_there_is_none()
+    {
+        var cut = _ctx.Render<AdminAdministrationBusinessCentral>();
+
+        cut.WaitForAssertion(() =>
+        {
+            cut.Markup.Should().Contain("Licence for test runs");
+            cut.Markup.Should().Contain("Upload licence");
+            cut.Markup.Should().NotContain("Replace licence");
+        });
+    }
+
+    [Fact]
+    public async Task The_licence_for_test_runs_shows_the_file_on_record()
+    {
+        await using (var ctx = _db.NewContext())
+        {
+            await new ALDevToolbox.Services.Gateways.TestLicenceService(
+                ctx, _db.OrgContext, _db.DataProtectionProvider, TimeProvider.System,
+                NullLogger<ALDevToolbox.Services.Gateways.TestLicenceService>.Instance)
+                .UploadAsync("CRONUS.bclicense", "licence"u8.ToArray());
+        }
+
+        var cut = _ctx.Render<AdminAdministrationBusinessCentral>();
+
+        cut.WaitForAssertion(() =>
+        {
+            cut.Markup.Should().Contain("CRONUS.bclicense");
+            cut.Markup.Should().Contain("Replace licence");
+            cut.Markup.Should().Contain("Remove");
         });
     }
 

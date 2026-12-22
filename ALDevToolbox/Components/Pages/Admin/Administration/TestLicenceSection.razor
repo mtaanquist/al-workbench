@@ -1,0 +1,130 @@
+@*
+    The licence test runs import into their test containers (v14,
+    .design/test-pipelines.md, "Licence"). Named user: an org Admin setting up test
+    runs, who has the company's partner development licence file and needs the tests
+    of extensions numbered outside the demo licence to run. Saves on choosing the file,
+    like the other blocks on this page; the file is never offered back for download.
+*@
+@using ALDevToolbox.Domain.ValueObjects
+@using ALDevToolbox.Services.Gateways
+@using ALWorkbench.Gateway.Contracts
+@inject TestLicenceService Licences
+@inject ILogger<TestLicenceSection> Log
+
+<div class="card__head">
+    <div>
+        <h2 class="card__title">Licence for test runs</h2>
+        <p class="card__sub">Test runs use this licence in their test containers. Without one, they use the container's demo licence, which may not cover your apps' object IDs.</p>
+    </div>
+</div>
+<div class="setting-list">
+    <SettingRow Name="Licence file">
+        <HintContent>
+            Usually your partner development licence. It is stored encrypted and can't be downloaded again.
+        </HintContent>
+        <ChildContent>
+            @if (_current is { } current)
+            {
+                <p class="test-licence__current">
+                    <strong>@current.FileName</strong>
+                    <span class="u-muted">
+                        uploaded <Timestamp Value="current.UploadedAt" Format="d MMM yyyy" />@(current.UploadedBy is { } by ? $" by {by}" : "")
+                    </span>
+                </p>
+            }
+            <div class="test-licence__actions">
+                <label class="btn btn--sm" for="test-licence-file" aria-disabled="@_busy">
+                    <Icon Name="upload" Width="14" Height="14" />
+                    <span>@(_current is null ? "Upload licence" : "Replace licence")</span>
+                </label>
+                <InputFile id="test-licence-file" class="u-sr" OnChange="UploadAsync" disabled="@_busy"
+                           accept="@(GatewayLicenceFormats.BcLicense + "," + GatewayLicenceFormats.Flf)" />
+                @if (_current is not null)
+                {
+                    <button type="button" class="btn btn--sm" @onclick="RemoveAsync" disabled="@_busy">
+                        <Icon Name="trash-2" Width="14" Height="14" />
+                        <span>Remove</span>
+                    </button>
+                }
+            </div>
+            <FeedbackLine Ok="@_ok" Error="@_error" />
+        </ChildContent>
+    </SettingRow>
+</div>
+
+<ConfirmDialog @ref="_confirmRemove"
+               Title="Remove the licence for test runs?"
+               Message="Test runs then use the container's demo licence, and apps it doesn't cover fail to install until a licence is uploaded again."
+               ConfirmLabel="Remove licence"
+               ConfirmIcon="trash-2" />
+
+@code {
+    /// <summary>The licence on file when the page loaded; the page reads it with its own data.</summary>
+    [Parameter] public TestLicenceSummary? Current { get; set; }
+
+    private TestLicenceSummary? _current;
+    private bool _seeded;
+    private bool _busy;
+    private string? _ok;
+    private string? _error;
+    private ConfirmDialog? _confirmRemove;
+
+    protected override void OnParametersSet()
+    {
+        // Seeded once: after an upload or remove this section knows better than the page.
+        if (_seeded) return;
+        _current = Current;
+        _seeded = true;
+    }
+
+    private async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        _ok = _error = null;
+        var chosen = e.File;
+        if (chosen.Size > GatewayLicenceFormats.MaxBytes)
+        {
+            _error = $"{chosen.Name} is larger than 1 MB. A Business Central licence is a few kilobytes: check that this is the licence file.";
+            return;
+        }
+        _busy = true;
+        try
+        {
+            await using var stream = chosen.OpenReadStream(GatewayLicenceFormats.MaxBytes);
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            await Licences.UploadAsync(chosen.Name, buffer.ToArray());
+            _current = await Licences.GetAsync();
+            _ok = $"{chosen.Name} uploaded.";
+        }
+        catch (PlanValidationException ex)
+        {
+            _error = string.Join(" ", ex.Errors.Values);
+        }
+        catch (IOException ex)
+        {
+            Log.LogWarning(ex, "Reading an uploaded licence for test runs failed.");
+            _error = "Couldn't read the file. Choose it again.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RemoveAsync()
+    {
+        if (!await _confirmRemove!.OpenAsync()) return;
+        _ok = _error = null;
+        _busy = true;
+        try
+        {
+            await Licences.RemoveAsync();
+            _current = null;
+            _ok = "Licence removed.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}
