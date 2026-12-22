@@ -15,7 +15,7 @@ namespace ALDevToolbox.Services.Gateways;
 public sealed record OnPremisesUploadFile(byte[] Bytes, string FileName);
 
 /// <summary>One app of an on-premises upload, read from its manifest, in the order it installs.</summary>
-public sealed record OnPremisesUploadApp(string FileName, Guid AppId, string Name, string Publisher, string Version, bool Signed, int Size);
+public sealed record OnPremisesUploadApp(string FileName, Guid AppId, string Name, string Publisher, string Version, bool Signed, int Size, bool IsTest = false);
 
 /// <summary>
 /// What uploading to an on-premises environment would do, before anything is stored or
@@ -137,6 +137,12 @@ public sealed class OnPremisesAppUploadService
 
         var (apps, fileRefusal) = ReadApps(files);
         var refusal = ServerRefusal(facts, group) ?? fileRefusal;
+        // A pipeline never delivers a test app; this closes the hand-upload door (#1887). A
+        // booking is planned again when it is sent, so this holds then too.
+        if (refusal is null && IsProduction(env.Type) && await TestAppAsync(env.ProjectId, apps, ct) is { } testApp)
+        {
+            refusal = $"{testApp.Name} is a test app, and test apps can't be installed on a production environment. Install it on a sandbox.";
+        }
         if (refusal is null && apps.Count > 0)
         {
             refusal = PolicyRefusalFor(facts, apps) ?? await MissingDependencyAsync(facts, files, apps, ct);
@@ -535,7 +541,7 @@ public sealed class OnPremisesAppUploadService
                 return ([], $"{name} is protected or isn't an app file, so AL Workbench can't read which app it is, and the customer's gateway checks that before installing. Ask the sender for a copy that isn't protected.");
             }
             read.Add(new ReadApp(new OnPremisesUploadApp(name, manifest.AppId, manifest.Name, manifest.Publisher, manifest.Version,
-                GatewayDeliveryTarget.CarriesSignature(file.Bytes), file.Bytes.Length), manifest));
+                GatewayDeliveryTarget.CarriesSignature(file.Bytes), file.Bytes.Length, AppJsonManifestParser.IsTestApp(manifest)), manifest));
         }
         if (read.GroupBy(r => r.App.AppId).FirstOrDefault(g => g.Count() > 1) is { } twice)
         {
@@ -548,6 +554,22 @@ public sealed class OnPremisesAppUploadService
     }
 
     private sealed record ReadApp(OnPremisesUploadApp App, AppManifest Manifest);
+
+    /// <summary>
+    /// The first of <paramref name="apps"/> that is a test app: built on Microsoft's test
+    /// framework, or compiled as a test app by this Solution's builds (which also counts an
+    /// app in a test folder). Null when there is none.
+    /// </summary>
+    private async Task<OnPremisesUploadApp?> TestAppAsync(int projectId, IReadOnlyList<OnPremisesUploadApp> apps, CancellationToken ct)
+    {
+        if (apps.FirstOrDefault(a => a.IsTest) is { } byManifest) return byManifest;
+        var ids = apps.Select(a => a.AppId.ToString()).ToList();
+        var built = await _db.OeProjectBuildTestApps.AsNoTracking()
+            .Where(t => t.ProjectBuild!.ProjectId == projectId && t.AppId != null && ids.Contains(t.AppId.ToLower()))
+            .Select(t => t.AppId!.ToLower())
+            .ToListAsync(ct);
+        return apps.FirstOrDefault(a => built.Contains(a.AppId.ToString()));
+    }
 
     /// <summary>The customer's publisher allow-list and unsigned rule, for each app; null when they all pass.</summary>
     private static string? PolicyRefusalFor(OnPremisesDeployFacts facts, IReadOnlyList<OnPremisesUploadApp> apps)

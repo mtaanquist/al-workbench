@@ -210,6 +210,42 @@ public sealed class ArtifactServiceTests : IDisposable
         };
     }
 
+    /// <summary>
+    /// A build that compiled test apps lists them on its detail, and a test app that
+    /// failed is marked so the page can say so (#1023).
+    /// </summary>
+    [Fact]
+    public async Task GetBuildDetailAsync_lists_the_test_apps_and_marks_a_failed_one()
+    {
+        int buildId;
+        await using (var ctx = _db.NewContext())
+        {
+            var projectId = await SeedProjectAsync(ctx, "CRONUS A/S");
+            var releaseId = await SeedReleaseAsync(ctx);
+            buildId = await SeedBuildAsync(ctx, projectId, ProjectBuildStatus.Ready, DateTime.UtcNow, releaseId: releaseId);
+            ctx.OeProjectBuildResults.AddRange(
+                new OeProjectBuildResult
+                {
+                    OrganizationId = TestDb.DefaultOrgId, ReleaseId = releaseId, AppName = "CRONUS Banking Tests",
+                    AppId = Guid.NewGuid().ToString(), Status = ProjectBuildResultStatus.Failed,
+                    Message = "Compilation failed.", IsTest = true, CreatedAt = DateTime.UtcNow,
+                });
+            ctx.OeProjectBuildTestApps.Add(new OeProjectBuildTestApp
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = buildId, FileName = "CRONUS Core Tests.app",
+                AppName = "CRONUS Core Tests", AppVersion = "1.0.0.0", SizeBytes = 2048,
+                Content = [1, 2, 3], CreatedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        await using var read = _db.NewContext();
+        var detail = await Svc(read).GetBuildDetailAsync(buildId);
+
+        detail!.TestApps.Should().Equal(new TestAppRow("CRONUS Core Tests", "1.0.0.0", 2048));
+        detail.FailedApps.Should().ContainSingle().Which.IsTest.Should().BeTrue();
+    }
+
     [Fact]
     public async Task ListBuildsAsync_surfaces_each_build_head_commit_and_count()
     {

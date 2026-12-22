@@ -237,6 +237,22 @@ public sealed class ProjectBuildServiceTests
     }
 
     [Fact]
+    public void A_compiled_package_is_a_test_app_when_it_uses_or_is_the_test_framework()
+    {
+        var assert = Guid.Parse("dd0be2ea-f733-4d65-bb34-a28f4624fb14");
+        AppManifest Package(Guid id, params AppDependency[] deps) =>
+            new(id, "CRONUS Base", "CRONUS", "1.0.0.0", null, null, false, false, false, deps);
+
+        AppJsonManifestParser.IsTestApp(Package(Guid.NewGuid(), new AppDependency(assert, "Library Assert", "Microsoft", "25.0.0.0")))
+            .Should().BeTrue();
+        AppJsonManifestParser.IsTestApp(Package(assert)).Should().BeTrue("a framework app is no more welcome in production");
+        AppJsonManifestParser.IsTestApp(Package(Guid.NewGuid(), new AppDependency(Guid.Empty, "Test Runner", "Microsoft", "25.0.0.0")))
+            .Should().BeTrue("a dependency without its id goes by name");
+        AppJsonManifestParser.IsTestApp(Package(Guid.NewGuid(), new AppDependency(Guid.NewGuid(), "CRONUS Core", "CRONUS", "1.0.0.0")))
+            .Should().BeFalse();
+    }
+
+    [Fact]
     public void An_app_with_no_dependencies_is_not_a_test_app() =>
         AppJsonManifestParser.IsTestApp(new AppJsonManifest("app", "CRONUS App", "CRONUS", "1.0.0.0", null, null, null, []))
             .Should().BeFalse();

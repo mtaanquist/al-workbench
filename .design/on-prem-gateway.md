@@ -2031,7 +2031,9 @@ version, so it cannot be placed); two files share a name or an app id; and a dep
 the upload nor installed on the tenant at the version asked for, checked against the gateway's app
 list (skipped when the gateway has reported none, since a check against nothing would refuse
 everything). Signers are left to the gateway, which can check a signature; the workbench cannot.
-A production environment asks for the same tick as a restart, since the install restarts its tiers.
+A production environment asks for the same tick as a restart, since the install restarts its tiers,
+and refuses a test app outright (#1887): one that depends on Microsoft's test framework, or is part
+of it (`AppJsonManifestParser.IsTestApp`). Online uploads refuse it the same way.
 
 **When.** Now, or a time on the gateway's clock (its reported zone, else UTC, as a booked restart),
 two minutes to 30 days ahead, inside the `change_hours` of every tier the install touches (the

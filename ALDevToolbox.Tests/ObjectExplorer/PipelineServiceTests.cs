@@ -625,6 +625,26 @@ public sealed class PipelineServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task A_new_pipeline_leaves_test_apps_out_unless_turned_on()
+    {
+        await using var ctx = _db.NewContext();
+        var projectId = await SeedProjectAsync(ctx);
+        var svc = NewService(ctx);
+
+        var id = await svc.CreatePipelineAsync(new PipelineInput(projectId, "Production", null));
+        await using (var read = _db.NewContext())
+        {
+            (await read.OePipelines.SingleAsync(p => p.Id == id)).CompileTestApps.Should().BeFalse("off by default (#1020)");
+        }
+
+        await svc.UpdatePipelineAsync(id, new PipelineInput(projectId, "Production", null, CompileTestApps: true));
+        await using (var read = _db.NewContext())
+        {
+            (await read.OePipelines.SingleAsync(p => p.Id == id)).CompileTestApps.Should().BeTrue();
+        }
+    }
+
     // --- Building on push (#1079) ------------------------------------------
 
     [Fact]

@@ -492,7 +492,7 @@
                                     {
                                         <div class="sub-row">
                                             <div class="sub-row__stack">
-                                                <span class="sub-row__name">@(string.IsNullOrEmpty(f.AppName) ? "Unnamed extension" : f.AppName)</span>
+                                                <span class="sub-row__name">@(string.IsNullOrEmpty(f.AppName) ? "Unnamed extension" : f.AppName)@(f.IsTest ? " (test app)" : "")</span>
                                                 <span class="pb-fail__msg">@(string.IsNullOrWhiteSpace(f.Message) ? "No reason was recorded. The build log below has the compiler's output." : f.Message)</span>
                                             </div>
                                             @if (f.NeedsSymbols && _canManage)
@@ -545,7 +545,23 @@
                             }
                             else
                             {
-                                <p class="pb-note">This build produced no downloadable files.</p>
+                                <p class="pb-note">@(_latestDetail is { TestApps.Count: > 0 } ? "No extensions to download. This build only compiled test apps." : "This build produced no downloadable files.")</p>
+                            }
+
+                            @if (_latestDetail is { TestApps.Count: > 0 } withTests && _latest.Status != "failed")
+                            {
+                                <div class="section-label">@withTests.TestApps.Count test app@(withTests.TestApps.Count == 1 ? "" : "s") compiled · not released or deployed</div>
+                                <div class="sub-rows sub-rows--plain">
+                                    @foreach (var t in withTests.TestApps)
+                                    {
+                                        <div class="sub-row">
+                                            <div class="sub-row__stack">
+                                                <span class="sub-row__name">@t.AppName</span>
+                                                <span class="sub-row__val">v@(t.AppVersion) · @FormatBytes(t.SizeBytes)</span>
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
                             }
 
                             @* Where the customer can get these files themselves. A build
