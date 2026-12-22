@@ -1061,6 +1061,9 @@ public sealed class ProjectService
             projectId, visibility, wanted.Count);
     }
 
+    private const string SharedExtensionPrivateMessage =
+        "A shared extension can't be private: other solutions could not build against it. Choose public or read-only.";
+
     /// <summary>
     /// The invariant, in one place so creating a solution and re-levelling one cannot
     /// drift: <c>Visibility != Public</c> holds exactly when at least one team is
@@ -1068,9 +1071,6 @@ public sealed class ProjectService
     /// <paramref name="access"/> means Public with no teams, which is what a caller
     /// that doesn't care about the level gets.
     /// </summary>
-    private const string SharedExtensionPrivateMessage =
-        "A shared extension can't be private: other solutions could not build against it. Choose public or read-only.";
-
     private async Task<(ProjectVisibility Visibility, List<int> TeamIds)> ValidateAccessAsync(
         ProjectAccessSettings? access, CancellationToken ct)
     {

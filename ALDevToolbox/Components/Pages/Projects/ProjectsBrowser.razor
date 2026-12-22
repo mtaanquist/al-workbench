@@ -215,7 +215,9 @@
                 </div>
                 @if (SharedExtensions.Count == 0)
                 {
-                    <p class="u-muted">None yet. An extension several customers depend on, such as a connector you maintain, goes here.</p>
+                    <p class="u-muted">@(_search.Length > 0 || _moduleId is not null
+                        ? "No shared extension matches."
+                        : "None yet. An extension several customers depend on, such as a connector you maintain, goes here.")</p>
                 }
                 else
                 {
@@ -306,7 +308,7 @@
         // Only a row that is on screen and open to this person can be selected; anything
         // else in the address is ignored rather than answered.
         if (int.TryParse(Http.HttpContext?.Request.Query["selected"], out var selected)
-            && _rows.FirstOrDefault(r => r.Id == selected && !r.IsLocked) is { } row
+            && _rows.FirstOrDefault(r => r.Id == selected && !r.IsLocked && r.Kind == ProjectKind.Customer) is { } row
             && await CustomerInfo.GetAllAsync(selected) is { } info)
         {
             _selectedId = selected;
