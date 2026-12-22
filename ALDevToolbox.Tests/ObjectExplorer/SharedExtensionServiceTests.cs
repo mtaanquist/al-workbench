@@ -79,6 +79,27 @@ public sealed class SharedExtensionServiceTests : IDisposable
         (await NewService(ctx).ListUsesAsync(user)).Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task Download_symbols_hands_out_the_packages_the_newest_build_used_and_nothing_else()
+    {
+        await using var ctx = _db.NewContext();
+        var shared = await AddProjectAsync(ctx, "CRONUS Profiles", ProjectKind.SharedExtension);
+        var appId = Guid.NewGuid().ToString();
+        var (sharedBuild, sharedArtifact) = await AddBuildAsync(ctx, shared, ProjectBuildStatus.Ready, DateTime.UtcNow.AddDays(-1), (appId, "CRONUS Profiles", "1.2.0.0"));
+        var user = await AddProjectAsync(ctx, "CRONUS Customer", ProjectKind.Customer);
+        var (userBuild, userArtifact) = await AddBuildAsync(ctx, user, ProjectBuildStatus.Ready, DateTime.UtcNow, (Guid.NewGuid().ToString(), "CRONUS Sales", "1.0.0.0"));
+        await LinkAsync(ctx, userBuild, shared, sharedBuild, sharedArtifact, appId, "1.2.0.0");
+        var service = NewService(ctx);
+
+        var packages = await service.ListSymbolPackagesAsync(user);
+        var file = await service.GetSymbolPackageAsync(user, sharedArtifact);
+
+        packages.Should().ContainSingle().Which.SourceArtifactId.Should().Be(sharedArtifact);
+        file.Should().NotBeNull();
+        file!.Value.FileName.Should().Be("CRONUS Profiles_1.2.0.0.app");
+        (await service.GetSymbolPackageAsync(user, userArtifact)).Should().BeNull("only the shared extensions' packages are handed out here");
+    }
+
     private SharedExtensionService NewService(AppDbContext ctx) => new(ctx, new ProjectAccess(ctx, _db.OrgContext));
 
     private static async Task<int> AddProjectAsync(AppDbContext ctx, string name, ProjectKind kind)

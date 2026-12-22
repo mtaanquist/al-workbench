@@ -98,8 +98,18 @@ copying code into a workspace is what catalogue modules are for. Generation look
 up again rather than trusting the version the page showed. The MCP twin is
 `list_shared_extensions`, plus `sharedExtensionAppIds` on `generate_workspace`.
 
+## Download symbols
+
+A customer's "Shared extensions" section has Download symbols (#1873): one zip of the shared
+extension packages the solution's newest successful build compiled against, at the versions it
+used, to unpack into each extension's `.alpackages` folder so the code compiles locally. It is
+gated like the solution itself, and a package whose build has since been deleted is left out. The
+MCP twin is `get_solution_shared_symbols`, which returns a download path per app and for the zip.
+Git submodules were considered and set aside: every customer build would compile and deliver its
+own copy, and each repository would pin its own commit. A package feed for the AL extension's
+`al.nugetFeeds` setting was also left for later, since that setting only reads feeds that need no
+sign-in.
+
 ## Still to come
 
-Each is its own issue under #1868: a Download symbols action for local development (#1873; git
-submodules were considered and set aside); rolling a new version out to every environment that has
-it (#1874).
+Rolling a new version out to every environment that has it (#1874).

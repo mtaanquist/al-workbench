@@ -82,6 +82,41 @@ internal static class ArtifactEndpoints
             })
             .RequireAuthorization();
 
+        // The shared extension packages a solution's newest build compiled against, for
+        // "Download symbols" (#1873). Unpacked into .alpackages, they let the customer's
+        // code compile on a developer's machine. Gated like the solution.
+        app.MapGet("/solutions/{projectId:int}/shared-symbols",
+            async (int projectId, SharedExtensionService shared, CancellationToken ct) =>
+            {
+                List<SharedExtensionUse> packages;
+                try
+                {
+                    packages = await shared.ListSymbolPackagesAsync(projectId, ct);
+                }
+                catch (ProjectAccessDeniedException)
+                {
+                    return Results.NotFound();
+                }
+                if (packages.Count == 0) return Results.NotFound();
+
+                return Results.Stream(async body =>
+                {
+                    using var buffer = new EntryBuffer(body);
+                    using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+                    {
+                        foreach (var package in packages)
+                        {
+                            if (await shared.GetSymbolPackageAsync(projectId, package.SourceArtifactId!.Value, ct) is not { } file) continue;
+                            var entry = zip.CreateEntry(SanitiseFileName(file.FileName), CompressionLevel.Fastest);
+                            using (var es = entry.Open()) es.Write(file.Content);
+                            await buffer.SendAsync(ct);
+                        }
+                    }
+                    await buffer.SendAsync(ct);
+                }, "application/zip", $"solution-{projectId}-shared-symbols.zip");
+            })
+            .RequireAuthorization();
+
         // The raw build log.
         app.MapGet("/artifacts/build/{buildId:int}/log",
             async (int buildId, ArtifactService artifacts, CancellationToken ct) =>

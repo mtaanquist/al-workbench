@@ -147,12 +147,46 @@ public sealed class SharedExtensionService
                 SourceSlug = d.SourceProject.Slug,
                 d.AppName,
                 d.AppVersion,
+                d.SourceBuildId,
+                d.SourceArtifactId,
             })
             .ToListAsync(ct);
         return rows
-            .Select(r => new SharedExtensionUse(r.SourceId, r.SourceName, r.SourceSlug, r.AppName, r.AppVersion, buildId))
+            .Select(r => new SharedExtensionUse(r.SourceId, r.SourceName, r.SourceSlug, r.AppName, r.AppVersion, buildId)
+            {
+                SourceBuildId = r.SourceBuildId,
+                SourceArtifactId = r.SourceArtifactId,
+            })
             .OrderBy(u => u.AppName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// The shared extension packages <paramref name="projectId"/>'s newest build compiled
+    /// against, for "Download symbols" (#1873): what a developer unpacks into
+    /// <c>.alpackages</c> so the customer's code compiles locally. Gated like the solution
+    /// itself; a package whose build has since been deleted is left out.
+    /// </summary>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution.</exception>
+    public async Task<List<SharedExtensionUse>> ListSymbolPackagesAsync(int projectId, CancellationToken ct = default)
+    {
+        await _access.EnsureCanViewAsync(projectId, ct);
+        return (await ListUsesAsync(projectId, ct)).Where(u => u.SourceArtifactId is not null).ToList();
+    }
+
+    /// <summary>
+    /// One package from <see cref="ListSymbolPackagesAsync"/>: its file name and bytes, or
+    /// null when it is not one of them (so a guessed id reads nothing).
+    /// </summary>
+    public async Task<(string FileName, byte[] Content)?> GetSymbolPackageAsync(int projectId, int artifactId, CancellationToken ct = default)
+    {
+        var packages = await ListSymbolPackagesAsync(projectId, ct);
+        if (packages.All(p => p.SourceArtifactId != artifactId)) return null;
+        var file = await _db.OeProjectBuildArtifacts.AsNoTracking()
+            .Where(a => a.Id == artifactId)
+            .Select(a => new { a.FileName, a.Content })
+            .FirstOrDefaultAsync(ct);
+        return file is null ? null : (file.FileName, file.Content);
     }
 
     /// <summary>
@@ -204,4 +238,11 @@ public sealed record SharedExtensionApp(int ProjectId, string SolutionName, stri
 /// One app a solution's newest build took from another solution. On a shared extension's
 /// "Used by" list the solution is the customer; on a customer's list it is the shared extension.
 /// </summary>
-public sealed record SharedExtensionUse(int SolutionId, string SolutionName, string? Slug, string AppName, string AppVersion, int BuildId);
+public sealed record SharedExtensionUse(int SolutionId, string SolutionName, string? Slug, string AppName, string AppVersion, int BuildId)
+{
+    /// <summary>On a customer's list: the shared extension's build the package came from.</summary>
+    public int? SourceBuildId { get; init; }
+
+    /// <summary>On a customer's list: the package itself; null once its build has been deleted.</summary>
+    public int? SourceArtifactId { get; init; }
+}
