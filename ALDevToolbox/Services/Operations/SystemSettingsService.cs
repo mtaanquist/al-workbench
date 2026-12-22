@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 
 using ALDevToolbox.Services.Configuration;
+using ALDevToolbox.Services.Testing;
 
 namespace ALDevToolbox.Services.Operations;
 
@@ -35,7 +36,8 @@ public sealed record SystemSettingsView(
     string? ReleaseDownloadDomainAllowlist,
     IReadOnlyList<string> DisabledTools,
     int? BuildConcurrency,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    int? TestContainerConcurrency = null);
 
 /// <summary>
 /// Input for <see cref="SystemSettingsService.SaveAsync"/>.
@@ -64,7 +66,8 @@ public sealed record SystemSettingsInput(
     string? SignupEmailDomainAllowlist,
     string? ReleaseDownloadDomainAllowlist,
     IReadOnlyList<ALDevToolbox.Domain.Tools.ToolKey> DisabledTools,
-    int? BuildConcurrency);
+    int? BuildConcurrency,
+    int? TestContainerConcurrency = null);
 
 /// <summary>The stored-log settings, for <c>/site-admin/settings/logs</c>.</summary>
 public sealed record StoredLogSettingsView(int RetentionDays, LogLevel MinimumLevel, DateTime UpdatedAt);
@@ -394,7 +397,8 @@ public sealed class SystemSettingsService
             ReleaseDownloadDomainAllowlist: row.ReleaseDownloadDomainAllowlist,
             DisabledTools: row.DisabledTools,
             BuildConcurrency: row.BuildConcurrency,
-            UpdatedAt: row.UpdatedAt);
+            UpdatedAt: row.UpdatedAt,
+            TestContainerConcurrency: row.TestContainerConcurrency);
     }
 
     /// <summary>
@@ -442,6 +446,11 @@ public sealed class SystemSettingsService
         {
             errors["BuildConcurrency"] = $"Enter a number from {fewestBuilds} to {mostBuilds}, or leave it empty to use the default.";
         }
+        if (input.TestContainerConcurrency is int containers
+            && (containers < TestPipelineLimits.MinContainers || containers > TestPipelineLimits.MaxContainers))
+        {
+            errors["TestContainerConcurrency"] = $"Enter a number from {TestPipelineLimits.MinContainers} to {TestPipelineLimits.MaxContainers}, or leave it empty to use {TestPipelineLimits.DefaultContainers}.";
+        }
         var normalisedAllowlist = NormaliseDomainAllowlist(
             input.SignupEmailDomainAllowlist, "SignupEmailDomainAllowlist", errors);
         var normalisedDownloadAllowlist = NormaliseDomainAllowlist(
@@ -472,6 +481,7 @@ public sealed class SystemSettingsService
         row.ReleaseDownloadDomainAllowlist = normalisedDownloadAllowlist;
         var buildConcurrencyChanged = row.BuildConcurrency != input.BuildConcurrency;
         row.BuildConcurrency = input.BuildConcurrency;
+        row.TestContainerConcurrency = input.TestContainerConcurrency;
         row.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
 
         if (input.ClearSmtpPassword)

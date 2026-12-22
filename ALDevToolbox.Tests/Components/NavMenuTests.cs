@@ -239,7 +239,7 @@ public sealed class NavMenuTests : IDisposable
         head.GetAttribute("href").Should().Be("/pipelines", "the parent is the Pipelines dashboard (#955)");
         head.TextContent.Trim().Should().Be("Pipelines");
         parent.QuerySelectorAll(".nav-sub a").Select(a => (a.GetAttribute("href"), a.TextContent.Trim()))
-            .Should().Equal(("/pipelines/builds", "Builds"), ("/pipelines/deployments", "Deployments"));
+            .Should().Equal(("/pipelines/builds", "Builds"), ("/pipelines/deployments", "Deployments"), ("/pipelines/tests", "Tests"));
         cut.FindAll("a[href='/releases']").Should().BeEmpty();
     }
 

@@ -88,6 +88,7 @@ internal static class TenantTableCatalog
         "oe_environment_upgrade_actions",
         "oe_pipelines",
         "oe_release_pipelines",
+        "oe_test_pipelines",
         "oe_project_symbols",
         "oe_project_teams",
         "oe_project_contacts",

@@ -44,6 +44,7 @@ internal sealed class SystemSettingsConfiguration : IEntityTypeConfiguration<Sys
         entity.Property(e => e.OffsiteProvider).HasColumnName("offsite_provider").IsRequired();
         entity.Property(e => e.McpEnabled).HasColumnName("mcp_enabled").IsRequired();
         entity.Property(e => e.BuildConcurrency).HasColumnName("build_concurrency");
+        entity.Property(e => e.TestContainerConcurrency).HasColumnName("test_container_concurrency");
         entity.Property(e => e.LogRetentionDays).HasColumnName("log_retention_days").HasDefaultValue(7);
         // The sentinel sits outside the enum, so a saved Trace is not swapped for the default.
         entity.Property(e => e.LogMinimumLevel).HasColumnName("log_minimum_level")

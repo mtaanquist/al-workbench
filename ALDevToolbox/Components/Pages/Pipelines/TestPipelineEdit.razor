@@ -1,0 +1,401 @@
+@page "/pipelines/tests/new"
+@page "/pipelines/tests/{Id:int}/edit"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@rendermode InteractiveServer
+@inject ALDevToolbox.Services.ObjectExplorer.Projects.ProjectService Projects
+@inject ALDevToolbox.Services.Testing.TestPipelineService TestPipelines
+@inject NavigationManager Nav
+@inject ILogger<TestPipelineEdit> Log
+@using ALDevToolbox.Services.Testing
+@using ALDevToolbox.Domain.Entities.ObjectExplorer
+@using ALDevToolbox.Domain.ValueObjects
+
+@*
+    Create / edit a test pipeline (v14, .design/test-pipelines.md): which build
+    pipeline's test apps it runs, on which Business Central version, and when.
+
+    Named user: a BC consultant whose customer solution now has test apps, who wants
+    them run after every build without thinking about it again.
+
+    Query: ?solution= fixes the solution for a new pipeline, ?buildPipeline= picks the
+    build pipeline, and ?returnUrl= is where Cancel goes.
+*@
+
+<PageTitle>@HeadTitle · Pipelines · AL Workbench</PageTitle>
+
+<EditPage Title="@HeadTitle" Sticky="true"
+          IsLoading="@_loadingPage" IsNotFound="@_notFound" Trail="@Trail"
+          Subtitle="@(_editing ? "Changes apply to the next test run." : "Run a build pipeline's test apps on Business Central, after each build or on a schedule.")">
+    <Actions>
+        <a class="btn btn--sm" href="@CancelHref">Cancel</a>
+        @if (ShowPrimary)
+        {
+            <button type="button" class="btn btn--sm btn--primary" @onclick="SaveAsync" disabled="@(!CanSave)">
+                <Icon Name="@(_editing ? "save" : "plus")" Width="14" Height="14" />
+                <span>@(_saving ? "Saving..." : _editing ? "Save test pipeline" : "Create test pipeline")</span>
+            </button>
+        }
+    </Actions>
+    <NotFound>
+        <EmptyState Icon="flask-conical" Title="This test pipeline doesn't exist" Heading="true">
+            <Text>It may have been removed, or it belongs to a solution you don't have access to.</Text>
+            <Action>
+                <a class="btn" href="/pipelines/tests"><Icon Name="arrow-left" Width="16" Height="16" /><span>All test pipelines</span></a>
+            </Action>
+        </EmptyState>
+    </NotFound>
+    <ChildContent>
+        @if (!_canManage)
+        {
+            <Alert Tone="AlertTone.Warn">
+                <span>Only people who manage the solution can change its test pipelines.</span>
+            </Alert>
+        }
+        else if (!_editing && _projectOptions is { Count: 0 })
+        {
+            <EmptyState Icon="flask-conical" Title="No solutions yet">
+                <Text>A test pipeline runs the tests of a solution's build pipeline. Create a solution first.</Text>
+                <Action>
+                    <a class="btn" href="/solutions/new"><Icon Name="plus" Width="16" Height="16" /><span>New solution</span></a>
+                </Action>
+            </EmptyState>
+        }
+        else
+        {
+            @if (_errors.TryGetValue("TestPipeline", out var general) || _errors.TryGetValue("Project", out general))
+            {
+                <Alert Tone="AlertTone.Danger"><span>@general</span></Alert>
+            }
+            @if (_saveError is { } se)
+            {
+                <Alert Tone="AlertTone.Danger"><span>@se</span></Alert>
+            }
+
+            <form class="edit-col" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+                <section class="card">
+                    <div class="card__head"><h2 class="card__title">What to test</h2></div>
+                    <div class="card__body form-sec">
+                        @if (_pickProject)
+                        {
+                            <div class="field">
+                                <label class="field__label" for="tpe-solution">Solution</label>
+                                <SelectBox>
+                                    <select id="tpe-solution" class="select" @onchange="OnProjectChosenAsync" disabled="@(_saving || _loading)">
+                                        <option value="0" selected="@(_projectId == 0)">Choose a solution...</option>
+                                        @foreach (var p in _projectOptions ?? [])
+                                        {
+                                            <option value="@p.Id" selected="@(_projectId == p.Id)">@p.Name</option>
+                                        }
+                                    </select>
+                                </SelectBox>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="field">
+                                <span class="field__label">Solution</span>
+                                <span class="field__value" id="tpe-solution-name">@_projectName</span>
+                            </div>
+                        }
+
+                        @if (_projectId == 0)
+                        {
+                            <p class="form-sec__cap">Choose the customer solution whose tests you want to run.</p>
+                        }
+                        else if (_loading)
+                        {
+                            <LoadingBlock Text="Loading the solution's build pipelines..." />
+                        }
+                        else if (!_solutionManageable)
+                        {
+                            <Alert Tone="AlertTone.Warn">
+                                <span>Only people who manage the solution can add test pipelines to @(_projectName ?? "this solution").</span>
+                            </Alert>
+                        }
+                        else if (_buildPipelines is { Count: 0 })
+                        {
+                            <p class="form-sec__cap">
+                                This solution has no build pipeline yet. Tests run on what a build pipeline
+                                compiles, so create one first and turn on "Compile test apps" on it.
+                            </p>
+                            <div>
+                                <a class="btn btn--sm" href="@NewBuildPipelineHref">
+                                    <Icon Name="plus" Width="14" Height="14" />
+                                    <span>New build pipeline</span>
+                                </a>
+                            </div>
+                        }
+                        else if (_buildPipelines is not null)
+                        {
+                            <div class="field">
+                                <label class="field__label" for="tpe-build">Build pipeline</label>
+                                <SelectBox>
+                                    <select id="tpe-build" class="select" @bind="_buildPipelineId" @bind:after="SuggestName" disabled="@_saving">
+                                        <option value="0">Choose a build pipeline...</option>
+                                        @foreach (var bp in _buildPipelines)
+                                        {
+                                            <option value="@bp.Id">@bp.Name@(bp.CompileTestApps ? "" : " (doesn't compile test apps)")</option>
+                                        }
+                                    </select>
+                                </SelectBox>
+                                @if (ChosenBuild is { CompileTestApps: false } chosen)
+                                {
+                                    <small class="field-warn">
+                                        @chosen.Name doesn't compile test apps, so there would be nothing to run.
+                                        <a href="@($"/pipelines/{chosen.Id}/edit?returnUrl={Uri.EscapeDataString(Nav.ToBaseRelativePath(Nav.Uri).Insert(0, "/"))}")">Turn on "Compile test apps"</a> on it first.
+                                    </small>
+                                }
+                                else if (_errors.ContainsKey("BuildPipelineId"))
+                                {
+                                    <FieldError Field="BuildPipelineId" Errors="_errors" />
+                                }
+                                else
+                                {
+                                    <small class="field__hint">Each run uses the test apps from one of its successful builds.</small>
+                                }
+                            </div>
+
+                            <div class="field">
+                                <label class="field__label" for="tpe-name">Name</label>
+                                <input id="tpe-name" class="input" @bind="_name" @bind:event="oninput" @bind:after="() => _nameTouched = true"
+                                       maxlength="@TestPipelineService.MaxNameLength" required placeholder="e.g. CRONUS tests" disabled="@_saving" />
+                                <FieldError Field="Name" Errors="_errors" />
+                            </div>
+                        }
+                    </div>
+                </section>
+
+                @if (HasOptions)
+                {
+                    <section class="card">
+                        <div class="card__head"><h2 class="card__title">When and where</h2></div>
+                        <div class="card__body form-sec">
+                            <div class="field">
+                                <label class="field__label" for="tpe-version">Business Central version</label>
+                                <SelectBox>
+                                    <select id="tpe-version" class="select" @bind="_bcVersion" disabled="@_saving">
+                                        @foreach (var v in TestPipelineVersion.All)
+                                        {
+                                            <option value="@v">@TestPipelineVersion.Describe(v)</option>
+                                        }
+                                    </select>
+                                </SelectBox>
+                                <small class="field__hint">@VersionHint</small>
+                            </div>
+                            <div class="field">
+                                <label class="field__label" for="tpe-when">Run tests</label>
+                                <SelectBox>
+                                    <select id="tpe-when" class="select" @bind="_runsWhen" disabled="@_saving">
+                                        @foreach (var w in TestPipelineTrigger.All)
+                                        {
+                                            <option value="@w">@TestPipelineTrigger.Describe(w)</option>
+                                        }
+                                    </select>
+                                </SelectBox>
+                            </div>
+                        </div>
+                    </section>
+                }
+            </form>
+        }
+    </ChildContent>
+</EditPage>
+
+@code {
+    [Parameter] public int? Id { get; set; }
+    [SupplyParameterFromQuery(Name = "solution")] public int? SolutionId { get; set; }
+    [SupplyParameterFromQuery(Name = "buildPipeline")] public int? BuildPipelineId { get; set; }
+    [SupplyParameterFromQuery(Name = "returnUrl")] public string? ReturnUrl { get; set; }
+
+    private sealed record ProjectOption(int Id, string Name);
+
+    private bool _editing;
+    private bool _loadingPage = true;
+    private bool _notFound;
+    private bool _canManage = true;
+    private bool _pickProject;
+    private bool _loading;
+    private bool _saving;
+    private bool _solutionManageable = true;
+    private bool _nameTouched;
+    private string? _saveError;
+    private string? _loadedName;
+    private Dictionary<string, string> _errors = new();
+
+    private List<ProjectOption>? _projectOptions;
+    private List<TestableBuildPipeline>? _buildPipelines;
+    private int _projectId;
+    private string? _projectName;
+    private int _buildPipelineId;
+    private string _name = string.Empty;
+    private string _bcVersion = TestPipelineVersion.Build;
+    private string _runsWhen = TestPipelineTrigger.AfterBuild;
+
+    private string HeadTitle => _editing ? "Edit test pipeline" : "New test pipeline";
+
+    private IReadOnlyList<Crumb> Trail => _editing && Id is { } id
+        ? [new("Test pipelines", "/pipelines/tests"), new(_loadedName ?? "Test pipeline", $"/pipelines/tests/{id}"), new("Edit")]
+        : [new("Test pipelines", "/pipelines/tests"), new("New test pipeline")];
+
+    private string CancelHref
+    {
+        get
+        {
+            var fallback = _editing && Id is { } id ? $"/pipelines/tests/{id}" : "/pipelines/tests";
+            if (string.IsNullOrEmpty(ReturnUrl)) return fallback;
+            var safe = ALDevToolbox.Endpoints.EndpointHelpers.ResolveSafeReturn(ReturnUrl);
+            return safe == "/" && ReturnUrl != "/" ? fallback : safe;
+        }
+    }
+
+    private string NewBuildPipelineHref =>
+        $"/pipelines/new?solution={_projectId}&returnUrl={Uri.EscapeDataString($"/pipelines/tests/new?solution={_projectId}")}";
+
+    private TestableBuildPipeline? ChosenBuild => _buildPipelines?.FirstOrDefault(b => b.Id == _buildPipelineId);
+
+    private bool HasOptions => !_loading && _projectId != 0 && _solutionManageable && _buildPipelines is { Count: > 0 };
+
+    private bool ShowPrimary => _canManage && !_loadingPage && !_notFound && HasOptions;
+
+    private bool CanSave => !_saving && ChosenBuild is { CompileTestApps: true } && !string.IsNullOrWhiteSpace(_name);
+
+    private string VersionHint => _bcVersion switch
+    {
+        TestPipelineVersion.NextMinor => "Catches what the customer's next minor update would break, before Microsoft installs it.",
+        TestPipelineVersion.NextMajor => "Catches what the next major release would break, well before the customer's upgrade.",
+        _ => "The version the build compiled against.",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            if (Id is { } id)
+            {
+                _editing = true;
+                var tp = await TestPipelines.GetAsync(id);
+                if (tp is null)
+                {
+                    _notFound = true;
+                    return;
+                }
+                _loadedName = tp.Name;
+                _canManage = await TestPipelines.CanManageAsync(id);
+                _projectId = tp.ProjectId;
+                _projectName = tp.Project?.Name;
+                _buildPipelineId = tp.BuildPipelineId;
+                _name = tp.Name;
+                _nameTouched = true;
+                _bcVersion = tp.BcVersion;
+                _runsWhen = tp.RunsWhen;
+            }
+            else
+            {
+                var projects = await Projects.ListProjectsAsync();
+                _projectOptions = projects.Select(p => new ProjectOption(p.Id, p.Name)).ToList();
+                var fixedProject = SolutionId is { } sid ? _projectOptions.FirstOrDefault(p => p.Id == sid) : null;
+                if (fixedProject is not null)
+                {
+                    _projectId = fixedProject.Id;
+                    _projectName = fixedProject.Name;
+                }
+                else
+                {
+                    _pickProject = true;
+                }
+            }
+            if (_projectId != 0) await LoadProjectAsync();
+            if (!_editing && BuildPipelineId is { } bp && _buildPipelines?.Any(b => b.Id == bp) == true)
+            {
+                _buildPipelineId = bp;
+                SuggestName();
+            }
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            _notFound = true;
+        }
+        finally
+        {
+            _loadingPage = false;
+        }
+    }
+
+    private async Task OnProjectChosenAsync(ChangeEventArgs e)
+    {
+        _projectId = int.TryParse(e.Value?.ToString(), out var id) ? id : 0;
+        _projectName = _projectOptions?.FirstOrDefault(p => p.Id == _projectId)?.Name;
+        _buildPipelineId = 0;
+        _buildPipelines = null;
+        _errors = new();
+        if (!_nameTouched) _name = string.Empty;
+        if (_projectId != 0) await LoadProjectAsync();
+    }
+
+    private async Task LoadProjectAsync()
+    {
+        _loading = true;
+        try
+        {
+            _solutionManageable = _editing || await Projects.CanManageAsync(_projectId);
+            _buildPipelines = await TestPipelines.ListBuildPipelinesAsync(_projectId);
+            // One build pipeline that compiles test apps is the obvious choice: take it.
+            if (!_editing && _buildPipelineId == 0 && _buildPipelines.Count(b => b.CompileTestApps) == 1)
+            {
+                _buildPipelineId = _buildPipelines.First(b => b.CompileTestApps).Id;
+                SuggestName();
+            }
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    /// <summary>Names the pipeline after its build pipeline until the person types their own.</summary>
+    private void SuggestName()
+    {
+        if (_nameTouched) return;
+        _name = ChosenBuild is { } b ? $"{b.Name} tests" : string.Empty;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!CanSave) return;
+        _saving = true;
+        _saveError = null;
+        _errors = new();
+        try
+        {
+            var input = new TestPipelineInput(_projectId, _name, _buildPipelineId, _bcVersion, _runsWhen);
+            int id;
+            if (_editing && Id is { } existing)
+            {
+                await TestPipelines.UpdateAsync(existing, input);
+                id = existing;
+            }
+            else
+            {
+                id = await TestPipelines.CreateAsync(input);
+            }
+            Nav.NavigateTo($"/pipelines/tests/{id}");
+        }
+        catch (PlanValidationException ex)
+        {
+            _errors = new Dictionary<string, string>(ex.Errors);
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _saveError = ex.Message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not NavigationException)
+        {
+            Log.LogError(ex, "Saving test pipeline for solution {ProjectId} failed.", _projectId);
+            _saveError = "Couldn't save the test pipeline. Try again.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

@@ -125,6 +125,7 @@ public enum AuditEntityType
     /// removed. The file is recorded by its hash.
     /// </summary>
     TestLicence,
+    TestPipeline,
 }
 
 /// <summary>The kind of change captured by an audit row.</summary>

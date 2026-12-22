@@ -201,6 +201,12 @@
                                                 <span class="nav-item__label">Deployments</span>
                                             </NavLink>
                                         }
+                                        @if (ToolVisible(ToolKey.Pipelines))
+                                        {
+                                            <NavLink class="nav-item" href="/pipelines/tests" Match="NavLinkMatch.Prefix" ActiveClass="is-active" title="Test pipelines">
+                                                <span class="nav-item__label">Tests</span>
+                                            </NavLink>
+                                        }
                                     </div>
                                 </div>
                                 break;

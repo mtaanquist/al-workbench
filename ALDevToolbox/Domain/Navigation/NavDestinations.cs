@@ -169,6 +169,7 @@ public static class NavDestinations
         new("Pipelines", "/pipelines", "workflow", "Deliver", Gate: NavGate.AnyPipelineTool),
         new("Builds", "/pipelines/builds", "rocket", "Deliver", Tool: ToolKey.Pipelines, Parent: "Pipelines"),
         new("Deployments", "/pipelines/deployments", "send", "Deliver", Tool: ToolKey.Releases, Parent: "Pipelines"),
+        new("Tests", "/pipelines/tests", "flask-conical", "Deliver", Tool: ToolKey.Pipelines, Parent: "Pipelines"),
 
         // ---- Connect an assistant ----
         new("MCP", "/tools/mcp", "bot", "Connect an assistant",

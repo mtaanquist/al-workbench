@@ -68,6 +68,7 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
             [typeof(RecipeSuggestionFile)] = AuditEntityType.RecipeSuggestionFile,
             [typeof(PersonalAccessToken)] = AuditEntityType.PersonalAccessToken,
             [typeof(OeReleasePipeline)] = AuditEntityType.ReleasePipeline,
+            [typeof(OeTestPipeline)] = AuditEntityType.TestPipeline,
             // Project is audited only for its BC connection/secret columns — see the
             // IsAuditableProjectChange gate below (discovery-cache writes from the
             // background worker and plain name edits are filtered out).
