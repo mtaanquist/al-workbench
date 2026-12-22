@@ -525,6 +525,20 @@ public sealed class FolderZipWalkerTests
     }
 
     [Fact]
+    public void Artifact_test_framework_walk_finds_the_framework_in_older_nested_test_folders()
+    {
+        // Older artifacts nest the framework under test folders, which the product walk
+        // drops on purpose; the name rule still keeps Microsoft's own suites out.
+        using var archive = BuildArchive(
+            "Applications/testframework/TestRunner/Microsoft_Test Runner.app",
+            "Applications/BaseApp/Test/Microsoft_Tests-TestLibraries.app",
+            "Applications/BaseApp/Test/Microsoft_Tests-Bank.app");
+
+        FolderZipWalker.WalkBcArtifactTestFramework(archive).Select(e => e.FileName)
+            .Should().BeEquivalentTo("Microsoft_Test Runner.app", "Microsoft_Tests-TestLibraries.app");
+    }
+
+    [Fact]
     public void Artifact_test_framework_walk_ignores_apps_outside_the_application_folders()
     {
         using var archive = BuildArchive(
