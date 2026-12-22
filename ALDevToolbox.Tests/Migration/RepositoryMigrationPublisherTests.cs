@@ -177,6 +177,26 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
     }
 
     [Fact]
+    public async Task The_bot_account_follows_the_apps_name_on_github_not_a_stale_saved_one()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        // Saved as al-workbench, renamed on GitHub since (#1862).
+        var api = WritableApi()
+            .On(HttpMethod.Get, "/app", HttpStatusCode.OK, """{"id":123456,"slug":"cronus-workbench"}""")
+            .On(HttpMethod.Get, "/users/cronus-workbench%5Bbot%5D", HttpStatusCode.OK, FakeGitHubApi.UserJson(150, "cronus-workbench[bot]"));
+
+        await using (var ctx = _db.NewContext())
+        {
+            await NewPublisher(ctx, api, bare).PublishAsync(Job(), Request(), workspace, Commits, CancellationToken.None);
+        }
+
+        Git(bare, "log", "-1", "--format=%an <%ae>", "main").Trim()
+            .Should().Be("cronus-workbench[bot] <150+cronus-workbench[bot]@users.noreply.github.com>");
+    }
+
+    [Fact]
     public async Task Without_the_apps_bot_account_the_commit_is_the_persons()
     {
         if (!GitAvailable()) return;

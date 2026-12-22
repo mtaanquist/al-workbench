@@ -308,6 +308,7 @@ public sealed class RepositoryFilesService
         }
         if (actual is null) return null;
         if (JsonNode.Parse(file.Content)?["settings"] is not JsonObject wanted) return null;
+        HideOwnFoldersUnderRoot(actual, wanted);
 
         var settings = actual["settings"] as JsonObject;
         if (settings is not null && Contains(settings, wanted)) return null;
@@ -320,6 +321,31 @@ public sealed class RepositoryFilesService
         Merge(settings, wanted);
         return actual.ToJsonString(IndentedOptions) + "\n";
     }
+
+    /// <summary>
+    /// Asks for the repository's own extension folders to be hidden under its workspace
+    /// root, the way a generated workspace hides its own. Only when the file lists the
+    /// root (<c>"."</c>), and never for a folder whose name carries glob characters.
+    /// </summary>
+    private static void HideOwnFoldersUnderRoot(JsonObject actual, JsonObject wanted)
+    {
+        if (actual["folders"] is not JsonArray folders) return;
+        var paths = folders
+            .Select(f => f is JsonObject o && o["path"] is JsonValue v && v.TryGetValue<string>(out var p) ? p : null)
+            .ToList();
+        if (!paths.Contains(".")) return;
+
+        var own = paths.Where(p => !string.IsNullOrEmpty(p) && p != "." && p.IndexOfAny(GlobCharacters) < 0).ToList();
+        if (own.Count == 0) return;
+        if (wanted["files.exclude"] is not JsonObject exclude)
+        {
+            exclude = new JsonObject();
+            wanted["files.exclude"] = exclude;
+        }
+        foreach (var path in own) exclude[path!] = true;
+    }
+
+    private static readonly char[] GlobCharacters = ['*', '?', '[', ']', '{', '}', '!'];
 
     private static string Normalise(string text) => text.Replace("\r\n", "\n").TrimEnd();
 
@@ -451,9 +477,37 @@ public sealed class RepositoryFilesService
             var current = await _github.GetFileAsync(token, repo.Owner, repo.Name, path, repo.DefaultBranch, ct);
             // Only compared when the repository has one: a workspace saved under a name
             // nobody can work out is not one to plant a second copy beside.
-            if (current is not null) files.Add(new ExpectedRepositoryFile(path, generated[codeWorkspace], IsWorkspaceSettings: true));
+            if (current is not null) files.Add(new ExpectedRepositoryFile(path, WithoutFolderExclusions(generated[codeWorkspace]), IsWorkspaceSettings: true));
         }
         return files;
+    }
+
+    /// <summary>
+    /// The generated <c>.code-workspace</c> without the <c>files.exclude</c> keys that only
+    /// hide its own extension folders under the workspace root. Those follow the folder
+    /// list, which belongs to the repository: a repository whose extensions are not the
+    /// template's (a migrated one, say) would otherwise be told to hide folders it does not
+    /// have (#1881). <see cref="Updated"/> asks for the repository's own folders instead.
+    /// What the organisation or template excludes on purpose is still compared; a key that
+    /// happens to share an extension folder's name is the generator's to set either way.
+    /// </summary>
+    internal static string WithoutFolderExclusions(string json)
+    {
+        if (JsonNode.Parse(json) is not JsonObject root
+            || root["folders"] is not JsonArray folders
+            || root["settings"] is not JsonObject settings
+            || settings["files.exclude"] is not JsonObject exclude)
+        {
+            return json;
+        }
+
+        var paths = folders
+            .Select(f => f is JsonObject o && o["path"] is JsonValue v && v.TryGetValue<string>(out var p) ? p : null)
+            .Where(p => p is not null && p != ".")
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var key in exclude.Select(p => p.Key).Where(paths.Contains).ToList()) exclude.Remove(key);
+        if (exclude.Count == 0) settings.Remove("files.exclude");
+        return root.ToJsonString(IndentedOptions);
     }
 
     /// <summary>The generated workspace's files by repository-relative path.</summary>

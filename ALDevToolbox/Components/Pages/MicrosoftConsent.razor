@@ -1,0 +1,85 @@
+@page "/microsoft/consent"
+@layout ALDevToolbox.Components.Layout.AuthLayout
+@attribute [AllowAnonymous]
+@using ALDevToolbox.Components.Shared
+
+<PageTitle>Microsoft consent · AL Workbench</PageTitle>
+
+@*
+    Where Microsoft sends someone after they grant admin consent to our app
+    registration, usually from "Authorized Microsoft Entra apps" in a customer's
+    Business Central admin center. Microsoft returns to the app registration's
+    redirect URI with admin_consent and tenant (or error) in the query and no
+    sign-in attached, and the person is often signed in to a different tenant from
+    any account here, so the page is anonymous and stands on its own. Reached
+    directly when this address is the registered redirect URI, or by way of the
+    sign-in callback, which forwards these landings here (EntraAuthEndpoints).
+
+    Only the outcome and a GUID-checked tenant id are shown. Microsoft's
+    error_description is left out on purpose: anyone can build this URL, and the
+    page should not print text a stranger chose under our name.
+*@
+
+@if (_outcome == Outcome.Granted)
+{
+    <AuthCard>
+        <Head>
+            <div class="auth__ok">
+                <span class="auth__ok-icon"><Icon Name="circle-check" Width="20" Height="20" /></span>
+                <h1 class="auth__title">Consent granted</h1>
+                <p class="auth__sub">
+                    @if (_tenant is not null)
+                    {
+                        <span>The app is now authorised in tenant <code class="code">@_tenant</code>.</span>
+                    }
+                    else
+                    {
+                        <span>The app is now authorised in your tenant.</span>
+                    }
+                    You can close this tab.
+                </p>
+            </div>
+        </Head>
+    </AuthCard>
+}
+else if (_outcome == Outcome.Refused)
+{
+    <AuthCard Title="Consent wasn't granted">
+        <Sub>
+            It was cancelled, or the account used can't grant admin consent in that tenant.
+            Try again from the Business Central admin center, signed in as an administrator
+            who can.
+        </Sub>
+    </AuthCard>
+}
+else
+{
+    <AuthCard Title="Nothing to confirm">
+        <Sub>This page shows the result after an administrator grants consent in Microsoft Entra.</Sub>
+        <Foot>
+            <a class="auth__link" href="/">Go to AL Workbench</a>
+        </Foot>
+    </AuthCard>
+}
+
+@code {
+    private enum Outcome { None, Granted, Refused }
+
+    // Microsoft's own parameter names, so this page works as a redirect URI
+    // on its own as well as behind the sign-in callback's forward.
+    [SupplyParameterFromQuery(Name = "admin_consent")] public string? AdminConsent { get; set; }
+    [SupplyParameterFromQuery(Name = "tenant")] public string? Tenant { get; set; }
+    [SupplyParameterFromQuery(Name = "error")] public string? Error { get; set; }
+
+    private Outcome _outcome;
+    private string? _tenant;
+
+    protected override void OnParametersSet()
+    {
+        _tenant = Guid.TryParse(Tenant, out var tenant) ? tenant.ToString() : null;
+        _outcome = !string.IsNullOrEmpty(Error) ? Outcome.Refused
+            : string.Equals(AdminConsent, "true", StringComparison.OrdinalIgnoreCase) ? Outcome.Granted
+            : !string.IsNullOrEmpty(AdminConsent) ? Outcome.Refused
+            : Outcome.None;
+    }
+}

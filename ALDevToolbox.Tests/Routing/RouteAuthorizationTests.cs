@@ -51,6 +51,7 @@ public sealed class RouteAuthorizationTests
             ["/account/email-change/confirm"] = "confirms an admin-made email change from the link sent to the new address (token in the URL; only the button spends it)",
             ["/accept-invite"] = "invited user sets a password before they have an account",
             ["/s/{Token}"] = "a Sealed link's recipient has no account; shows only the sending organisation's name and spends nothing (.design/sealed.md)",
+            ["/microsoft/consent"] = "where Microsoft returns after admin consent; the consenting admin is often from another tenant with no account here, and the page shows only the outcome",
             // Public, data-free pages.
             ["/docs/mcp"] = "public connect-an-assistant docs; carries an explicit [AllowAnonymous]",
             ["/docs/gateway-setup"] = "gateway setup guide customer IT reads before they have an account; no org data, explicit [AllowAnonymous]",

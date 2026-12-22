@@ -161,6 +161,21 @@ public sealed partial class GitHubAppClient
     }
 
     /// <summary>
+    /// The App's slug as GitHub has it now. Renaming an App changes its slug, and
+    /// the one saved in the site settings is not updated with it (#1862).
+    /// Uses the App JWT. Null when GitHub's answer carries none.
+    /// </summary>
+    /// <exception cref="GitHubAppNotConfiguredException">No usable App registration on this deployment.</exception>
+    /// <exception cref="GitHubApiException">GitHub refused the call.</exception>
+    public async Task<string?> GetAppSlugAsync(CancellationToken ct = default)
+    {
+        var jwt = await CreateAppJwtAsync(ct);
+        using var request = NewRequest(HttpMethod.Get, "app", jwt);
+        using var document = await SendAsync(request, ct);
+        return document.RootElement.TryGetProperty("slug", out var slug) && slug.GetString() is { Length: > 0 } value ? value : null;
+    }
+
+    /// <summary>
     /// Reads one installation: which account it sits on and what it was granted.
     /// Uses the App JWT — an installation token cannot read this route.
     /// </summary>
