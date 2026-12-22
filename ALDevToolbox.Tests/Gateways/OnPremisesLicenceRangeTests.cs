@@ -187,6 +187,53 @@ public sealed class OnPremisesLicenceRangeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shared_extension_the_deployment_installs_first_is_checked_against_the_licence_too()
+    {
+        // The customer's own build is inside the licence; the shared extension it compiled
+        // against, which the deployment installs first (#1871), is not.
+        var seed = await SeedAsync(environmentType: "Sandbox");
+        await using (var ctx = _db.NewContext())
+        {
+            var now = DateTime.UtcNow;
+            var shared = new OeProject
+            {
+                OrganizationId = TestDb.DefaultOrgId, Name = "CRONUS Profiles", Kind = ProjectKind.SharedExtension,
+                CreatedAt = now, UpdatedAt = now,
+            };
+            ctx.OeProjects.Add(shared);
+            await ctx.SaveChangesAsync();
+            var sharedBuild = new OeProjectBuild
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectId = shared.Id, Status = ProjectBuildStatus.Ready, StartedAt = now, FinishedAt = now,
+            };
+            ctx.OeProjectBuilds.Add(sharedBuild);
+            await ctx.SaveChangesAsync();
+            var profilesId = Guid.NewGuid().ToString();
+            var bytes = SyntheticApp.Build(profilesId, "CRONUS Profiles", "CRONUS", "2.0.0.0",
+                symbolReferenceJson: """{"RuntimeVersion":"3.0","Tables":[{"Id":50150,"Name":"CRONUS Profile"}]}""");
+            var artifact = new OeProjectBuildArtifact
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = sharedBuild.Id, FileName = "CRONUS_CRONUSProfiles_2.0.0.0.app",
+                AppId = profilesId, AppName = "CRONUS Profiles", AppVersion = "2.0.0.0", SizeBytes = bytes.Length, Content = bytes, CreatedAt = now,
+            };
+            ctx.OeProjectBuildArtifacts.Add(artifact);
+            await ctx.SaveChangesAsync();
+            ctx.OeProjectBuildDependencies.Add(new OeProjectBuildDependency
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = seed.BuildId, AppId = profilesId, AppName = "CRONUS Profiles",
+                AppVersion = "2.0.0.0", SourceArtifactId = artifact.Id, SourceProjectId = shared.Id, SourceBuildId = sharedBuild.Id, CreatedAt = now,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        await using var read = _db.NewContext();
+        var act = () => NewService(read).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["Build"]
+            .Should().Contain("Table 50150 \"CRONUS Profile\" is not in the licensed table range 50000-50099");
+    }
+
+    [Fact]
     public async Task A_licence_that_shrinks_after_the_deployment_was_made_refuses_the_run_and_sends_nothing()
     {
         var seed = await SeedAsync(environmentType: "Sandbox", objects: [.. InsideObjects, ("table", 50090, "CRONUS Rating Entry")]);

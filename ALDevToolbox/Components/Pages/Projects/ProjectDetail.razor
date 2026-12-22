@@ -13,6 +13,7 @@
 @inject ALDevToolbox.Services.ObjectExplorer.Delivery.PipelineService PipelinesSvc
 @inject ALDevToolbox.Services.ObjectExplorer.Delivery.ReleasePipelineService ReleasePipelinesSvc
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ArtifactService Artifacts
+@inject ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService SharedExtensions
 @inject ALDevToolbox.Services.Organizations.RepositoryProviderPolicyService Config
 @inject ALDevToolbox.Services.Organizations.TeamService Teams
 @inject ALDevToolbox.Services.GitHub.GitHubRepositoryService GitHubRepos
@@ -51,7 +52,7 @@
     solution the header reports).
 *@
 
-<PageTitle>@(_header?.Name ?? (Id is null ? "New solution" : "Solution")) · Solutions · AL Workbench</PageTitle>
+<PageTitle>@(_header?.Name ?? (Id is null ? NewTitle : "Solution")) · Solutions · AL Workbench</PageTitle>
 
 @* What the command palette opens with on this page: its tabs, its environments
    and its latest build. Nothing while it is being created - there is no record
@@ -67,7 +68,7 @@
             PageClass="sol"
             LoadingText="Loading solution..."
             IsNotFound="@(_notFound || _providers.Count == 0)"
-            Title="@(Id is null ? "New solution" : _header?.Name)">
+            Title="@(Id is null ? NewTitle : _header?.Name)">
     <NotFound>
         @if (_notFound)
         {
@@ -92,11 +93,16 @@
         }
     </NotFound>
     <Crumbs>
-        <a href="/solutions">Solutions</a>
+        <a href="@ListHref">@ListName</a>
         <Icon Name="chevron-right" Width="12" Height="12" />
-        <span>@(Id is null ? "New solution" : _header?.Name)</span>
+        <span>@(Id is null ? NewTitle : _header?.Name)</span>
     </Crumbs>
     <TitleRow>
+        @* What it is, so a shared extension is never mistaken for a customer. *@
+        @if (Id is not null && IsSharedExtension)
+        {
+            <StatusPill Tone="muted"><span>Shared extension</span></StatusPill>
+        }
         @* Which fence this solution is behind, on every tab. Nothing for
            Public - the default needs no telling, and a badge on every
            solution would stop meaning anything. The title row already
@@ -119,14 +125,22 @@
         }
         else
         {
-            <text>Name the solution, add its repositories, and choose who can see it.</text>
+            @if (IsSharedExtension)
+            {
+                <text>Name it, add its repository, and choose who can see it.</text>
+            }
+            else
+            {
+                <text>Name the solution, add its repositories, and choose who can see it.</text>
+            }
         }
 
     </SubtitleContent>
     <Actions>
         @* Following decides who hears about the solution's own events, such as
            Business Central update dates (#1048). Anyone who can see it may follow. *@
-        @if (Id is not null && _loadedProject is not null)
+        @* Not on a shared extension: there is no Business Central update to hear about. *@
+        @if (Id is not null && _loadedProject is not null && !IsSharedExtension)
         {
             <button type="button" class="btn" @onclick="ToggleFollowAsync" disabled="@_followSaving" data-follow
                     title="@(_following ? "You hear when Business Central schedules or moves an update for this solution" : "Hear when Business Central schedules or moves an update for this solution")">
@@ -134,9 +148,9 @@
                 <span>@(_following ? "Following" : "Follow")</span>
             </button>
         }
-        <a class="btn" href="/solutions">
+        <a class="btn" href="@ListHref">
             <Icon Name="arrow-left" Width="15" Height="15" />
-            <span>All solutions</span>
+            <span>@(IsSharedExtension ? "All repositories" : "All solutions")</span>
         </a>
         @* Save solution applies to General + Repositories. The Business Central and
            Pipelines sections have their own save/actions, so the header primary is
@@ -150,7 +164,7 @@
             }
             <button type="button" class="btn btn--primary" @onclick="SaveAsync" disabled="@_saving">
                 <Icon Name="@(Id is null ? "plus" : "save")" Width="15" Height="15" />
-                <span>@(_saving ? "Saving..." : Id is null ? "Create solution" : "Save solution")</span>
+                <span>@(_saving ? "Saving..." : Id is null ? (IsSharedExtension ? "Create shared extension" : "Create solution") : IsSharedExtension ? "Save shared extension" : "Save solution")</span>
             </button>
         }
     </Actions>
@@ -197,7 +211,7 @@
         @if (!_canManage)
         {
             <p class="u-muted">
-                You're viewing this solution. Only its owner@(_header?.OwnerName is { } ownerName ? $" ({ownerName})" : ""), someone on its team, or an admin can change or build it — you can still
+                You're viewing this @(IsSharedExtension ? "shared extension" : "solution"). Only its owner@(_header?.OwnerName is { } ownerName ? $" ({ownerName})" : ""), someone on its team, or an admin can change or build it — you can still
                 @* The Pipelines list searched for this solution, not /pipelines/{Id}:
                    that route takes a pipeline's id, so it opened whichever pipeline
                    happened to share this solution's number - or nothing. *@
@@ -231,6 +245,7 @@
                                           OwnerName="@_header?.OwnerName"
                                           SolutionName="@_header?.Name"
                                           OnDirty="MarkDirty"
+                                          LoadUsedBy="@(IsSharedExtension ? LoadUsedByNamesAsync : null)"
                                           OnDelete="ConfirmDeleteAsync" />
                     @* Creating, the level has a default and a consequence, and the tab
                        that sets it is one somebody may never open. So it is stated here,
@@ -260,6 +275,14 @@
                                                OnResumeAutoUpdates="ResumeAutoUpdatesAsync"
                                                OnConfirmAccess="ConfirmRepositoryAccessAsync"
                                                OnDirty="MarkDirty" />
+                    @if (Id is not null && !IsSharedExtension)
+                    {
+                        <ProjectDetailSharedExtensions Id="Id.Value" Uses="_sharedUses" />
+                    }
+                }
+                else if (_section == Section.UsedBy && Id is not null && IsSharedExtension)
+                {
+                    <ProjectDetailSharedExtensions Id="Id.Value" UsedBy="true" />
                 }
                 else if (_section == Section.Customer && Id is not null)
                 {
@@ -284,6 +307,7 @@
                 else if (_section == Section.Access && Id is not null && _canChangeAccess)
                 {
                     <ProjectDetailAccess Id="Id.Value"
+                                         AllowPrivate="!IsSharedExtension"
                                          AllTeams="_allTeams"
                                          Baseline="_accessBaseline"
                                          OnSaved="OnAccessSavedAsync" />
@@ -293,6 +317,7 @@
                     @* No id to save against yet: the tab collects the answer and Create
                        solution writes it with the rest, in one go. *@
                     <ProjectDetailAccess AllTeams="_allTeams"
+                                         AllowPrivate="!IsSharedExtension"
                                          Baseline="_newAccess"
                                          OnChanged="OnNewAccessChanged" />
                 }
@@ -325,7 +350,10 @@
     /// </summary>
     [SupplyParameterFromQuery(Name = "tab")] public string? OpenTab { get; set; }
 
-    private enum Section { General, Repos, Customer, Environments, Bc, Pipelines, Symbols, Access }
+    /// <summary><c>?kind=shared</c> on <c>/solutions/new</c> starts the form as a shared extension (the Repositories page's "New shared extension").</summary>
+    [SupplyParameterFromQuery(Name = "kind")] public string? OpenKind { get; set; }
+
+    private enum Section { General, Repos, Customer, Environments, Bc, Pipelines, Symbols, Access, UsedBy }
     private Section _section = Section.General;
 
     /// <summary>
@@ -346,17 +374,21 @@
     {
         // First, and the tab an existing solution opens on: it is what most people
         // opening a solution come to read. A solution being created has no customer yet.
-        if (Id is not null) yield return ("Customer", Section.Customer);
+        // A shared extension has no customer, so it opens on General instead.
+        if (Id is not null && !IsSharedExtension) yield return ("Customer", Section.Customer);
         yield return ("General", Section.General);
         yield return ("Repositories", Section.Repos);
+        // The customers a change to a shared extension reaches (#1872).
+        if (Id is not null && IsSharedExtension) yield return ("Used by", Section.UsedBy);
         // An on-premises customer's servers, linked from the gateway. Anyone who can
         // see the solution reads them; only an Admin links them.
-        if (Id is not null && IsOnPremises) yield return ("Environments", Section.Environments);
+        if (Id is not null && IsOnPremises && !IsSharedExtension) yield return ("Environments", Section.Environments);
 
         if (Id is not null && _canManage)
         {
             // Nothing on it works without Business Central online.
-            if (!IsOnPremises) yield return ("Business Central", Section.Bc);
+            // A shared extension reaches customers through their deployments, not its own.
+            if (!IsOnPremises && !IsSharedExtension) yield return ("Business Central", Section.Bc);
             yield return ("Pipelines", Section.Pipelines);
             // The dependency packages a build can't find on its own. Beside
             // Pipelines, because a failed build is what sends people here.
@@ -503,9 +535,9 @@
     /// </summary>
     private string NewAccessSummary => _newAccess.Visibility switch
     {
-        ProjectVisibility.Private => "Only the teams you picked can see this solution.",
-        ProjectVisibility.ReadOnly => "Anyone in your organisation can see this solution; only the teams you picked can change it.",
-        _ => "Anyone in your organisation will be able to see and change this solution.",
+        ProjectVisibility.Private => $"Only the teams you picked can see this {Noun}.",
+        ProjectVisibility.ReadOnly => $"Anyone in your organisation can see this {Noun}; only the teams you picked can change it.",
+        _ => $"Anyone in your organisation will be able to see and change this {Noun}.",
     };
     private string? _message;
     private Dictionary<string, string> _errors = new();
@@ -591,8 +623,8 @@
             else if (OpenTab is not null) _section = SectionFor(OpenTab);
             if (!IsAvailable(_section))
             {
-                _section = Section.Customer;
-                Nav.NavigateTo(SectionHref(Section.Customer), replace: true);
+                _section = HomeSection;
+                Nav.NavigateTo(SectionHref(HomeSection), replace: true);
             }
             return;
         }
@@ -608,7 +640,7 @@
         if (Id is not null && _loadedProject is not null && !_notFound)
         {
             var leaveFor = TabAddressToSettleOn();
-            if (leaveFor is null && !IsAvailable(_section)) leaveFor = SectionHref(Section.Customer);
+            if (leaveFor is null && !IsAvailable(_section)) leaveFor = SectionHref(HomeSection);
             if (leaveFor is not null)
             {
                 // The address is about to build the page afresh; drawing a tab now
@@ -699,8 +731,12 @@
         "pipelines" => Section.Pipelines,
         "symbols" => Section.Symbols,
         "access" => Section.Access,
-        _ => Id is null ? Section.General : Section.Customer,
+        "used-by" => Section.UsedBy,
+        _ => Id is null ? Section.General : HomeSection,
     };
+
+    /// <summary>The tab an existing solution opens on: Customer, or General for a shared extension, which has none.</summary>
+    private Section HomeSection => IsSharedExtension ? Section.General : Section.Customer;
 
     /// <summary>
     /// A tab's name in the address. Null for Customer, the tab the bare address opens
@@ -715,6 +751,7 @@
         Section.Pipelines => "pipelines",
         Section.Symbols => "symbols",
         Section.Access => "access",
+        Section.UsedBy => "used-by",
         _ => null,
     };
 
@@ -752,7 +789,12 @@
             // No seeded blank row: with none, the Repositories tab shows its empty
             // state and the "Add repository" button, which is what a first-time
             // user needs. A seeded row hid both and made the "0 added" pill lie.
-            _edit = new EditModel();
+            _edit = new EditModel
+            {
+                Kind = string.Equals(OpenKind, "shared", StringComparison.OrdinalIgnoreCase)
+                    ? ProjectKind.SharedExtension
+                    : ProjectKind.Customer,
+            };
             // The Access tab needs the org's teams to offer them, and there is no
             // solution to read a baseline from yet.
             _allTeams = await Teams.ListTeamsAsync(_calls.Token);
@@ -808,6 +850,11 @@
             _header = await Artifacts.GetProjectHeaderAsync(Id.Value, _calls.Token);
             _pipelines = await PipelinesSvc.ListPipelinesAsync(Id.Value, _calls.Token);
             _waitingForApproval = await ReleasePipelinesSvc.ListWaitingForApprovalAsync(Id.Value, _calls.Token);
+            // Read with the page's own queries rather than by the section under the
+            // repositories, which would race them on the one context (#1872).
+            _sharedUses = solution.Kind == ProjectKind.SharedExtension
+                ? []
+                : await SharedExtensions.ListUsesAsync(Id.Value, _calls.Token);
             _loadedProject = solution;
         }
         catch (ProjectAccessDeniedException)
@@ -820,6 +867,9 @@
     }
 
     private OeProject? _loadedProject;
+
+    /// <summary>The shared extensions this solution's newest build used; empty on a shared extension.</summary>
+    private List<ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionUse> _sharedUses = [];
 
     private bool _following;
     /// <summary>The follow confirmation points at the notification settings; other messages do not.</summary>
@@ -917,6 +967,17 @@
     /// <summary>Hosted anywhere but Business Central online. See .design/solution-customer-info.md.</summary>
     private bool IsOnPremises => _loadedProject?.IsOnPremises == true;
 
+    private string Noun => IsSharedExtension ? "shared extension" : "solution";
+
+    private string NewTitle => IsSharedExtension ? "New shared extension" : "New solution";
+
+    /// <summary>A shared extension, or one being created as one.</summary>
+    private bool IsSharedExtension => Id is null ? _edit.Kind == ProjectKind.SharedExtension : _loadedProject?.IsSharedExtension == true;
+
+    // Shared extensions are listed on Repositories rather than Solutions (#1870), so that is where "back" goes.
+    private string ListHref => IsSharedExtension ? "/repositories" : "/solutions";
+    private string ListName => IsSharedExtension ? "Repositories" : "Solutions";
+
     /// <summary>
     /// A linked or unlinked production tier changes what the Customer tab shows (its
     /// version and modules come from the tier), so the solution is read again.
@@ -958,7 +1019,17 @@
         _dirty = false;
     }
 
-    private void MarkDirty() => _dirty = true;
+    private void MarkDirty()
+    {
+        _dirty = true;
+        // Turning a new solution into a shared extension after picking Private on the
+        // Access tab: a shared extension can't be Private, so the closest level that
+        // still keeps everyone else from changing it takes its place, teams and all.
+        if (Id is null && IsSharedExtension && _newAccess.Visibility == ProjectVisibility.Private)
+        {
+            _newAccess = _newAccess with { Visibility = ProjectVisibility.ReadOnly };
+        }
+    }
 
     /// <summary>
     /// Per-row repository errors, so each message renders under the row it belongs to
@@ -989,7 +1060,7 @@
         }
 
         var generalProblem = _errors.ContainsKey("Name") || _errors.ContainsKey("ShortName")
-            || _errors.ContainsKey("DefaultArtifactCountry");
+            || _errors.ContainsKey("DefaultArtifactCountry") || _errors.ContainsKey("Kind");
         if (generalProblem) ShowSection(Section.General);
         else if (_repoErrors.Count > 0) ShowSection(Section.Repos);
     }
@@ -1029,7 +1100,8 @@
                 Id is null ? null : _edit.Slug.Trim(),
                 Id is null ? null : _edit.AutoUpdatePullRequests,
                 // Asked only on create; the Customer tab changes it afterwards.
-                Id is null ? _edit.Hosting : null);
+                Id is null ? _edit.Hosting : null,
+                Id is null ? _edit.Kind : _loadedProject?.Kind ?? ProjectKind.Customer);
 
             if (Id is null)
             {
@@ -1041,7 +1113,7 @@
             await Projects.UpdateProjectAsync(Id.Value, input);
             await LoadAsync();
             HydrateEdit();
-            _message = "Solution saved.";
+            _message = IsSharedExtension ? "Shared extension saved." : "Solution saved.";
             // A new address moves the page with it, or the one in the bar stops working.
             // Rewritten rather than navigated to, like a tab click: a navigation builds
             // the page afresh and the confirmation above would go with it.
@@ -1126,12 +1198,16 @@
         }
     }
 
+    /// <summary>The solutions still using this shared extension, for the delete confirmation.</summary>
+    private async Task<IReadOnlyList<string>> LoadUsedByNamesAsync() =>
+        (await SharedExtensions.ListUsedByAsync(Id!.Value, _calls.Token)).Select(u => u.SolutionName).Distinct().ToList();
+
     private async Task ConfirmDeleteAsync()
     {
         try
         {
             await Projects.SoftDeleteProjectAsync(Id!.Value);
-            Nav.NavigateTo("/solutions");
+            Nav.NavigateTo(ListHref);
         }
         catch (Exception ex)
         {
@@ -1159,6 +1235,9 @@
         public bool AutoUpdatePullRequests { get; set; }
         /// <summary>Where the solution runs, asked on create only (#1780). Online unless chosen otherwise.</summary>
         public ProjectHostingType Hosting { get; set; } = ProjectHostingType.MicrosoftCloud;
+
+        /// <summary>Asked only on create, like <see cref="Hosting"/>; it never changes afterwards.</summary>
+        public ProjectKind Kind { get; set; } = ProjectKind.Customer;
     }
 
     /// <summary>One row of the Repositories tab's table. Identity, not value, keys its errors.</summary>

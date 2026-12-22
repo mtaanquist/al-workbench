@@ -59,7 +59,11 @@ internal static class GenerationEndpoints
                     .Where(s => !string.IsNullOrEmpty(s))
                     .Select(s => s!)
                     .ToList(),
-                TenantId: form["TenantId"].ToString().Trim());
+                TenantId: form["TenantId"].ToString().Trim(),
+                SharedExtensionAppIds: form["SharedExtensionAppIds"]
+                    .Where(s => !string.IsNullOrEmpty(s))
+                    .Select(s => s!)
+                    .ToList());
 
             try
             {

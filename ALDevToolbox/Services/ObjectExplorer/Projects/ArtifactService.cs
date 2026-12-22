@@ -58,6 +58,7 @@ public sealed class ArtifactService
                 p.ShortName,
                 p.Slug,
                 p.Visibility,
+                p.Kind,
                 OwnerName = p.CreatedByUser != null ? p.CreatedByUser.DisplayName : null,
                 RepoCount = p.Repositories.Count,
                 RepoNames = p.Repositories.Select(r => r.DisplayName).ToList(),
@@ -153,6 +154,7 @@ public sealed class ArtifactService
                 RepoNames: p.RepoNames)
             {
                 Visibility = p.Visibility,
+                Kind = p.Kind,
                 Slug = p.Slug,
                 LastProductionDelivery = shipped.GetValueOrDefault(p.Id),
             });
@@ -915,6 +917,13 @@ public sealed record ProjectArtifactsRow(
     /// </summary>
     [JsonConverter(typeof(JsonStringEnumConverter<ProjectVisibility>))]
     public ProjectVisibility Visibility { get; init; } = ProjectVisibility.Public;
+
+    /// <summary>
+    /// <c>Customer</c>, or <c>SharedExtension</c> for an extension other solutions depend on.
+    /// A locked row is always a customer: a shared extension is never Private.
+    /// </summary>
+    [JsonConverter(typeof(JsonStringEnumConverter<ProjectKind>))]
+    public ProjectKind Kind { get; init; } = ProjectKind.Customer;
 
     /// <summary>
     /// The newest delivery that reached the customer's production environment, or null

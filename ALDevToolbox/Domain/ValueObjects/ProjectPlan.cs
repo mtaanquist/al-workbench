@@ -45,7 +45,13 @@ public record ProjectPlan(
     /// mustache substitution as <c>{{tenant_id}}</c> so always-included
     /// files and the workspace JSON can embed it.
     /// </summary>
-    string TenantId = ""
+    string TenantId = "",
+    /// <summary>
+    /// App ids of shared extensions to depend on (#1872), from the apps their newest builds
+    /// offer. Generation looks each one up and adds it to the workspace's base extension's
+    /// app.json; the code is never copied in. Null or empty for none.
+    /// </summary>
+    IReadOnlyList<string>? SharedExtensionAppIds = null
 )
 {
     /// <summary>

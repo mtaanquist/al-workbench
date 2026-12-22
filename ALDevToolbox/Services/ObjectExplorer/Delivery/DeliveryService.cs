@@ -409,19 +409,7 @@ public sealed class DeliveryService
             CreatedAt = now,
             UpdatedAt = now,
         };
-        for (var i = 0; i < plan.Artifacts.Count; i++)
-        {
-            delivery.Results.Add(new OeProjectDeliveryResult
-            {
-                OrganizationId = orgId,
-                Ordering = i,
-                AppName = plan.Artifacts[i].AppName,
-                AppVersion = plan.Artifacts[i].AppVersion,
-                Status = ProjectDeliveryResultStatus.Pending,
-                CreatedAt = now,
-                UpdatedAt = now,
-            });
-        }
+        foreach (var result in NewResults(plan.Artifacts, orgId, now)) delivery.Results.Add(result);
 
         _db.OeProjectDeliveries.Add(delivery);
         await _db.SaveChangesAsync(ct);
@@ -543,6 +531,7 @@ public sealed class DeliveryService
                 r.AllowedBranch,
                 r.ProjectEnvironmentId,
                 r.DisabledAt,
+                r.InstallSharedExtensions,
                 OwnerId = r.Project!.CreatedByUserId,
                 TimeZone = r.Project.BcTimeZone,
                 EnvName = r.ProjectEnvironment!.Name,
@@ -665,6 +654,13 @@ public sealed class DeliveryService
         {
             throw Validation("Build", "That build has no deliverable apps to publish.");
         }
+        // The build's own apps, before any shared extension goes in front of them: the
+        // deferred-schedule rule below is about how many apps the build itself has.
+        var ownCount = artifacts.Count;
+        if (rp.InstallSharedExtensions && rp.ArtifactSource == ReleaseArtifactSource.Build)
+        {
+            artifacts.InsertRange(0, await SharedExtensionsToInstallAsync(build.Id, rp.ProjectEnvironmentId, ct));
+        }
 
         // Business Central never installs an older version of an app over a newer one.
         // The environment's app list as last read says whether that would happen, so the
@@ -724,7 +720,8 @@ public sealed class DeliveryService
         // does not cover (#1370). Refused here, before anything is made or sent, naming each
         // object; checked again when the run claims it. A licence that could not be read is
         // not a refusal: the run's log says it was not checked.
-        if (onPremises && await LicenceRangeCheck.ForDeploymentAsync(_db, rp.ProjectEnvironmentId, build.Id, _clock.GetUtcNow().UtcDateTime, ct)
+        if (onPremises && await LicenceRangeCheck.ForDeploymentAsync(_db, rp.ProjectEnvironmentId, build.Id, _clock.GetUtcNow().UtcDateTime, ct,
+                [.. artifacts.Where(a => a.SharedArtifactId is not null).Select(a => a.SharedArtifactId!.Value)])
                 is { IsOutside: true } outsideLicence)
         {
             throw Validation("Build", outsideLicence.RefusalFor(build.Id));
@@ -738,11 +735,20 @@ public sealed class DeliveryService
         // Business Central decides the order it installs a window's queue in; our order
         // only decides the order things were uploaded. With one app that's harmless, with
         // several it can install a dependent before its dependency.
-        if (artifacts.Count > 1 && BcDeploymentSchedule.IsDeferred(wireSchedule))
+        if (ownCount > 1 && BcDeploymentSchedule.IsDeferred(wireSchedule))
         {
             throw Validation("DeploymentSchedule",
-                $"This build has {artifacts.Count} apps, and Business Central chooses the order it installs them in when they wait for a later update. "
+                $"This build has {ownCount} apps, and Business Central chooses the order it installs them in when they wait for a later update. "
                 + "Choose to install it right away when you deploy it, or deploy the apps one at a time.");
+        }
+        // A shared extension the environment lacks has to go in before the build's apps,
+        // and a later update can't promise that order, nor take an app it has never seen.
+        if (artifacts.Count > ownCount && BcDeploymentSchedule.IsDeferred(wireSchedule))
+        {
+            var needed = string.Join(", ", artifacts.Take(artifacts.Count - ownCount).Select(a => $"{a.AppName} {a.AppVersion}"));
+            throw Validation("DeploymentSchedule",
+                $"{rp.EnvName} needs the shared extension {needed} installed first, which can't wait for a later update. "
+                + "Choose to install it right away when you deploy it.");
         }
 
         return new ReleasePlan(
@@ -789,9 +795,116 @@ public sealed class DeliveryService
     private const string RaiseVersionAdvice =
         "Raise the version in app.json, or turn on \"Add the build number to each app's version\" on the build pipeline, then deploy a new build.";
 
+    /// <summary>
+    /// A delivery's pending result rows, one per app in publish order. A shared extension's
+    /// row records its app id up front, so the run can still match it against the
+    /// environment if its build is deleted before then (#1871).
+    /// </summary>
+    private static IEnumerable<OeProjectDeliveryResult> NewResults(IReadOnlyList<ReleaseApp> apps, int orgId, DateTime now) =>
+        apps.Select((a, i) => new OeProjectDeliveryResult
+        {
+            OrganizationId = orgId,
+            Ordering = i,
+            AppName = a.AppName,
+            AppVersion = a.AppVersion,
+            AppId = a.SharedArtifactId is not null ? a.AppId : null,
+            SharedArtifactId = a.SharedArtifactId,
+            IsSharedExtension = a.SharedArtifactId is not null,
+            Status = ProjectDeliveryResultStatus.Pending,
+            CreatedAt = now,
+            UpdatedAt = now,
+        });
+
+    /// <summary>
+    /// Brings an approved proposal's rows in line with the plan worked out at approval. The
+    /// shared extensions it installs first depend on the environment and the pipeline
+    /// setting, and either may have changed since it was prepared (#1871). Nothing has run,
+    /// so every row is still pending and is simply written again.
+    /// </summary>
+    private async Task RefreshProposalResultsAsync(int deliveryId, IReadOnlyList<ReleaseApp> apps, DateTime now, CancellationToken ct)
+    {
+        var rows = await _db.OeProjectDeliveryResults.AsNoTracking()
+            .Where(r => r.ProjectDeliveryId == deliveryId)
+            .OrderBy(r => r.Ordering)
+            .Select(r => new { r.AppName, r.AppVersion, r.SharedArtifactId, r.Status })
+            .ToListAsync(ct);
+        var same = rows.Count == apps.Count
+            && rows.Zip(apps).All(p => p.First.AppName == p.Second.AppName
+                && p.First.AppVersion == p.Second.AppVersion
+                && p.First.SharedArtifactId == p.Second.SharedArtifactId);
+        if (same || rows.Any(r => r.Status != ProjectDeliveryResultStatus.Pending)) return;
+
+        await _db.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == deliveryId).ExecuteDeleteAsync(ct);
+        foreach (var result in NewResults(apps, RequireOrganizationId(), now))
+        {
+            result.ProjectDeliveryId = deliveryId;
+            _db.OeProjectDeliveryResults.Add(result);
+        }
+        await _db.SaveChangesAsync(ct);
+    }
+
     /// <summary>One app a deployment will install, in the build's order.</summary>
     /// <param name="Carried">Carried over unchanged from an earlier build (#1094): an installed newer version is left alone rather than refused.</param>
-    private sealed record ReleaseApp(string AppName, string AppVersion, string? AppId = null, bool Carried = false);
+    /// <param name="SharedArtifactId">Set on a shared extension the build was compiled against (#1871): the artifact of its own build that is installed.</param>
+    private sealed record ReleaseApp(string AppName, string AppVersion, string? AppId = null, bool Carried = false, int? SharedArtifactId = null);
+
+    /// <summary>
+    /// The shared extensions build <paramref name="buildId"/> was compiled against that the
+    /// environment needs (#1871): those its app list, as last read, doesn't have at that
+    /// version or newer. In the order the build took them, ahead of the build's own apps.
+    /// One whose build has since been removed can't be sent and is left out; the run then
+    /// fails on the build's own app the way it always has. Never anything newer than the
+    /// build used: rolling a shared extension forward is its own job (#1874).
+    /// </summary>
+    private async Task<List<ReleaseApp>> SharedExtensionsToInstallAsync(int buildId, int environmentId, CancellationToken ct)
+    {
+        // Only what came from a shared extension: an app taken from another customer's
+        // solution was never delivered with this one, and is not now.
+        var used = await _db.OeProjectBuildDependencies.AsNoTracking()
+            .Where(d => d.ProjectBuildId == buildId && d.SourceProject!.Kind == ProjectKind.SharedExtension)
+            .OrderBy(d => d.Id)
+            .Select(d => new
+            {
+                d.SourceArtifactId,
+                d.AppId,
+                d.AppName,
+                d.AppVersion,
+                // Deleted or made Private since the build: its package is no longer handed
+                // to other solutions, the same rule the build itself applies.
+                Withdrawn = d.SourceProject!.DeletedAt != null || d.SourceProject.Visibility == ProjectVisibility.Private,
+            })
+            .ToListAsync(ct);
+        if (used.Count == 0) return [];
+
+        var installed = await _db.OeEnvironmentApps.AsNoTracking()
+            .Where(a => a.EnvironmentId == environmentId)
+            .Select(a => new { a.AppId, a.Version })
+            .ToListAsync(ct);
+        var needed = new List<ReleaseApp>();
+        foreach (var dependency in used)
+        {
+            var on = Guid.TryParse(dependency.AppId, out var id) ? installed.FirstOrDefault(a => a.AppId == id)?.Version : null;
+            if (!string.IsNullOrWhiteSpace(on) && ProjectConnectionService.CompareVersions(on, dependency.AppVersion) >= 0) continue;
+            // Needed, and there is nothing to install: say so now rather than let Business
+            // Central refuse the build for a missing dependency later.
+            if (dependency.Withdrawn)
+            {
+                throw Validation("Build",
+                    $"This build needs the shared extension {dependency.AppName} {dependency.AppVersion}, and its solution has been deleted or made private, so it can't be installed from here. "
+                    + "Install it on the environment another way, or ask the shared extension's owner, then deploy again.");
+            }
+            if (dependency.SourceArtifactId is not { } artifactId)
+            {
+                throw Validation("Build",
+                    $"This build needs the shared extension {dependency.AppName} {dependency.AppVersion}, and the build it came from has been removed. "
+                    + "Build the shared extension and this solution again, then deploy the new build.");
+            }
+            // Carried: like an app the build kept from an earlier one, it is left alone when
+            // the environment turns out to have it at that version or newer by the time it runs.
+            needed.Add(new ReleaseApp(dependency.AppName, dependency.AppVersion, dependency.AppId, Carried: true, artifactId));
+        }
+        return needed;
+    }
 
     /// <summary>
     /// The first app of <paramref name="apps"/> that the environment's mirrored app list
@@ -1225,6 +1338,19 @@ public sealed class DeliveryService
         var line = LogLine(DeliveryProposalLog.Approved(await CurrentUserNameAsync(ct)));
         var userId = _orgContext.CurrentUserId;
 
+        // The rows are rewritten before the status moves, in one transaction with the
+        // delivery's row locked, so the scheduler can never claim it half rewritten and a
+        // second approval waits, then finds it no longer waiting (#1871). The lock is taken
+        // by an update through the query filter rather than raw SQL.
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var locked = await _db.OeProjectDeliveries
+            .Where(d => d.Id == deliveryId && d.Status == ProjectDeliveryStatus.Proposed)
+            .ExecuteUpdateAsync(u => u.SetProperty(d => d.UpdatedAt, now), ct);
+        if (locked == 0)
+        {
+            throw Validation("Delivery", NoLongerWaiting);
+        }
+        await RefreshProposalResultsAsync(deliveryId, plan.Artifacts, now, ct);
         var changed = await _db.OeProjectDeliveries
             .Where(d => d.Id == deliveryId && d.Status == ProjectDeliveryStatus.Proposed)
             .ExecuteUpdateAsync(u => u
@@ -1242,6 +1368,7 @@ public sealed class DeliveryService
         {
             throw Validation("Delivery", NoLongerWaiting);
         }
+        await tx.CommitAsync(ct);
 
         await NotificationSubject.MarkDoneAsync(_db, [NotificationSubject.Delivery(deliveryId)], now, _logger, ct);
 
@@ -1853,6 +1980,17 @@ public sealed class DeliveryService
     /// </summary>
     private async Task<string?> WhyNotLaterUpdateAsync(RescheduleInfo info, CancellationToken ct)
     {
+        // A shared extension going in ahead of the build has to be installed first, and a
+        // later update can't promise that order (#1871); the same rule the deploy applies.
+        var shared = await _db.OeProjectDeliveryResults.AsNoTracking()
+            .Where(r => r.ProjectDeliveryId == info.DeliveryId && r.IsSharedExtension)
+            .OrderBy(r => r.Ordering)
+            .Select(r => r.AppName + " " + r.AppVersion)
+            .ToListAsync(ct);
+        if (shared.Count > 0)
+        {
+            return $"{info.EnvironmentName} needs the shared extension {string.Join(", ", shared)} installed first, which can't wait for a later update. Pick a time or the delivery window instead.";
+        }
         var apps = await _db.OeProjectBuildArtifacts.AsNoTracking()
             .Where(a => a.ProjectBuildId == info.ProjectBuildId)
             .Select(a => new { a.AppName, a.AppId })
@@ -2238,6 +2376,47 @@ public sealed class DeliveryService
         return moved > 0;
     }
 
+    /// <summary>One app a delivery sends, as its artifact knows it; <c>Shared</c> for a shared extension (#1871).</summary>
+    private sealed record DeliveryArtifact(int Id, string FileName, string? AppId, int? CarriedFromBuildId, long SizeBytes, bool Shared);
+
+    /// <summary>
+    /// The artifact behind each of a delivery's result rows, in the rows' order. The build's
+    /// own apps take its artifacts by position, ordered by id, as they were when the delivery
+    /// was made (that id order is the build's dependency order); a shared extension's row
+    /// (#1871) names its own artifact. Null where the artifact is gone: a shared extension
+    /// whose build was removed, or a build whose deliverables changed.
+    /// </summary>
+    private async Task<List<DeliveryArtifact?>> DeliveryArtifactsAsync(
+        int buildId, IReadOnlyList<OeProjectDeliveryResult> orderedRows, CancellationToken ct)
+    {
+        var own = await _db.OeProjectBuildArtifacts.AsNoTracking()
+            .Where(a => a.ProjectBuildId == buildId)
+            .OrderBy(a => a.Id)
+            .Select(a => new DeliveryArtifact(a.Id, a.FileName, a.AppId, a.CarriedFromBuildId, a.SizeBytes, false))
+            .ToListAsync(ct);
+        var sharedIds = orderedRows.Where(r => r.SharedArtifactId is not null).Select(r => r.SharedArtifactId!.Value).ToList();
+        var shared = sharedIds.Count == 0
+            ? new Dictionary<int, DeliveryArtifact>()
+            : await _db.OeProjectBuildArtifacts.AsNoTracking()
+                .Where(a => sharedIds.Contains(a.Id))
+                .Select(a => new DeliveryArtifact(a.Id, a.FileName, a.AppId, a.CarriedFromBuildId, a.SizeBytes, true))
+                .ToDictionaryAsync(a => a.Id, ct);
+
+        var result = new List<DeliveryArtifact?>(orderedRows.Count);
+        var next = 0;
+        foreach (var row in orderedRows)
+        {
+            if (row.IsSharedExtension)
+            {
+                result.Add(row.SharedArtifactId is { } id ? shared.GetValueOrDefault(id) : null);
+                continue;
+            }
+            result.Add(next < own.Count ? own[next] : null);
+            next++;
+        }
+        return result;
+    }
+
     /// <summary>
     /// Reads the environment's installed apps once, then uploads each app in stored
     /// (dependency) order. An immediate install is polled to a terminal state; a deferred
@@ -2297,7 +2476,8 @@ public sealed class DeliveryService
         // customer's licence may have changed since the deployment was made. Before any
         // command is queued, so a refusal sends nothing.
         if (kind == OeEnvironmentKind.OnPremises && env is not null
-            && await LicenceRangeCheck.ForDeploymentAsync(_db, env.Id, delivery.ProjectBuildId, _clock.GetUtcNow().UtcDateTime, ct) is { } licence)
+            && await LicenceRangeCheck.ForDeploymentAsync(_db, env.Id, delivery.ProjectBuildId, _clock.GetUtcNow().UtcDateTime, ct,
+                [.. delivery.Results.Where(r => r.SharedArtifactId is not null).Select(r => r.SharedArtifactId!.Value)]) is { } licence)
         {
             if (licence.IsOutside)
             {
@@ -2330,19 +2510,16 @@ public sealed class DeliveryService
         delivery.DiagnosticsLog = log.ToString();
         await _db.SaveChangesAsync(ct);
 
-        // Ordered artifacts line up 1:1 with the ordered result rows (both came from the
-        // build's artifacts ordered by id at creation — that id order *is* the build's
-        // dependency order, so nothing is re-sorted here). Load each blob only when it's
-        // that app's turn, so we never hold every .app in memory at once.
-        var artifacts = await _db.OeProjectBuildArtifacts.AsNoTracking()
-            .Where(a => a.ProjectBuildId == delivery.ProjectBuildId)
-            .OrderBy(a => a.Id)
-            .Select(a => new { a.Id, a.FileName, a.AppId, a.CarriedFromBuildId, a.SizeBytes })
-            .ToListAsync(ct);
-        // An app the build carried over unchanged from an earlier build (#1094). Where the
-        // environment already has it, or something newer from another pipeline, or has it
-        // waiting for an update, it is left alone: nothing about it changed in this build.
-        bool Carried(int i) => i < artifacts.Count && artifacts[i].CarriedFromBuildId is not null;
+        // The ordered artifacts line up 1:1 with the ordered result rows (see
+        // DeliveryArtifactsAsync). Load each blob only when it's that app's turn, so we
+        // never hold every .app in memory at once.
+        var artifacts = await DeliveryArtifactsAsync(delivery.ProjectBuildId, delivery.Results.OrderBy(r => r.Ordering).ToList(), ct);
+        bool Has(int i) => i < artifacts.Count && artifacts[i] is not null;
+        // An app the build carried over unchanged from an earlier build (#1094), or a shared
+        // extension it was compiled against (#1871). Where the environment already has it,
+        // or something newer from another pipeline, or has it waiting for an update, it is
+        // left alone: nothing about it changed in this build.
+        bool Carried(int i) => Has(i) && (artifacts[i]!.CarriedFromBuildId is not null || artifacts[i]!.Shared);
 
         // One read of what's already installed. The API only accepts a deferred schedule
         // for an app it already knows, so a first-time upload has to be caught before
@@ -2364,7 +2541,10 @@ public sealed class DeliveryService
         // only the fallback for an artifact written before the id was stamped on it.
         var ordered = delivery.Results.OrderBy(r => r.Ordering).ToList();
         var appIds = ordered
-            .Select((r, i) => i < artifacts.Count && Guid.TryParse(artifacts[i].AppId, out var parsed) ? parsed : (Guid?)null)
+            .Select((r, i) => Has(i) && Guid.TryParse(artifacts[i]!.AppId, out var parsed) ? parsed
+                // A shared extension's row carries its own id, for when its build has gone (#1871).
+                : r.IsSharedExtension && Guid.TryParse(r.AppId, out var own) ? own
+                : (Guid?)null)
             .ToList();
         BcInstalledApp? InstalledMatch(int i) => appIds[i] is { } id
             ? installed.FirstOrDefault(a => a.AppId == id)
@@ -2382,6 +2562,24 @@ public sealed class DeliveryService
         // "Next minor/major update" is an instruction to bump an app that's already
         // there. Business Central refuses it for an app it has never seen, so a
         // first-time deployment has to go in right away.
+        if (BcDeploymentSchedule.IsDeferred(delivery.DeploymentSchedule))
+        {
+            // A shared extension the environment still needs has to go in before the
+            // build's apps, which a later update can't promise (#1871). One the environment
+            // already has at that version or newer is skipped below and is no obstacle.
+            var neededShared = ordered
+                .Where((r, i) => r.IsSharedExtension
+                    && !(InstalledMatch(i)?.Version is { Length: > 0 } on && ProjectConnectionService.CompareVersions(on, r.AppVersion) >= 0))
+                .Select(r => $"{r.AppName} {r.AppVersion}")
+                .ToList();
+            if (neededShared.Count > 0)
+            {
+                await FailAsync(delivery, log,
+                    $"{delivery.EnvironmentName} needs the shared extension {string.Join(", ", neededShared)} installed first, which can't wait for a later update. "
+                    + "Deploy it again and choose to install it right away.", ct);
+                return;
+            }
+        }
         if (BcDeploymentSchedule.RequiresInstalledApp(delivery.DeploymentSchedule))
         {
             var missing = ordered
@@ -2442,7 +2640,7 @@ public sealed class DeliveryService
         // asks for it, one app at a time.
         DeliveryPackage PackageFor(int i)
         {
-            var artifact = artifacts[i];
+            var artifact = artifacts[i]!;
             var artifactId = artifact.Id;
             return new DeliveryPackage(
                 artifactId, artifact.FileName, appIds[i], ordered[i].AppName, ordered[i].AppVersion, artifact.SizeBytes,
@@ -2467,7 +2665,7 @@ public sealed class DeliveryService
         var sending = new List<DeliveryPackage>();
         for (var i = 0; i < ordered.Count; i++)
         {
-            if (i >= artifacts.Count) break;
+            if (!Has(i)) break;
             if (LeftAlone(i)) continue;
             if (AlreadyWaiting(waiting, appIds[i], ordered[i], delivery) is not null) break;
             sending.Add(PackageFor(i));
@@ -2526,12 +2724,27 @@ public sealed class DeliveryService
             }
 
             var label = $"{result.AppName} {result.AppVersion}";
-            if (i >= artifacts.Count)
+            // A shared extension whose build has gone is only a problem if the environment
+            // still needs it: one already there at that version or newer is skipped.
+            if (!Has(i) && result.IsSharedExtension
+                && InstalledMatch(i)?.Version is { Length: > 0 } sharedOn
+                && ProjectConnectionService.CompareVersions(sharedOn, result.AppVersion) >= 0)
+            {
+                result.Status = ProjectDeliveryResultStatus.Skipped;
+                result.Message = $"{delivery.EnvironmentName} already has {sharedOn}.";
+                result.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
+                Append(log, $"Skipped shared extension {label}: {delivery.EnvironmentName} already has {sharedOn}.");
+                await SaveResultAsync(delivery, log, ct);
+                continue;
+            }
+            if (!Has(i))
             {
                 tally.FailedIndex = i;
                 result.Status = ProjectDeliveryResultStatus.Failed;
                 result.FinishedAt = _clock.GetUtcNow().UtcDateTime;
-                result.Message = "The build's deliverables changed under the delivery.";
+                result.Message = result.IsSharedExtension
+                    ? "The shared extension's build this was compiled against has been removed. Build the shared extension and this solution again, then deploy the new build."
+                    : "The build's deliverables changed under the delivery.";
                 Append(log, $"FAILED {label}: deliverable missing.");
                 break;
             }
@@ -2554,9 +2767,13 @@ public sealed class DeliveryService
                 && ProjectConnectionService.CompareVersions(newerOn, result.AppVersion) > 0)
             {
                 result.Status = ProjectDeliveryResultStatus.Skipped;
-                result.Message = $"Unchanged; {delivery.EnvironmentName} already has the newer {newerOn}.";
+                result.Message = result.IsSharedExtension
+                    ? $"{delivery.EnvironmentName} already has the newer {newerOn}."
+                    : $"Unchanged; {delivery.EnvironmentName} already has the newer {newerOn}.";
                 result.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
-                Append(log, $"Skipped {label}: unchanged in this build, and {delivery.EnvironmentName} already has {newerOn}.");
+                Append(log, result.IsSharedExtension
+                    ? $"Skipped shared extension {label}: {delivery.EnvironmentName} already has {newerOn}."
+                    : $"Skipped {label}: unchanged in this build, and {delivery.EnvironmentName} already has {newerOn}.");
                 await SaveResultAsync(delivery, log, ct);
                 continue;
             }
@@ -2566,9 +2783,13 @@ public sealed class DeliveryService
                 if (Carried(i))
                 {
                     result.Status = ProjectDeliveryResultStatus.Skipped;
-                    result.Message = "Unchanged; this version is already waiting for the update.";
+                    result.Message = result.IsSharedExtension
+                        ? "This version is already waiting for the update."
+                        : "Unchanged; this version is already waiting for the update.";
                     result.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
-                    Append(log, $"Skipped {label}: unchanged in this build and already waiting on {delivery.EnvironmentName}.");
+                    Append(log, result.IsSharedExtension
+                        ? $"Skipped shared extension {label}: already waiting on {delivery.EnvironmentName}."
+                        : $"Skipped {label}: unchanged in this build and already waiting on {delivery.EnvironmentName}.");
                     await SaveResultAsync(delivery, log, ct);
                     continue;
                 }
@@ -3319,6 +3540,7 @@ public sealed class DeliveryService
                         PreviousVersion = r.PreviousVersion,
                         StartedAt = r.StartedAt,
                         FinishedAt = r.FinishedAt,
+                        IsSharedExtension = r.IsSharedExtension,
                     })
                     .ToList())
             {
@@ -3374,24 +3596,18 @@ public sealed class DeliveryService
         var results = await _db.OeProjectDeliveryResults.AsNoTracking()
             .Where(r => r.ProjectDeliveryId == deliveryId)
             .OrderBy(r => r.Ordering)
-            .Select(r => new { r.Ordering, r.Status, r.AppId, r.AppName, r.AppVersion })
             .ToListAsync(ct);
         var failed = results.FirstOrDefault(r => r.Status is ProjectDeliveryResultStatus.Failed or ProjectDeliveryResultStatus.Refused);
         if (failed is null) return null;
 
-        // Results line up with the build's artifacts by position: both were taken from
-        // the artifacts ordered by id when the delivery was created.
-        var artifacts = await _db.OeProjectBuildArtifacts.AsNoTracking()
-            .Where(a => a.ProjectBuildId == delivery.ProjectBuildId)
-            .OrderBy(a => a.Id)
-            .Select(a => new { a.Id, a.AppId })
-            .ToListAsync(ct);
+        // Results line up with the delivery's artifacts by position (DeliveryArtifactsAsync).
+        var artifacts = await DeliveryArtifactsAsync(delivery.ProjectBuildId, results, ct);
 
         // The failed app's id as the manifests know it (the artifact's, stamped from its
         // own manifest), and as Business Central reported it on the upload if it got
         // that far. The two agree in practice; either is enough to match a dependency.
         var blocked = new HashSet<Guid>();
-        if (failed.Ordering < artifacts.Count && Guid.TryParse(artifacts[failed.Ordering].AppId, out var fromManifest))
+        if (failed.Ordering < artifacts.Count && Guid.TryParse(artifacts[failed.Ordering]?.AppId, out var fromManifest))
         {
             blocked.Add(fromManifest);
         }
@@ -3404,9 +3620,9 @@ public sealed class DeliveryService
         var readable = blocked.Count > 0;
         foreach (var skipped in results.Where(r => r.Status == ProjectDeliveryResultStatus.Skipped && r.Ordering > failed.Ordering))
         {
-            if (!readable || skipped.Ordering >= artifacts.Count) { readable = false; break; }
+            if (!readable || skipped.Ordering >= artifacts.Count || artifacts[skipped.Ordering] is not { } skippedArtifact) { readable = false; break; }
             var bytes = await _db.OeProjectBuildArtifacts.AsNoTracking()
-                .Where(a => a.Id == artifacts[skipped.Ordering].Id)
+                .Where(a => a.Id == skippedArtifact.Id)
                 .Select(a => a.Content)
                 .FirstAsync(ct);
             var manifest = await Import.AppPackageReader.TryReadManifestAsync(bytes, ct);
@@ -3761,6 +3977,9 @@ public sealed record DeliveryAppRow(string AppName, string AppVersion, string St
 
     /// <summary>When this app reached its outcome.</summary>
     public DateTime? FinishedAt { get; init; }
+
+    /// <summary>A shared extension the build was compiled against, installed ahead of the build's own apps (#1871).</summary>
+    public bool IsSharedExtension { get; init; }
 }
 
 /// <summary>

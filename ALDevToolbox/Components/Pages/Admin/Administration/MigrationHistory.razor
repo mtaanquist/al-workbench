@@ -33,7 +33,7 @@
             <div class="u-row">
                 <span class="search mig__search">
                     <Icon Name="search" Width="15" Height="15" Css="search__icon" />
-                    <input type="search" class="input" placeholder="Search by customer, project or repository..."
+                    <input type="search" class="input" placeholder="Search by customer, shared extension, project or repository..."
                            aria-label="Search earlier migrations"
                            data-page-search aria-keyshortcuts="F3" title="Search earlier migrations (F3)"
                            value="@_search" @oninput="OnSearchInput" />
@@ -52,7 +52,7 @@
                 <div class="mig__scroll">
                     <table class="data-table">
                         <thead>
-                            <tr><th>When</th><th>Customer</th><th>From</th><th>Repository</th><th>Result</th></tr>
+                            <tr><th>When</th><th>Solution</th><th>From</th><th>Repository</th><th>Result</th></tr>
                         </thead>
                         <tbody>
                             @foreach (var row in Page.Rows)
@@ -67,6 +67,10 @@
                                         else
                                         {
                                             <span class="u-nowrap">@row.CustomerName</span>
+                                        }
+                                        @if (row.SharedExtension)
+                                        {
+                                            <StatusPill Tone="muted"><span>Shared extension</span></StatusPill>
                                         }
                                         @if (row.StartedBy is { } by)
                                         {

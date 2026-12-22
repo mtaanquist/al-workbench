@@ -17,7 +17,7 @@
             <h2 class="card__title">5. Create the repository</h2>
             <p class="card__sub">
                 Creates the repository in your GitHub organisation with the files shown above in a single commit,
-                and @(Clash is { CanJoin: true } ? "adds it to the existing solution" : "a new solution") for @Preview.CustomerName.
+                and @(Clash is { CanJoin: true } ? "adds it to the existing solution" : Preview.SharedExtension ? "a new shared extension solution" : "a new solution") for @Preview.CustomerName.
             </p>
         </div>
     </div>
@@ -119,12 +119,23 @@
                 </span>
             </Alert>
         }
+        else if (Clash is { OtherKind: true } other)
+        {
+            <Alert Tone="AlertTone.Warn">
+                <span>
+                    <a href="@SolutionLinks.Solution(other.Slug, other.Id)">@other.Name</a>
+                    @(Preview.SharedExtension
+                        ? " is a customer's solution, so a shared extension can't be added to it. Change the name above and preview again."
+                        : " is a shared extension, so a customer's repository can't be added to it. Change the customer name above and preview again.")
+                </span>
+            </Alert>
+        }
         else if (Clash is { } taken)
         {
             <Alert Tone="AlertTone.Warn">
                 <span>
                     A solution called <a href="@SolutionLinks.Solution(taken.Slug, taken.Id)">@taken.Name</a> already has a GitHub repository, so this would be refused.
-                    Change the customer name above and preview again, or remove that repository from the solution first.
+                    Change the @(Preview.SharedExtension ? "name" : "customer name") above and preview again, or remove that repository from the solution first.
                 </span>
             </Alert>
         }

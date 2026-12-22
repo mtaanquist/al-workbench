@@ -52,6 +52,7 @@ public sealed class ProjectDetailAccessTests : IAsyncDisposable
                 .AddInterceptors(_db.CommandTracker));
         _ctx.Services.AddScoped<ProjectAccess>();
         _ctx.Services.AddScoped<ArtifactService>();
+        _ctx.Services.AddScoped<SharedExtensionService>();
         _ctx.Services.AddScoped<ProjectService>();
         _ctx.Services.AddScoped(sp => _db.NewQuotaGuard(sp.GetRequiredService<ALDevToolbox.Data.AppDbContext>()));
         _db.AddRepositoryReadProbe(_ctx.Services);
@@ -462,6 +463,30 @@ public sealed class ProjectDetailAccessTests : IAsyncDisposable
             cut.FindAll(".settings__tabs button, .settings__tabs a")
                 .Select(t => t.TextContent.Trim())
                 .Should().Contain("Customer").And.NotContain("Access"));
+    }
+
+    [Fact]
+    public async Task A_shared_extension_has_no_customer_or_Business_Central_tab_and_no_private_choice()
+    {
+        var (projectId, _) = await SeedAsync();
+        await using (var seed = _db.NewContext())
+        {
+            await seed.OeProjects.Where(p => p.Id == projectId)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Kind, ProjectKind.SharedExtension));
+        }
+
+        var cut = _ctx.Render<ProjectDetail>(p => p.Add(c => c.SolutionId, projectId));
+
+        cut.WaitForAssertion(() =>
+            cut.FindAll(".settings__tabs button, .settings__tabs a")
+                .Select(t => t.TextContent.Trim())
+                .Should().Contain(new[] { "General", "Repositories", "Pipelines", "Symbols", "Access" })
+                .And.NotContain(new[] { "Customer", "Business Central", "Environments" }));
+        cut.Markup.Should().Contain("Shared extension");
+
+        await OpenAccessTabAsync(cut);
+        cut.FindAll(".module-card__title").Select(t => t.TextContent.Trim())
+            .Should().Contain(new[] { "Public", "View-only for everyone else" }).And.NotContain("Private");
     }
 
     [Fact]
