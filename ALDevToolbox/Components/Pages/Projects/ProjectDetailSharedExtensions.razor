@@ -1,5 +1,6 @@
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService SharedExtensions
 @using ALDevToolbox.Services.ObjectExplorer.Projects
+@implements IDisposable
 
 @*
     Which shared extensions a solution uses, or which solutions use a shared extension
@@ -31,9 +32,8 @@
             <div class="card__body">
                 <EmptyState Icon="package" Title="No solution uses it yet">
                     <Text>
-                        A solution shows up here once one of its builds uses this shared extension. Add it as a
-                        dependency in the extension's app.json, or pick it under Dependencies when you create a
-                        new workspace or extension.
+                        Add it when you create a workspace or extension, or add it to an extension's app.json.
+                        A solution is listed here after its next build.
                     </Text>
                 </EmptyState>
             </div>
@@ -62,7 +62,7 @@ else if (Uses is { Count: > 0 })
         <div class="form-sec__head">
             <h2 class="card__title">Shared extensions</h2>
         </div>
-        <p class="form-sec__cap">Built in their own solutions and installed ahead of this solution's apps when it is deployed.</p>
+        <p class="form-sec__cap">Built in their own solutions and installed with this solution's apps.</p>
         <div class="card card--flush">
             <div class="sub-rows sub-rows--plain">
                 @foreach (var row in Uses)
@@ -95,6 +95,13 @@ else if (Uses is { Count: > 0 })
 
     private List<SharedExtensionUse>? _rows;
     private int? _loadedFor;
+    private readonly CancellationTokenSource _gone = new();
+
+    public void Dispose()
+    {
+        _gone.Cancel();
+        _gone.Dispose();
+    }
 
     /// <summary>
     /// The "Used by" tab is the only thing on its tab, so it reads its own list, as the
@@ -104,6 +111,6 @@ else if (Uses is { Count: > 0 })
     {
         if (!UsedBy || _loadedFor == Id) return;
         _loadedFor = Id;
-        _rows = await SharedExtensions.ListUsedByAsync(Id);
+        _rows = await SharedExtensions.ListUsedByAsync(Id, _gone.Token);
     }
 }

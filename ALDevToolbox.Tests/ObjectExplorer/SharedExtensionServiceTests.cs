@@ -65,6 +65,20 @@ public sealed class SharedExtensionServiceTests : IDisposable
         (await NewService(ctx).ListUsesAsync(former)).Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task An_app_taken_from_another_customer_is_not_listed_as_a_shared_extension()
+    {
+        await using var ctx = _db.NewContext();
+        var other = await AddProjectAsync(ctx, "CRONUS Other Customer", ProjectKind.Customer);
+        var appId = Guid.NewGuid().ToString();
+        var (otherBuild, otherArtifact) = await AddBuildAsync(ctx, other, ProjectBuildStatus.Ready, DateTime.UtcNow.AddDays(-1), (appId, "CRONUS Profiles", "1.0.0.0"));
+        var user = await AddProjectAsync(ctx, "CRONUS Customer", ProjectKind.Customer);
+        var (userBuild, _) = await AddBuildAsync(ctx, user, ProjectBuildStatus.Ready, DateTime.UtcNow, (Guid.NewGuid().ToString(), "CRONUS Sales", "1.0.0.0"));
+        await LinkAsync(ctx, userBuild, other, otherBuild, otherArtifact, appId, "1.0.0.0");
+
+        (await NewService(ctx).ListUsesAsync(user)).Should().BeEmpty();
+    }
+
     private SharedExtensionService NewService(AppDbContext ctx) => new(ctx, new ProjectAccess(ctx, _db.OrgContext));
 
     private static async Task<int> AddProjectAsync(AppDbContext ctx, string name, ProjectKind kind)

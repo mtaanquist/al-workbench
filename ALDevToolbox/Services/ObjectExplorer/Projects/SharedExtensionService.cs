@@ -36,44 +36,63 @@ public sealed class SharedExtensionService
     /// </summary>
     public static async Task<List<SharedExtensionApp>> ReadAvailableAsync(AppDbContext db, CancellationToken ct)
     {
+        // Private is refused for a shared extension, and the resolver never takes another
+        // solution's Private build, so one is never offered either way.
         var shared = await db.OeProjects.AsNoTracking()
-            .Where(p => p.DeletedAt == null && p.Kind == ProjectKind.SharedExtension)
+            .Where(p => p.DeletedAt == null && p.Kind == ProjectKind.SharedExtension && p.Visibility != ProjectVisibility.Private)
             .Select(p => new { p.Id, p.Name })
             .ToListAsync(ct);
         if (shared.Count == 0) return [];
 
-        var ids = shared.Select(p => p.Id).ToList();
-        var newest = await NewestBuildsAsync(db, ids, ct);
+        var newest = await NewestBuildsAsync(db, shared.Select(p => p.Id).ToList(), ct);
         var buildIds = newest.Values.ToList();
         var artifacts = await db.OeProjectBuildArtifacts.AsNoTracking()
             .Where(a => buildIds.Contains(a.ProjectBuildId))
-            .OrderBy(a => a.Id)
-            .Select(a => new { a.Id, a.ProjectBuildId, a.AppId, a.AppName, a.AppVersion })
+            .OrderByDescending(a => a.ProjectBuild!.StartedAt).ThenByDescending(a => a.ProjectBuildId).ThenBy(a => a.Id)
+            .Select(a => new { a.Id, a.ProjectBuildId, a.AppId, a.AppName, a.AppVersion, a.ProjectBuild!.ReleaseId })
+            .ToListAsync(ct);
+        // The publisher, from the build's Object Explorer index where it has one, so the
+        // package itself is read only for a build that was never indexed.
+        var releaseIds = artifacts.Where(a => a.ReleaseId != null).Select(a => a.ReleaseId!.Value).Distinct().ToList();
+        var indexed = await db.OeModules.AsNoTracking()
+            .Where(m => releaseIds.Contains(m.ReleaseId))
+            .Select(m => new { m.ReleaseId, m.AppId, m.Publisher })
             .ToListAsync(ct);
 
+        var names = shared.ToDictionary(p => p.Id, p => p.Name);
+        var byBuild = newest.ToDictionary(kv => kv.Value, kv => kv.Key);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<SharedExtensionApp>();
-        foreach (var project in shared)
+        // Newest build first, so an app two shared extensions both build is offered once,
+        // from the newer one.
+        foreach (var artifact in artifacts)
         {
-            if (!newest.TryGetValue(project.Id, out var buildId)) continue;
-            foreach (var artifact in artifacts.Where(a => a.ProjectBuildId == buildId))
+            if (!Guid.TryParse(artifact.AppId, out var appGuid))
             {
-                // The publisher is only in the package. One small read per app, and only
-                // for the handful of shared extensions an organisation has.
-                var content = await db.OeProjectBuildArtifacts.AsNoTracking()
-                    .Where(a => a.Id == artifact.Id)
-                    .Select(a => a.Content)
-                    .FirstAsync(ct);
-                var manifest = await AppPackageReader.TryReadManifestAsync(content, ct);
-                var appId = manifest?.AppId.ToString() ?? artifact.AppId;
-                if (string.IsNullOrWhiteSpace(appId)) continue;
-                result.Add(new SharedExtensionApp(project.Id, project.Name, appId, artifact.AppName,
-                    manifest?.Publisher ?? string.Empty, artifact.AppVersion));
+                var manifest = await ReadManifestAsync(db, artifact.Id, ct);
+                if (manifest is null) continue;
+                appGuid = manifest.AppId;
             }
+            var publisher = indexed.FirstOrDefault(m => m.ReleaseId == artifact.ReleaseId && m.AppId == appGuid)?.Publisher;
+            if (string.IsNullOrWhiteSpace(publisher)) publisher = (await ReadManifestAsync(db, artifact.Id, ct))?.Publisher;
+            // An app.json dependency needs a publisher; an app that gives none can't be offered.
+            if (string.IsNullOrWhiteSpace(publisher) || !seen.Add(appGuid.ToString())) continue;
+            var projectId = byBuild[artifact.ProjectBuildId];
+            result.Add(new SharedExtensionApp(projectId, names[projectId], appGuid.ToString(), artifact.AppName, publisher, artifact.AppVersion));
         }
         return result
             .OrderBy(a => a.SolutionName, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(a => a.AppName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+    }
+
+    private static async Task<AppManifest?> ReadManifestAsync(AppDbContext db, int artifactId, CancellationToken ct)
+    {
+        var content = await db.OeProjectBuildArtifacts.AsNoTracking()
+            .Where(a => a.Id == artifactId)
+            .Select(a => a.Content)
+            .FirstAsync(ct);
+        return await AppPackageReader.TryReadManifestAsync(content, ct);
     }
 
     /// <summary>
@@ -114,7 +133,13 @@ public sealed class SharedExtensionService
     {
         if (!(await NewestBuildsAsync(_db, [projectId], ct)).TryGetValue(projectId, out var buildId)) return [];
         var rows = await _db.OeProjectBuildDependencies.AsNoTracking()
-            .Where(d => d.ProjectBuildId == buildId && d.SourceProjectId != null && d.SourceProjectId != projectId)
+            // Shared extensions only: a build can also take an app from another customer's
+            // solution, which is not what this list is about. A Private or deleted one is
+            // left out rather than named.
+            .Where(d => d.ProjectBuildId == buildId && d.SourceProjectId != null && d.SourceProjectId != projectId
+                && d.SourceProject!.Kind == ProjectKind.SharedExtension
+                && d.SourceProject.DeletedAt == null
+                && d.SourceProject.Visibility != ProjectVisibility.Private)
             .Select(d => new
             {
                 SourceId = d.SourceProjectId!.Value,
