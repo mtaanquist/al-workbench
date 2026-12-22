@@ -52,6 +52,18 @@ public static class RepositoryLinks
     }
 
     /// <summary>
+    /// "owner/name" for a GitHub repository URL, the form the GitHub API and the
+    /// repository picker name a repository by. Null for any other host, or a URL
+    /// that is not a repository's.
+    /// </summary>
+    public static string? GitHubFullName(RepositoryProvider provider, string? cloneUrl)
+    {
+        if (provider != RepositoryProvider.GitHub || WebUrl(provider, cloneUrl) is not { } web) return null;
+        var segments = new Uri(web).AbsolutePath.Trim('/').Split('/');
+        return segments.Length == 2 ? $"{segments[0]}/{segments[1]}" : null;
+    }
+
+    /// <summary>
     /// VS Code's documented URL handler for cloning: it opens VS Code, asks
     /// where to put the repository, and clones it there. The clone URL is a
     /// query-string value, so it is escaped rather than pasted in - its own

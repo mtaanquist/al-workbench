@@ -1,0 +1,164 @@
+@*
+    Adds a test app beside each extension in one of the solution's GitHub
+    repositories, as a pull request (#1888). Named user: a BC consultant whose
+    customer solution has grown without tests and who now wants one test app per
+    extension to start writing them in. The dialog shows what the pull request
+    will hold before anything is written, and why an extension is left out, so
+    nothing about the result is a surprise on GitHub. The layout rules are
+    TestAppScaffolder's; see .design/generation-engine.md, "Test apps".
+*@
+@using ALDevToolbox.Domain.ValueObjects
+@using ALDevToolbox.Services.Generation
+@using ALDevToolbox.Services.GitHub
+@implements IDisposable
+@inject GitHubExtensionDeliveryService Delivery
+@inject ILogger<AddTestAppsDialog> Logger
+
+<ConfirmDialog @ref="_confirm"
+               Wide="true"
+               Title="Add test apps"
+               Message="@Intro"
+               ConfirmLabel="@ConfirmLabel"
+               ConfirmButtonClass="btn--primary"
+               ConfirmIcon="git-pull-request"
+               HeadIcon="flask-conical"
+               ConfirmDisabled="@(_plan is null || _plan.ToAdd.Count == 0)"
+               WorkingContent="@Working">
+    @if (_problem is not null)
+    {
+        <Alert Tone="AlertTone.Danger">@_problem</Alert>
+    }
+    else if (_plan is null)
+    {
+        <LoadingBlock Text="Reading the repository's extensions..." />
+    }
+    else if (_plan.Proposals.Count == 0)
+    {
+        <EmptyState Title="No extensions found" Quiet="true">
+            <Text>This repository has no extensions outside its test folders, so there is nothing to add test apps to.</Text>
+        </EmptyState>
+    }
+    else
+    {
+        <ul class="tests-plan">
+            @foreach (var p in _plan.Proposals.OrderBy(p => p.IsSkipped))
+            {
+                <li class="tests-plan__row @(p.IsSkipped ? "is-skipped" : "")">
+                    <Icon Name="@(p.IsSkipped ? "minus" : "plus")" Width="14" Height="14" />
+                    <span class="tests-plan__text">
+                        <span class="tests-plan__name">@p.ExtensionName</span>
+                        <span class="tests-plan__muted">@(p.SkipReason ?? $"Gets {p.TestName} in {p.TestFolder}/, object IDs {p.IdRangeFrom}-{p.IdRangeTo}")</span>
+                    </span>
+                </li>
+            }
+        </ul>
+        @if (_plan.ToAdd.Count > 0)
+        {
+            <p class="tests-plan__note">
+                Each test app depends on its extension and what that extension depends on, comes with an
+                example test, and is added to the workspace file.
+            </p>
+            @if (_plan.ToAdd.Where(p => p.CoversTestRange).Select(p => p.ExtensionName).ToList() is { Count: > 0 } covering)
+            {
+                <p class="tests-plan__note">
+                    @string.Join(", ", covering) @(covering.Count == 1 ? "declares" : "declare") object IDs that
+                    include @TestApps.IdRangeFrom-@TestApps.IdRangeTo. Check none of @(covering.Count == 1 ? "its" : "their") objects use those IDs.
+                </p>
+            }
+        }
+    }
+</ConfirmDialog>
+
+@code {
+    private ConfirmDialog? _confirm;
+    private GitHubTestAppPlan? _plan;
+    private string? _problem;
+    private readonly CancellationTokenSource _cts = new();
+
+    /// <summary>The repository, as "owner/name". The dialog opens for it as soon as it renders.</summary>
+    [Parameter, EditorRequired] public string Repository { get; set; } = string.Empty;
+
+    /// <summary>Raised with the pull request once it is open.</summary>
+    [Parameter] public EventCallback<GitHubTestAppDelivery> OnOpened { get; set; }
+
+    /// <summary>Raised when the dialog has closed, whatever happened in it.</summary>
+    [Parameter] public EventCallback OnClosed { get; set; }
+
+    private string Intro => $"Opens a pull request on {Repository} with a test app beside each extension that has none.";
+
+    private string ConfirmLabel => _plan?.ToAdd.Count switch
+    {
+        null or 0 => "Open pull request",
+        1 => "Open pull request with 1 test app",
+        _ => $"Open pull request with {_plan.ToAdd.Count} test apps",
+    };
+
+    private RenderFragment Working => @<LoadingBlock Text="Opening the pull request..." />;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        var ct = _cts.Token;
+        try
+        {
+            var answer = _confirm!.OpenAsync();
+            try
+            {
+                _plan = await Delivery.PlanTestAppsAsync(Repository, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _problem = Describe(ex);
+            }
+            StateHasChanged();
+
+            // A refusal after the yes is shown in the dialog again, with nothing left to
+            // confirm, so the loop ends at the person's Cancel.
+            while (await answer)
+            {
+                try
+                {
+                    var delivery = await Delivery.AddTestAppsAsync(Repository, ct);
+                    _confirm.Close();
+                    await OnOpened.InvokeAsync(delivery);
+                    break;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _confirm.Close();
+                    _problem = Describe(ex);
+                    _plan = null;
+                    answer = _confirm.OpenAsync();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The page went away.
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested) await OnClosed.InvokeAsync();
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+
+    private string Describe(Exception ex)
+    {
+        switch (ex)
+        {
+            case PlanValidationException refusal:
+                return string.Join(" ", refusal.Errors.Values);
+            case GitHubApiException github:
+                return $"GitHub didn't accept the request: {github.Message}";
+            default:
+                Logger.LogError(ex, "Adding test apps to {Repository} failed.", Repository);
+                return "Something went wrong talking to GitHub. Try again in a moment.";
+        }
+    }
+}

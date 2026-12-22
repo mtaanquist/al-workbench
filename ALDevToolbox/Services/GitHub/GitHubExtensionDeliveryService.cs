@@ -1,6 +1,8 @@
 using System.IO.Compression;
+using System.Text;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.Generation;
+using ALDevToolbox.Services.ObjectExplorer.Import;
 
 namespace ALDevToolbox.Services.GitHub;
 
@@ -24,6 +26,17 @@ public sealed record GitHubExtensionDelivery(
     int FileCount,
     string ArchiveFileName,
     byte[] Archive);
+
+/// <summary>What adding test apps to a repository would do, extension by extension (#1888).</summary>
+public sealed record GitHubTestAppPlan(GitHubRepositorySummary Repository, IReadOnlyList<TestAppProposal> Proposals)
+{
+    /// <summary>The extensions that get a test app.</summary>
+    public IReadOnlyList<TestAppProposal> ToAdd => Proposals.Where(p => !p.IsSkipped).ToList();
+}
+
+/// <summary>The pull request that adds test apps, and what it holds (#1888).</summary>
+public sealed record GitHubTestAppDelivery(
+    GitHubRepositorySummary Repository, GitHubPullRequest PullRequest, IReadOnlyList<TestAppProposal> Proposals);
 
 /// <summary>
 /// Adds a freshly generated extension to an existing repository as a pull
@@ -129,41 +142,7 @@ public sealed class GitHubExtensionDeliveryService
         var planErrors = await _generation.ValidateExtensionAsync(plan, ct: ct);
         if (planErrors.Count > 0) throw new PlanValidationException(planErrors.ToDictionary(e => e.Key, e => e.Value));
 
-        // Why-not first, so the answer names the thing the caller can change.
-        // Resolving a repository would refuse all four of these identically,
-        // and "that is not a repository we can offer you" is a poor way to say
-        // "you have not connected your GitHub account".
-        var access = await _repositories.GetAccessAsync(ct);
-        if (!access.IsReady) throw Refuse(access.Readiness switch
-        {
-            GitHubRepositoryReadiness.NotConfigured =>
-                "GitHub is not set up on this server yet, so nothing can be added to a repository. "
-                + "Ask whoever runs AL Workbench to set it up.",
-            GitHubRepositoryReadiness.NotConnected =>
-                "Your organisation has not connected a GitHub organisation yet, so there is nowhere to "
-                + "add this. An administrator connects one under Administration -> Repositories.",
-            GitHubRepositoryReadiness.LinkNeedsRepair =>
-                "Your GitHub account is no longer connected to the workbench. Connect it again on your "
-                + "account page under Repository access, then try this again.",
-            _ =>
-                "Connect your own GitHub account first, on your account page under Repository access. "
-                + "The extension is added in your name, so the workbench needs your GitHub account to do it.",
-        });
-
-        var repo = await _repositories.ResolveAsync(repoFullName, ct)
-            ?? throw Refuse(
-                "That repository is not one the workbench can offer you. Pick one from the list, "
-                + "or ask an owner of your GitHub organisation to give you access to it.");
-
-        var token = await _access.ResolveUserTokenAsync(userId, ct)
-            ?? throw Refuse(
-                "Connect your own GitHub account first, on your account page under Repository access. "
-                + "The extension is added in your name, so the workbench needs your GitHub account to do it.");
-
-        var baseSha = await _github.GetBranchHeadShaAsync(token, repo.Owner, repo.Name, repo.DefaultBranch, ct)
-            ?? throw Refuse(
-                $"'{repo.FullName}' has no commits on {repo.DefaultBranch} yet, so there is nothing to open a "
-                + "pull request against. Push something to it first, then come back.");
+        var (repo, token, baseSha) = await OpenForWriteAsync(repoFullName, ct);
 
         sibling = await ReadSavedWorkspaceAsync(token, repo, ct) ?? sibling;
         if (sibling is not null)
@@ -261,6 +240,312 @@ public sealed class GitHubExtensionDeliveryService
     }
 
     /// <summary>
+    /// What <see cref="AddTestAppsAsync"/> would do to <paramref name="repoFullName"/>:
+    /// one entry per extension, with the test app it would get or why it gets none.
+    /// Reads only, so a page can show it before anything is written.
+    /// </summary>
+    /// <exception cref="PlanValidationException">The repository cannot be read or written by this person.</exception>
+    public async Task<GitHubTestAppPlan> PlanTestAppsAsync(string repoFullName, CancellationToken ct = default)
+    {
+        var (repo, token, baseSha) = await OpenForWriteAsync(repoFullName, ct);
+        var layout = await ReadTestAppLayoutAsync(repo, token, baseSha, ct);
+        return new GitHubTestAppPlan(repo, layout.Proposals);
+    }
+
+    /// <summary>
+    /// Opens a pull request that puts a test app beside every extension in
+    /// <paramref name="repoFullName"/> that has none (#1888): its <c>app.json</c>, made
+    /// from the extension's own, and the organisation's "every test app" files. The
+    /// workspace file and the saved settings, where the repository has them, list the
+    /// new folders too. Like <see cref="AddExtensionAsync"/>, it goes on a branch of its
+    /// own in the person's name, so nothing lands without review.
+    /// </summary>
+    /// <exception cref="PlanValidationException">
+    /// On <c>GitHubRepository</c>: the repository cannot be written, or no extension in it can get a test app.
+    /// </exception>
+    /// <exception cref="GitHubApiException">GitHub refused one of the calls that make up the commit.</exception>
+    public async Task<GitHubTestAppDelivery> AddTestAppsAsync(string repoFullName, CancellationToken ct = default)
+    {
+        var userId = RequireUserId();
+        var (repo, token, baseSha) = await OpenForWriteAsync(repoFullName, ct);
+        var layout = await ReadTestAppLayoutAsync(repo, token, baseSha, ct);
+        var toAdd = layout.Proposals.Where(p => !p.IsSkipped).ToList();
+        if (toAdd.Count == 0)
+        {
+            throw Refuse(layout.Proposals.Count == 0
+                ? $"'{repo.FullName}' has no extensions to add test apps to."
+                : "No extension in this repository can get a test app: "
+                    + string.Join(" ", layout.Proposals.Select(p => $"{p.ExtensionName}: {p.SkipReason}")));
+        }
+
+        var files = new List<GitHubCommitFile>();
+        var identities = new List<WorkspaceExtensionIdentity>();
+        foreach (var proposal in toAdd)
+        {
+            var id = Guid.NewGuid();
+            var appJson = TestAppScaffolder.BuildAppJson(layout.Manifests[proposal.ExtensionFolder], proposal, id);
+            files.Add(new GitHubCommitFile($"{proposal.TestFolder}/{AppJsonManifestParser.FileName}", Encoding.UTF8.GetBytes(appJson)));
+            foreach (var (path, content) in await _generation.RenderTestAppFilesAsync(appJson, layout.Saved?.Workspace?.TemplateKey, ct))
+            {
+                files.Add(new GitHubCommitFile($"{proposal.TestFolder}/{path}", Encoding.UTF8.GetBytes(content)));
+            }
+            var publisher = System.Text.Json.Nodes.JsonNode.Parse(appJson)!["publisher"]?.ToString() ?? string.Empty;
+            identities.Add(new WorkspaceExtensionIdentity(
+                WorkspaceExtensionIdentity.TestKind, null, id, proposal.TestName!, proposal.TestFolder!, publisher,
+                proposal.IdRangeFrom, proposal.IdRangeTo));
+        }
+
+        var (codeWorkspace, leftAlone) = await AddToCodeWorkspaceAsync(repo, token, baseSha, layout, toAdd, ct);
+        if (codeWorkspace is not null) files.Add(codeWorkspace);
+        if (layout.Saved?.Workspace is { } savedPlan)
+        {
+            var toml = _configs.BuildWorkspace(
+                savedPlan, [.. layout.Saved.Extensions, .. identities], layout.Saved.CodeWorkspaceFileName);
+            files.Add(new GitHubCommitFile(WorkspaceConfigService.FileName, Encoding.UTF8.GetBytes(toml)));
+        }
+
+        var blobs = new List<(string Path, string BlobSha)>(files.Count);
+        foreach (var file in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            blobs.Add((file.Path, await _github.CreateBlobAsync(token, repo.Owner, repo.Name, file.Content, ct)));
+        }
+        var baseTree = await _github.GetCommitTreeShaAsync(token, repo.Owner, repo.Name, baseSha, ct);
+        var tree = await _github.CreateTreeAsync(token, repo.Owner, repo.Name, baseTree, blobs, ct);
+        var title = toAdd.Count == 1 ? $"Add {toAdd[0].TestName}" : "Add test apps";
+        var commit = await _github.CreateCommitAsync(token, repo.Owner, repo.Name, title, tree, baseSha, ct: ct);
+        var branch = await CreateBranchAsync(token, repo, "test-apps", commit, ct);
+        var pullRequest = await _github.CreatePullRequestAsync(
+            token, repo.Owner, repo.Name,
+            title: title,
+            head: branch,
+            baseBranch: repo.DefaultBranch,
+            body: BuildTestAppsBody(layout.Proposals, codeWorkspace?.Path, leftAlone, layout.Saved?.Workspace is not null),
+            ct);
+
+        _logger.LogInformation(
+            "User {UserId} added {TestAppCount} test apps to {RepoFullName} on branch {Branch} as pull request #{PullRequestNumber}.",
+            userId, toAdd.Count, repo.FullName, branch, pullRequest.Number);
+        return new GitHubTestAppDelivery(repo, pullRequest, layout.Proposals);
+    }
+
+    private sealed record TestAppLayout(
+        IReadOnlyList<GitHubTreeEntry> Tree,
+        IReadOnlyDictionary<string, string> Manifests,
+        WorkspaceConfigImport? Saved,
+        IReadOnlyList<TestAppProposal> Proposals);
+
+    /// <summary>
+    /// Every <c>app.json</c> in the repository, its saved settings if it has them,
+    /// and what <see cref="TestAppScaffolder"/> makes of them. The whole tree is read,
+    /// not just the top two levels, because a test app already there may sit deeper
+    /// than the extension it tests.
+    /// </summary>
+    /// <remarks>
+    /// Everything is read at <paramref name="baseSha"/>, the commit the pull request
+    /// branches from, so a push in the meantime cannot make the plan describe one
+    /// commit and the change land on another.
+    /// </remarks>
+    private async Task<TestAppLayout> ReadTestAppLayoutAsync(
+        GitHubRepositorySummary repo, string token, string baseSha, CancellationToken ct)
+    {
+        var tree = await _github.ListTreeAsync(token, repo.Owner, repo.Name, baseSha, ct);
+        if (tree.Truncated)
+        {
+            throw Refuse(
+                $"'{repo.FullName}' has more files than GitHub lists in one go, so its extensions can't all be found. "
+                + "Add the test apps in your editor instead.");
+        }
+
+        var manifests = new List<RepositoryManifest>();
+        foreach (var entry in tree.Entries)
+        {
+            if (entry.Type != "blob") continue;
+            var segments = entry.Path.Split('/');
+            if (!string.Equals(segments[^1], AppJsonManifestParser.FileName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (segments[..^1].Any(AppJsonManifestParser.IsExcludedSegment)) continue;
+            var file = await _github.GetFileAsync(token, repo.Owner, repo.Name, entry.Path, baseSha, ct);
+            if (file is not null) manifests.Add(new RepositoryManifest(entry.Path, file.Text));
+        }
+
+        WorkspaceConfigImport? saved = null;
+        if (tree.Entries.Any(e => e.Path == WorkspaceConfigService.FileName))
+        {
+            var file = await _github.GetFileAsync(
+                token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, baseSha, ct);
+            try
+            {
+                saved = file is null ? null : await _configs.ParseAsync(file.Text, ct);
+            }
+            catch (PlanValidationException ex)
+            {
+                // The test apps do not need the settings; they only keep the next
+                // extension off their ids. Left as they are, and the ids are still
+                // reserved by the test apps' own app.json.
+                _logger.LogWarning(
+                    "The saved config in {RepoFullName} could not be read, so it is left as it is: {Errors}",
+                    repo.FullName, string.Join("; ", ex.Errors.Select(e => $"{e.Key}: {e.Value}")));
+            }
+        }
+
+        var proposals = TestAppScaffolder.Propose(
+            manifests,
+            tree.Entries.Select(e => e.Path).ToList(),
+            await _generation.GetFolderStyleAsync(ct),
+            saved?.Extensions.Select(e => (e.IdRangeFrom, e.IdRangeTo)) ?? []);
+        // Git paths are case-sensitive, so two folders differing only in case are two extensions.
+        var byFolder = manifests.ToDictionary(
+            m => m.Path.Contains('/') ? m.Path[..m.Path.LastIndexOf('/')] : string.Empty,
+            m => m.Text,
+            StringComparer.Ordinal);
+        return new TestAppLayout(tree.Entries, byFolder, saved?.Kind == WorkspaceConfigService.WorkspaceKind ? saved : null, proposals);
+    }
+
+    /// <summary>
+    /// The workspace file with each test app's folder listed after its extension's,
+    /// so the pair opens together. No file when the repository has no single workspace
+    /// file at its root. One with comments in it, or that can't be read as JSON, is left
+    /// alone and named back, so the pull request can say to add the folders by hand.
+    /// </summary>
+    private async Task<(GitHubCommitFile? File, string? LeftAlone)> AddToCodeWorkspaceAsync(
+        GitHubRepositorySummary repo, string token, string baseSha, TestAppLayout layout, IReadOnlyList<TestAppProposal> added,
+        CancellationToken ct)
+    {
+        var atRoot = layout.Tree
+            .Where(e => e.Type == "blob" && !e.Path.Contains('/')
+                && e.Path.EndsWith(".code-workspace", StringComparison.OrdinalIgnoreCase))
+            .Select(e => e.Path)
+            .ToList();
+        var name = layout.Saved?.CodeWorkspaceFileName is { } saved && atRoot.Contains(saved) ? saved
+            : atRoot.Count == 1 ? atRoot[0]
+            : null;
+        if (name is null) return (null, null);
+
+        var file = await _github.GetFileAsync(token, repo.Owner, repo.Name, name, baseSha, ct);
+        if (file is null) return (null, null);
+        System.Text.Json.Nodes.JsonObject? json;
+        try
+        {
+            // Strict: a file with comments in it is left as it is rather than rewritten
+            // without them, and the pull request says to add the folders by hand.
+            json = System.Text.Json.Nodes.JsonNode.Parse(file.Text, documentOptions: new System.Text.Json.JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+            }) as System.Text.Json.Nodes.JsonObject;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return (null, name);
+        }
+        if (json?["folders"] is not System.Text.Json.Nodes.JsonArray folders) return (null, name);
+
+        static string Normalise(string? path) => (path ?? string.Empty).Replace('\\', '/').TrimStart('.', '/').TrimEnd('/');
+        foreach (var proposal in added)
+        {
+            var index = -1;
+            for (var i = 0; i < folders.Count; i++)
+            {
+                if (folders[i] is System.Text.Json.Nodes.JsonObject folder
+                    && string.Equals(Normalise(folder["path"]?.ToString()), proposal.ExtensionFolder, StringComparison.OrdinalIgnoreCase))
+                {
+                    index = i;
+                }
+            }
+            var entry = new System.Text.Json.Nodes.JsonObject { ["path"] = proposal.TestFolder };
+            if (index < 0) folders.Add(entry);
+            else folders.Insert(index + 1, entry);
+        }
+        var text = json.ToJsonString(TestAppScaffolder.WriteOptions) + "\n";
+        return (new GitHubCommitFile(name, Encoding.UTF8.GetBytes(text)), null);
+    }
+
+    /// <summary>The test apps pull request's description: what it adds, what it left out, and the one step after merging.</summary>
+    private static string BuildTestAppsBody(
+        IReadOnlyList<TestAppProposal> proposals, string? codeWorkspace, string? codeWorkspaceLeftAlone, bool savedSettings)
+    {
+        var lines = new List<string> { "Adds a test app beside each extension:" };
+        lines.Add(string.Join("\n", proposals.Where(p => !p.IsSkipped).Select(p =>
+            $"- **{p.TestName}** in `{p.TestFolder}/`, object IDs {p.IdRangeFrom}-{p.IdRangeTo}, testing {p.ExtensionName}")));
+        var covering = proposals.Where(p => p.CoversTestRange).Select(p => p.ExtensionName).ToList();
+        if (covering.Count > 0)
+        {
+            lines.Add($"{string.Join(", ", covering)} declare{(covering.Count == 1 ? "s" : "")} object IDs that include "
+                + $"{TestApps.IdRangeFrom}-{TestApps.IdRangeTo}, where test apps take theirs. Check none of "
+                + $"{(covering.Count == 1 ? "its" : "their")} objects use those IDs; if one does, the test build reports it.");
+        }
+        if (proposals.Any(p => p.IsSkipped))
+        {
+            lines.Add("Left out:\n" + string.Join("\n", proposals.Where(p => p.IsSkipped).Select(p =>
+                $"- {p.ExtensionName} (`{(p.ExtensionFolder.Length == 0 ? "/" : p.ExtensionFolder + "/")}`): {p.SkipReason}")));
+        }
+        lines.Add("Each test app depends on its extension, on what that extension depends on, and on "
+            + "Microsoft's Library Assert and Any. Add the other extensions a test needs to its app.json.");
+        if (codeWorkspace is not null)
+        {
+            lines.Add($"`{codeWorkspace}` lists the new folders, so they open with the rest of the workspace.");
+        }
+        if (codeWorkspaceLeftAlone is not null)
+        {
+            lines.Add($"`{codeWorkspaceLeftAlone}` has comments or a shape AL Workbench doesn't rewrite, so it is left as it is. "
+                + "Add the new folders to it yourself.");
+        }
+        if (savedSettings)
+        {
+            lines.Add($"`{WorkspaceConfigService.FileName}` lists them too, so the next extension added here keeps off their object IDs.");
+        }
+        lines.Add("Builds don't compile test apps until **Compile test apps too** is turned on in the solution's build pipeline settings in AL Workbench.");
+        lines.Add("Generated by AL Workbench.");
+        return string.Join("\n\n", lines);
+    }
+
+    /// <summary>
+    /// The repository, the person's own token for it and the commit its default
+    /// branch is on - everything a pull request from this service starts from - or
+    /// a refusal on <c>GitHubRepository</c> that says what to fix.
+    /// </summary>
+    private async Task<(GitHubRepositorySummary Repo, string Token, string BaseSha)> OpenForWriteAsync(
+        string repoFullName, CancellationToken ct)
+    {
+        var userId = RequireUserId();
+        // Why-not first, so the answer names the thing the caller can change.
+        // Resolving a repository would refuse all four of these identically,
+        // and "that is not a repository we can offer you" is a poor way to say
+        // "you have not connected your GitHub account".
+        var access = await _repositories.GetAccessAsync(ct);
+        if (!access.IsReady) throw Refuse(access.Readiness switch
+        {
+            GitHubRepositoryReadiness.NotConfigured =>
+                "GitHub is not set up on this server yet, so nothing can be added to a repository. "
+                + "Ask whoever runs AL Workbench to set it up.",
+            GitHubRepositoryReadiness.NotConnected =>
+                "Your organisation has not connected a GitHub organisation yet, so there is nowhere to "
+                + "add this. An administrator connects one under Administration → Repositories.",
+            GitHubRepositoryReadiness.LinkNeedsRepair =>
+                "Your GitHub account is no longer connected to the workbench. Connect it again on your "
+                + "account page under Repository access, then try this again.",
+            _ =>
+                "Connect your own GitHub account first, on your account page under Repository access. "
+                + "Changes are made in your name, so the workbench needs your GitHub account to make them.",
+        });
+
+        var repo = await _repositories.ResolveAsync(repoFullName, ct)
+            ?? throw Refuse(
+                "That repository is not one the workbench can offer you. Pick one from the list, "
+                + "or ask an owner of your GitHub organisation to give you access to it.");
+
+        var token = await _access.ResolveUserTokenAsync(userId, ct)
+            ?? throw Refuse(
+                "Connect your own GitHub account first, on your account page under Repository access. "
+                + "Changes are made in your name, so the workbench needs your GitHub account to make them.");
+
+        var baseSha = await _github.GetBranchHeadShaAsync(token, repo.Owner, repo.Name, repo.DefaultBranch, ct)
+            ?? throw Refuse(
+                $"'{repo.FullName}' has no commits on {repo.DefaultBranch} yet, so there is nothing to open a "
+                + "pull request against. Push something to it first, then come back.");
+        return (repo, token, baseSha);
+    }
+
+    /// <summary>
     /// The solution a repository holds, read from the settings the workbench
     /// saved at its root - the same file picking the repository on the page
     /// fills the form from. Null when there is no such file, when it describes
@@ -351,7 +636,7 @@ public sealed class GitHubExtensionDeliveryService
 
         throw Refuse(
             $"'{repo.FullName}' already has branches named {baseName} through {baseName}-{MaxBranchAttempts}. "
-            + "Tidy those up on GitHub, or give this extension a different name.");
+            + "Delete the old ones on GitHub, then try again.");
     }
 
     /// <summary>The pull request's description: what it adds, and where it came from.</summary>

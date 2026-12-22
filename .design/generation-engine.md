@@ -394,6 +394,17 @@ New Workspace's **Create a test app for each extension** (`ProjectPlan.CreateTes
 - **Files.** The template's per-extension files (so `app.json`), plus the organisation's files with scope `EveryTestApp`, which no template opts into: asking for test apps is the opt-in. The platform seeds one, `src/ExampleTest.Codeunit.al`, a passing test that shows the Library Assert and Any shape, numbered `{{id_range_from}}`.
 - **Identity.** Each test app is recorded in `workspace.aldt.toml` with kind `test`.
 
+### Adding test apps to an existing repository
+
+A GitHub repository on a solution's Repositories tab can get test apps later, as one pull request in the person's name (#1888, `GitHubExtensionDeliveryService.AddTestAppsAsync`, laid out by `TestAppScaffolder`). The dialog shows the plan before anything is written.
+
+- **What counts.** Every `app.json` in the repository outside `.alpackages` and the like. One that depends on a Microsoft test library, or sits in a test folder, is a test app; an extension one of them depends on already has its test app and is left alone.
+- **Left out, with the reason shown:** an extension at the repository root (its test app would be compiled into it), one whose test folder name is taken by a folder, file or submodule, one with no application version, and an unreadable `app.json`.
+- **app.json.** The extension's own, so the test app targets the same Business Central, runtime and features, with a new id, name and id range; what describes the product to a customer (brief, description, screenshots, help and privacy links) and its telemetry keys are dropped, and so is a logo inside the extension's folder. Dependencies as above.
+- **Object ids.** Slices of `60000..69999`: 1,000 each while ten fit, an even share in hundreds when more do, skipping every range an `app.json` (`idRanges` and `idRange`) or the saved settings already hold. A declared range that takes in the whole test range, such as 50000-99999, is not stepped around, since it would leave no ids at all: the extension still gets its test app, and the pull request asks for a check that none of its objects use those ids (decided 2026-12-22).
+- **One commit.** The tree and every file are read at the commit the pull request branches from.
+- **Files and records.** The organisation's `EveryTestApp` files, rendered for each test app (the affix from the saved settings' template, if any); the root `.code-workspace` lists each test folder after its extension's; `workspace.aldt.toml`, where it parses, records the test apps with kind `test`.
+
 ## Error handling
 
 - Invalid `ProjectPlan` (validation failed) → throw `PlanValidationException` with a dictionary of field-keyed errors. The page catches this and renders inline next to the offending field.

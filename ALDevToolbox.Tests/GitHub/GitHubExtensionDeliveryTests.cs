@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Security.Cryptography;
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
@@ -11,6 +12,7 @@ using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
 using ALDevToolbox.Services.Generation;
 using ALDevToolbox.Services.Operations;
+using ALDevToolbox.Services.Organizations;
 
 namespace ALDevToolbox.Tests.GitHub;
 
@@ -474,6 +476,138 @@ public sealed class GitHubExtensionDeliveryTests : IDisposable
             codeWorkspaceFile);
 
     // --- helpers ------------------------------------------------------------
+
+    [Fact]
+    public async Task Test_apps_are_added_beside_the_extensions_that_have_none_in_one_pull_request()
+    {
+        await ReadyAsync();
+        await using (var seed = _db.NewContext())
+        {
+            if (!await seed.OrganizationFiles.AnyAsync(f => f.Path == PlatformOrganizationFiles.ExampleTestPath))
+            {
+                seed.OrganizationFiles.Add(new OrganizationFile
+                {
+                    OrganizationId = TestDb.DefaultOrgId, Path = PlatformOrganizationFiles.ExampleTestPath,
+                    Content = PlatformOrganizationFiles.DefaultExampleTestContent, MustacheEnabled = true,
+                    Scope = OrganizationFileScope.EveryTestApp, Ordering = 1, UpdatedAt = DateTime.UtcNow,
+                });
+                await seed.SaveChangesAsync();
+            }
+        }
+        const string coreId = "11111111-1111-1111-1111-111111111111";
+        const string warehouseId = "22222222-2222-2222-2222-222222222222";
+        static string App(string id, string name, int from, string deps = "") =>
+            $"{{\"id\":\"{id}\",\"name\":\"{name}\",\"publisher\":\"CRONUS\",\"version\":\"1.0.0.0\","
+            + $"\"application\":\"26.0.0.0\",\"idRanges\":[{{\"from\":{from},\"to\":{from + 999}}}],\"dependencies\":[{deps}]}}";
+        var files = new Dictionary<string, string>
+        {
+            ["Core/app.json"] = App(coreId, "CRONUS Core", 50000),
+            ["Warehouse/app.json"] = App(warehouseId, "CRONUS Warehouse", 51000),
+            ["Warehouse Tests/app.json"] = App(Guid.NewGuid().ToString(), "CRONUS Warehouse Tests", 60000,
+                $"{{\"id\":\"{warehouseId}\",\"name\":\"CRONUS Warehouse\",\"publisher\":\"CRONUS\",\"version\":\"1.0.0.0\"}}"),
+            ["CRONUS.code-workspace"] = "{ \"folders\": [ { \"path\": \"Core\" }, { \"path\": \"Warehouse\" } ] }",
+        };
+        var api = WritableApi().On(HttpMethod.Get, $"/repos/{Repo}/git/trees/{BaseSha}", HttpStatusCode.OK,
+            "{\"sha\":\"base-tree-sha\",\"truncated\":false,\"tree\":["
+            + string.Join(',', files.Keys.Select(k => $"{{\"path\":\"{k}\",\"type\":\"blob\",\"sha\":\"x\"}}")) + "]}");
+        foreach (var (path, text) in files)
+        {
+            api.On(HttpMethod.Get, $"/repos/{Repo}/contents/{Uri.EscapeDataString(path).Replace("%2F", "/")}",
+                HttpStatusCode.OK, FakeGitHubApi.FileContentsJson(path, text));
+        }
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var plan = await service.PlanTestAppsAsync(Repo);
+        plan.ToAdd.Select(p => p.TestFolder).Should().Equal("CoreTests");
+        api.Calls.Should().NotContain(c => c.StartsWith("POST", StringComparison.Ordinal), "a plan only reads");
+
+        var delivery = await service.AddTestAppsAsync(Repo);
+
+        delivery.PullRequest.HeadBranch.Should().Be("aldt/add-test-apps");
+        var tree = BodyOf(api, "POST", "/git/trees");
+        tree.Should().Contain("CoreTests/app.json").And.Contain("CoreTests/src/ExampleTest.Codeunit.al")
+            .And.Contain("CRONUS.code-workspace").And.NotContain("WarehouseTests");
+        var blobs = api.Bodies.Where(b => b.Call.Contains("/git/blobs"))
+            .Select(b => Encoding.UTF8.GetString(Convert.FromBase64String(
+                System.Text.Json.JsonDocument.Parse(b.Body).RootElement.GetProperty("content").GetString()!)))
+            .ToList();
+        blobs.Should().Contain(b => b.Contains("\"CRONUS Core Tests\"") && b.Contains("\"from\": 61000"),
+            "60000-60999 is the existing test app's");
+        var workspace = blobs.Single(b => b.Contains("\"folders\""));
+        workspace.IndexOf("CoreTests", StringComparison.Ordinal).Should().BeGreaterThan(workspace.IndexOf("\"Core\"", StringComparison.Ordinal))
+            .And.BeLessThan(workspace.IndexOf("Warehouse", StringComparison.Ordinal), "the test app opens next to its extension");
+        var pull = BodyOf(api, "POST", "/pulls");
+        pull.Should().Contain("Left out").And.Contain("already has a test app").And.Contain("Compile test apps too");
+    }
+
+    [Fact]
+    public async Task A_workspace_file_with_comments_is_left_alone_and_names_keep_their_letters()
+    {
+        await ReadyAsync();
+        await using (var seed = _db.NewContext())
+        {
+            if (!await seed.OrganizationFiles.AnyAsync(f => f.Path == PlatformOrganizationFiles.ExampleTestPath))
+            {
+                seed.OrganizationFiles.Add(new OrganizationFile
+                {
+                    OrganizationId = TestDb.DefaultOrgId, Path = PlatformOrganizationFiles.ExampleTestPath,
+                    Content = PlatformOrganizationFiles.DefaultExampleTestContent, MustacheEnabled = true,
+                    Scope = OrganizationFileScope.EveryTestApp, Ordering = 1, UpdatedAt = DateTime.UtcNow,
+                });
+                await seed.SaveChangesAsync();
+            }
+        }
+        const string coreId = "11111111-1111-1111-1111-111111111111";
+        const string warehouseId = "22222222-2222-2222-2222-222222222222";
+        static string App(string id, string name, int from, string deps = "") =>
+            $"{{\"id\":\"{id}\",\"name\":\"{name}\",\"publisher\":\"CRONUS\",\"version\":\"1.0.0.0\","
+            + $"\"application\":\"26.0.0.0\",\"idRanges\":[{{\"from\":{from},\"to\":{from + 999}}}],\"dependencies\":[{deps}]}}";
+        var files = new Dictionary<string, string>
+        {
+            ["Core/app.json"] = App(coreId, "CRONUS Følgeseddel", 50000),
+            ["Warehouse/app.json"] = App(warehouseId, "CRONUS Warehouse", 51000),
+            ["Warehouse Tests/app.json"] = App(Guid.NewGuid().ToString(), "CRONUS Warehouse Tests", 60000,
+                $"{{\"id\":\"{warehouseId}\",\"name\":\"CRONUS Warehouse\",\"publisher\":\"CRONUS\",\"version\":\"1.0.0.0\"}}"),
+            ["CRONUS.code-workspace"] = "{ // ours\n \"folders\": [ { \"path\": \"Core\" } ] }",
+        };
+        var api = WritableApi().On(HttpMethod.Get, $"/repos/{Repo}/git/trees/{BaseSha}", HttpStatusCode.OK,
+            "{\"sha\":\"base-tree-sha\",\"truncated\":false,\"tree\":["
+            + string.Join(',', files.Keys.Select(k => $"{{\"path\":\"{k}\",\"type\":\"blob\",\"sha\":\"x\"}}")) + "]}");
+        foreach (var (path, text) in files)
+        {
+            api.On(HttpMethod.Get, $"/repos/{Repo}/contents/{Uri.EscapeDataString(path).Replace("%2F", "/")}",
+                HttpStatusCode.OK, FakeGitHubApi.FileContentsJson(path, text));
+        }
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var plan = await service.PlanTestAppsAsync(Repo);
+        plan.ToAdd.Select(p => p.TestFolder).Should().Equal("CoreTests");
+        api.Calls.Should().NotContain(c => c.StartsWith("POST", StringComparison.Ordinal), "a plan only reads");
+
+        await service.AddTestAppsAsync(Repo);
+
+        BodyOf(api, "POST", "/git/trees").Should().NotContain("CRONUS.code-workspace");
+        BodyOf(api, "POST", "/pulls").Should().Contain("Add the new folders to it yourself");
+        api.Bodies.Where(b => b.Call.Contains("/git/blobs"))
+            .Select(b => Encoding.UTF8.GetString(Convert.FromBase64String(
+                System.Text.Json.JsonDocument.Parse(b.Body).RootElement.GetProperty("content").GetString()!)))
+            .Should().Contain(b => b.Contains("\"CRONUS Følgeseddel Tests\""), "a name is written as it is, not as \\u escapes");
+    }
+
+    [Fact]
+    public async Task Adding_test_apps_is_refused_when_no_extension_can_get_one()
+    {
+        await ReadyAsync();
+        var (service, ctx) = NewService(WritableApi());
+        await using var _ = ctx;
+
+        var act = () => service.AddTestAppsAsync(Repo);
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["GitHubRepository"]
+            .Should().Contain("has no extensions");
+    }
 
     private (GitHubExtensionDeliveryService Service, AppDbContext Context) NewService(FakeGitHubApi api)
     {
