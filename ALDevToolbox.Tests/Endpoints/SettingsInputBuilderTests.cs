@@ -196,4 +196,24 @@ public class SettingsInputBuilderTests
 
         input.BuildConcurrency.Should().Be(6);
     }
+
+    [Theory]
+    [InlineData("3", 3)]
+    [InlineData("", null)]
+    [InlineData("lots", 0)]
+    public void The_builds_tab_saves_test_containers_and_an_empty_box_clears_it(string posted, int? expected)
+    {
+        var input = SettingsInputBuilder.WithBuilds(Current(),
+            Form(("BuildConcurrency", ["4"]), ("TestContainerConcurrency", [posted])));
+
+        input.TestContainerConcurrency.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Other_tabs_leave_test_containers_alone()
+    {
+        var input = SettingsInputBuilder.WithGeneral(Current() with { TestContainerConcurrency = 3 }, Form(("BannerText", ["Back on Monday."])));
+
+        input.TestContainerConcurrency.Should().Be(3);
+    }
 }

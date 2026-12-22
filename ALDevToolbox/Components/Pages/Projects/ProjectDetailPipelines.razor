@@ -60,12 +60,62 @@
     </div>
 </div>
 
+<div class="form-sec__head">
+    <h2 class="card__title">
+        Test pipelines
+        <StatusPill Tone="muted"><span>@TestPipelines.Count pipeline@(TestPipelines.Count == 1 ? "" : "s")</span></StatusPill>
+    </h2>
+</div>
+<p class="form-sec__cap">Run the test apps a build pipeline compiles, after each build or every night.</p>
+<div class="card">
+    <div class="card__body">
+        @if (TestPipelines.Count == 0)
+        {
+            <div class="empty-state empty-state--quiet">
+                <span class="empty-state__title">No test pipelines yet. Add one to run this solution's tests on Business Central.</span>
+            </div>
+        }
+        else
+        {
+            <div class="sub-rows sub-rows--plain">
+                @foreach (var tp in TestPipelines)
+                {
+                    <a class="sub-row pd-pipe" href="@($"/pipelines/tests/{tp.Id}")">
+                        <div class="sub-row__stack">
+                            <span class="sub-row__name">
+                                @tp.Name
+                                @if (tp.DisabledAt is not null)
+                                {
+                                    <StatusPill Tone="muted"><span>Disabled</span></StatusPill>
+                                }
+                            </span>
+                            <span class="sub-row__val">Tests @tp.BuildPipelineName - @ALDevToolbox.Domain.Entities.ObjectExplorer.TestPipelineTrigger.Describe(tp.RunsWhen)</span>
+                        </div>
+                        <span class="sub-row__acts">
+                            <Icon Name="chevron-right" Width="16" Height="16" Css="pd-pipe__chev" />
+                        </span>
+                    </a>
+                }
+            </div>
+        }
+        <div class="form-actions">
+            <a class="btn btn--sm" href="@($"/pipelines/tests/new?solution={Id}&returnUrl={Uri.EscapeDataString($"/solutions/{Id}/pipelines")}")">
+                <Icon Name="plus" Width="14" Height="14" />
+                <span>New test pipeline</span>
+            </a>
+        </div>
+    </div>
+</div>
+
 @code {
     /// <summary>The solution these pipelines belong to.</summary>
     [Parameter, EditorRequired] public int Id { get; set; }
 
     /// <summary>The pipelines, read with the solution by the page.</summary>
     [Parameter] public IReadOnlyList<OePipeline> Pipelines { get; set; } = Array.Empty<OePipeline>();
+
+    /// <summary>The solution's live test pipelines, read with the solution by the page.</summary>
+    [Parameter] public IReadOnlyList<ALDevToolbox.Services.Testing.TestPipelineRow> TestPipelines { get; set; } = Array.Empty<ALDevToolbox.Services.Testing.TestPipelineRow>();
 
     /// <summary>
     /// One-line scope summary for a pipeline row: how many extensions it builds.

@@ -105,6 +105,7 @@ public static class AdminPageHelpers
         AuditEntityType.ModuleDependency => "Module dependency",
         AuditEntityType.WellKnownDependency => "Catalogue entry",
         AuditEntityType.ReleasePipeline => "Deployment pipeline",
+        AuditEntityType.TestPipeline => "Test pipeline",
         AuditEntityType.Project => "Solution connection",
         // The multi-word enum names below used to fall through to ToString() and
         // reached the reader as "ApplicationVersion" / "PersonalAccessToken".

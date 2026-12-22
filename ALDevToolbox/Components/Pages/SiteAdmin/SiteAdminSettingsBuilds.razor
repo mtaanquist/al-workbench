@@ -4,6 +4,7 @@
 @using ALDevToolbox.Services
 @using ALDevToolbox.Services.ObjectExplorer.Import
 @using ALDevToolbox.Services.Operations
+@using ALDevToolbox.Services.Testing
 @inject SystemSettingsService Settings
 @inject ProjectBuildQueue Builds
 @inject BuildResourceState Resources
@@ -50,6 +51,25 @@
                                 <span class="form-actions__note">
                                     From @ProjectBuildQueue.MinConcurrency to @ProjectBuildQueue.MaxConcurrency.
                                     Leave empty to use the default of @Builds.DefaultLimit.
+                                </span>
+                            </span>
+                        </ChildContent>
+                    </SettingRow>
+                    <SettingRow Name="Test containers that run at once">
+                        <HintContent>
+                            Each test run starts its own Business Central container on the test machine,
+                            and one container needs about 8 GB of memory. Size this to the test machine,
+                            not to this server. No test machine is connected yet, so this applies once one is.
+                        </HintContent>
+                        <ChildContent>
+                            <span class="u-row">
+                                <input class="input input--num" type="number" name="TestContainerConcurrency"
+                                       min="@TestPipelineLimits.MinContainers" max="@TestPipelineLimits.MaxContainers" step="1"
+                                       style="width: 92px" aria-label="Test containers that run at once"
+                                       value="@(_view.TestContainerConcurrency?.ToString() ?? string.Empty)" />
+                                <span class="form-actions__note">
+                                    From @TestPipelineLimits.MinContainers to @TestPipelineLimits.MaxContainers.
+                                    Leave empty to use the default of @TestPipelineLimits.DefaultContainers.
                                 </span>
                             </span>
                         </ChildContent>

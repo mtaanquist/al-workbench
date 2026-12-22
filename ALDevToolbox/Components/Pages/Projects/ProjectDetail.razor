@@ -12,6 +12,7 @@
 @inject IEmailService EmailSvc
 @inject ALDevToolbox.Services.ObjectExplorer.Delivery.PipelineService PipelinesSvc
 @inject ALDevToolbox.Services.ObjectExplorer.Delivery.ReleasePipelineService ReleasePipelinesSvc
+@inject ALDevToolbox.Services.Testing.TestPipelineService TestPipelinesSvc
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ArtifactService Artifacts
 @inject ALDevToolbox.Services.Organizations.RepositoryProviderPolicyService Config
 @inject ALDevToolbox.Services.Organizations.TeamService Teams
@@ -275,7 +276,7 @@
                 }
                 else if (_section == Section.Pipelines && Id is not null && _canManage)
                 {
-                    <ProjectDetailPipelines Id="Id.Value" Pipelines="_pipelines" />
+                    <ProjectDetailPipelines Id="Id.Value" Pipelines="_pipelines" TestPipelines="_testPipelines" />
                 }
                 else if (_section == Section.Symbols && Id is not null && _canManage)
                 {
@@ -512,6 +513,7 @@
 
     private ProjectHeader? _header;
     private List<OePipeline> _pipelines = new();
+    private List<ALDevToolbox.Services.Testing.TestPipelineRow> _testPipelines = new();
     private List<RepositoryProvider> _providers = new();
 
     /// <summary>
@@ -738,6 +740,7 @@
         _header = null;
         _loadedProject = null;
         _pipelines = new();
+        _testPipelines = new();
         _waitingForApproval = new();
         _accessBaseline = null;
         _newAccess = new(ProjectVisibility.Public, Array.Empty<int>());
@@ -807,6 +810,7 @@
             if (solution is null) { _notFound = true; return; }
             _header = await Artifacts.GetProjectHeaderAsync(Id.Value, _calls.Token);
             _pipelines = await PipelinesSvc.ListPipelinesAsync(Id.Value, _calls.Token);
+            _testPipelines = await TestPipelinesSvc.ListAsync(Id.Value, ct: _calls.Token);
             _waitingForApproval = await ReleasePipelinesSvc.ListWaitingForApprovalAsync(Id.Value, _calls.Token);
             _loadedProject = solution;
         }

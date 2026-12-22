@@ -99,6 +99,9 @@ internal static class SettingsInputBuilder
         BuildConcurrency = string.IsNullOrWhiteSpace(form["BuildConcurrency"])
             ? null
             : int.TryParse(form["BuildConcurrency"], out var bc) ? bc : 0,
+        TestContainerConcurrency = string.IsNullOrWhiteSpace(form["TestContainerConcurrency"])
+            ? null
+            : int.TryParse(form["TestContainerConcurrency"], out var tc) ? tc : 0,
     };
 
     /// <summary>
@@ -128,7 +131,8 @@ internal static class SettingsInputBuilder
         SignupEmailDomainAllowlist: current.SignupEmailDomainAllowlist,
         ReleaseDownloadDomainAllowlist: current.ReleaseDownloadDomainAllowlist,
         DisabledTools: ToolCatalog.ParseDisabled(current.DisabledTools).ToList(),
-        BuildConcurrency: current.BuildConcurrency);
+        BuildConcurrency: current.BuildConcurrency,
+        TestContainerConcurrency: current.TestContainerConcurrency);
 
     /// <summary>
     /// The offset the backups page showed its time with, in minutes; null when

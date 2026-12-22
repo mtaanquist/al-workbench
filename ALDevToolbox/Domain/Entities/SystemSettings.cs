@@ -247,6 +247,14 @@ public class SystemSettings
     public int? BuildConcurrency { get; set; }
 
     /// <summary>
+    /// How many test runs a test host runs at once, each in its own Business Central
+    /// container, set by a SiteAdmin on <c>/site-admin/settings/builds</c> (1 to 8). Null
+    /// means <c>TestPipelineLimits.DefaultContainers</c>. See
+    /// <c>.design/test-pipelines.md</c>.
+    /// </summary>
+    public int? TestContainerConcurrency { get; set; }
+
+    /// <summary>
     /// How many days of stored log lines <c>/site-admin/logs</c> keeps (1 to 30).
     /// See <see cref="ALDevToolbox.Services.Logging.StoredLogWriter"/>.
     /// </summary>

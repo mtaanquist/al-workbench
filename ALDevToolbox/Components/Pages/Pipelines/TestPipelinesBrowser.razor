@@ -1,0 +1,145 @@
+@page "/pipelines/tests"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@rendermode InteractiveServer
+@inject ALDevToolbox.Services.Testing.TestPipelineService TestPipelines
+@inject ALDevToolbox.Services.ObjectExplorer.Projects.ProjectService Projects
+@using ALDevToolbox.Services.Testing
+@using ALDevToolbox.Domain.Entities.ObjectExplorer
+
+@*
+    Every test pipeline across the organisation's solutions (v14,
+    .design/test-pipelines.md). Archived ones are kept for their history and only
+    listed when "Show archived" is ticked.
+
+    Named user: a BC consultant setting up automated tests for a customer for the
+    first time, or checking which solutions already have them.
+*@
+
+<PageTitle>Test pipelines · AL Workbench</PageTitle>
+
+<ListPage Title="Test pipelines"
+          Subtitle="Run the test apps a build pipeline compiles, on Business Central, after each build or every night."
+          IsLoading="@(_rows is null)" IsEmpty="@(_rows is { Count: 0 } && !_showArchived)"
+          FiltersWhenEmpty="@(_archivedCount > 0)"
+          Trail='@([new("Home", "/"), new("Test pipelines")])'>
+    <Actions>
+        <a class="btn btn--primary" href="/pipelines/tests/new">
+            <Icon Name="plus" Width="16" Height="16" />
+            <span>New test pipeline</span>
+        </a>
+    </Actions>
+    <Notices>
+        <Alert Tone="AlertTone.Info">
+            <span>Test runs aren't switched on yet. You can set up test pipelines now; they start running once your AL Workbench administrator connects a test machine.</span>
+        </Alert>
+    </Notices>
+    <Filters>
+        @if (_archivedCount > 0)
+        {
+            <label class="check @(_showArchived ? "is-checked" : "")">
+                <input type="checkbox" checked="@_showArchived" @onchange="ToggleArchivedAsync" />
+                <span>Show archived (@_archivedCount)</span>
+            </label>
+        }
+    </Filters>
+    <Empty>
+        <div class="card">
+            <EmptyState Icon="flask-conical" Title="No test pipelines yet">
+                <Text>
+                    A test pipeline runs a solution's test apps on Business Central after each build,
+                    so you hear about a broken flow before the customer does. Its build pipeline needs
+                    "Compile test apps" turned on.
+                </Text>
+                <Action>
+                    @if (_hasSolutions)
+                    {
+                        <a class="btn btn--primary" href="/pipelines/tests/new">
+                            <Icon Name="plus" Width="15" Height="15" />
+                            <span>New test pipeline</span>
+                        </a>
+                    }
+                    else
+                    {
+                        <a class="btn btn--primary" href="/solutions/new">
+                            <Icon Name="plus" Width="15" Height="15" />
+                            <span>New solution</span>
+                        </a>
+                    }
+                </Action>
+            </EmptyState>
+        </div>
+    </Empty>
+    <ChildContent>
+        <div class="card">
+            <table class="data-table data-table--edge">
+                <thead>
+                    <tr>
+                        <th scope="col">Pipeline</th>
+                        <th scope="col">Build pipeline</th>
+                        <th scope="col">Business Central version</th>
+                        <th scope="col">When it runs</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in _rows!)
+                    {
+                        <tr data-test-pipeline="@r.Id">
+                            <td>
+                                <span class="cell-stack">
+                                    <span class="cell-stack__main">
+                                        <a href="@($"/pipelines/tests/{r.Id}")">@r.Name</a>
+                                        @if (r.ArchivedAt is not null)
+                                        {
+                                            <StatusPill Tone="muted"><span>Archived</span></StatusPill>
+                                        }
+                                        else if (r.DisabledAt is not null)
+                                        {
+                                            <StatusPill Tone="muted"><span>Disabled</span></StatusPill>
+                                        }
+                                    </span>
+                                    <span class="cell-stack__sub"><a href="@($"/solutions/{r.ProjectId}")">@r.ProjectName</a></span>
+                                </span>
+                            </td>
+                            <td>
+                                @if (r.BuildPipelineDeleted)
+                                {
+                                    <span class="u-muted">@r.BuildPipelineName (deleted)</span>
+                                }
+                                else
+                                {
+                                    <a href="@($"/pipelines/{r.BuildPipelineId}")">@r.BuildPipelineName</a>
+                                }
+                            </td>
+                            <td>@TestPipelineVersion.Describe(r.BcVersion)</td>
+                            <td>@TestPipelineTrigger.Describe(r.RunsWhen)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </ChildContent>
+</ListPage>
+
+@code {
+    private List<TestPipelineRow>? _rows;
+    private bool _showArchived;
+    private int _archivedCount;
+    private bool _hasSolutions = true;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var all = await TestPipelines.ListAsync(includeArchived: true);
+        _archivedCount = all.Count(r => r.ArchivedAt is not null);
+        if (_archivedCount == 0) _showArchived = false;
+        _rows = _showArchived ? all : all.Where(r => r.ArchivedAt is null).ToList();
+        if (_rows.Count == 0 && !_showArchived) _hasSolutions = (await Projects.ListProjectsAsync()).Count > 0;
+    }
+
+    private async Task ToggleArchivedAsync(ChangeEventArgs e)
+    {
+        _showArchived = e.Value is true;
+        await LoadAsync();
+    }
+}

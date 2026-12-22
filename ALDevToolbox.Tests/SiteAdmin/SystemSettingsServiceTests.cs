@@ -106,6 +106,27 @@ public sealed class SystemSettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Test_containers_at_once_saves_and_clears()
+    {
+        await NewService().SaveAsync(NewInput() with { TestContainerConcurrency = 4 });
+        (await NewService().GetViewAsync()).TestContainerConcurrency.Should().Be(4);
+
+        await NewService().SaveAsync(NewInput() with { TestContainerConcurrency = null });
+        (await NewService().GetViewAsync()).TestContainerConcurrency.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(ALDevToolbox.Services.Testing.TestPipelineLimits.MinContainers - 1)]
+    [InlineData(ALDevToolbox.Services.Testing.TestPipelineLimits.MaxContainers + 1)]
+    public async Task Test_containers_at_once_outside_its_range_is_refused_on_its_field(int value)
+    {
+        var act = () => NewService().SaveAsync(NewInput() with { TestContainerConcurrency = value });
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors["TestContainerConcurrency"].Should().Be("Enter a number from 1 to 8, or leave it empty to use 2.");
+    }
+
+    [Fact]
     public async Task Clearing_build_concurrency_goes_back_to_the_default()
     {
         var queue = new ProjectBuildQueue(defaultLimit: 3);

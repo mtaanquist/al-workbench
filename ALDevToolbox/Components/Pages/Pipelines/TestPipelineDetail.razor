@@ -1,0 +1,183 @@
+@page "/pipelines/tests/{Id:int}"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@rendermode InteractiveServer
+@inject ALDevToolbox.Services.Testing.TestPipelineService TestPipelines
+@inject ILogger<TestPipelineDetail> Log
+@using ALDevToolbox.Services.Testing
+@using ALDevToolbox.Domain.Entities.ObjectExplorer
+@using ALDevToolbox.Domain.ValueObjects
+
+@*
+    One test pipeline (v14, .design/test-pipelines.md): what it tests, on which
+    version and when, and its runs. Runs arrive with the test host; until then the
+    runs section says so, and the pipeline keeps its settings.
+
+    Named user: a BC consultant checking whether the customer's tests passed, or
+    pausing the pipeline while a build pipeline is reworked.
+*@
+
+<PageTitle>@(_tp?.Name ?? "Test pipeline") · Pipelines · AL Workbench</PageTitle>
+
+<DetailPage IsLoading="@_loading" IsNotFound="@(_tp is null)" Title="@_tp?.Name"
+            Trail="@Trail">
+    <NotFound>
+        <EmptyState Icon="flask-conical" Title="This test pipeline doesn't exist" Heading="true">
+            <Text>It may have been removed, or it belongs to a solution you don't have access to.</Text>
+            <Action>
+                <a class="btn" href="/pipelines/tests"><Icon Name="arrow-left" Width="16" Height="16" /><span>All test pipelines</span></a>
+            </Action>
+        </EmptyState>
+    </NotFound>
+    <TitleRow>
+        @if (_tp!.ArchivedAt is not null)
+        {
+            <StatusPill Tone="muted"><span>Archived</span></StatusPill>
+        }
+        else if (_tp.DisabledAt is not null)
+        {
+            <StatusPill Tone="muted"><span>Disabled</span></StatusPill>
+        }
+    </TitleRow>
+    <SubtitleContent>
+        @if (_tp!.BuildPipeline is { DeletedAt: null } source)
+        {
+            <span>Runs the test apps of <a href="@($"/pipelines/{source.Id}")">@source.Name</a> in <a href="@($"/solutions/{_tp.ProjectId}")">@_tp.Project?.Name</a>.</span>
+        }
+        else
+        {
+            <span>Its build pipeline has been deleted. Solution: <a href="@($"/solutions/{_tp.ProjectId}")">@_tp.Project?.Name</a>.</span>
+        }
+    </SubtitleContent>
+    <Actions>
+        @if (_canManage)
+        {
+            @if (_tp!.ArchivedAt is null)
+            {
+                <a class="btn btn--sm" href="@($"/pipelines/tests/{Id}/edit")"><Icon Name="pencil" Width="14" Height="14" /><span>Edit</span></a>
+                <button type="button" class="btn btn--sm" @onclick="ToggleDisabledAsync" disabled="@_busy"
+                        title="@(_tp.DisabledAt is null ? "Stop starting test runs. The pipeline stays listed and can be enabled again." : "Start test runs again.")">
+                    <Icon Name="@(_tp.DisabledAt is null ? "circle-pause" : "circle-play")" Width="14" Height="14" />
+                    <span>@(_tp.DisabledAt is null ? "Disable" : "Enable")</span>
+                </button>
+                <button type="button" class="btn btn--sm" @onclick="() => SetArchivedAsync(true)" disabled="@_busy"
+                        title="Hide it from lists and stop its runs. Its history is kept and you can restore it.">
+                    <Icon Name="archive" Width="14" Height="14" /><span>Archive</span>
+                </button>
+            }
+            else
+            {
+                <button type="button" class="btn btn--sm" @onclick="() => SetArchivedAsync(false)" disabled="@_busy">
+                    <Icon Name="archive-restore" Width="14" Height="14" /><span>Restore</span>
+                </button>
+            }
+        }
+    </Actions>
+    <Meta>
+        <span class="meta-item">
+            <span class="meta-item__label">Business Central version</span>
+            <span class="meta-item__value">@TestPipelineVersion.Describe(_tp!.BcVersion)</span>
+        </span>
+        <span class="meta-item">
+            <span class="meta-item__label">When it runs</span>
+            <span class="meta-item__value">@TestPipelineTrigger.Describe(_tp.RunsWhen)</span>
+        </span>
+        <span class="meta-item">
+            <span class="meta-item__label">Created</span>
+            <span class="meta-item__value"><Timestamp Value="_tp.CreatedAt" Format="d MMM yyyy" />@(_tp.CreatedByUser is { } by ? $" by {by.DisplayName}" : "")</span>
+        </span>
+    </Meta>
+    <ChildContent>
+        @if (_error is not null)
+        {
+            <Alert Tone="AlertTone.Danger"><span>@_error</span></Alert>
+        }
+        @if (_tp!.BuildPipeline?.DeletedAt is not null)
+        {
+            <Alert Tone="AlertTone.Warn"><span>Its build pipeline has been deleted. Edit this test pipeline to choose another, or archive it.</span></Alert>
+        }
+        else if (_tp.BuildPipeline is { CompileTestApps: false } build)
+        {
+            <Alert Tone="AlertTone.Warn">
+                <span>@build.Name no longer compiles test apps, so there is nothing to run. <a href="@($"/pipelines/{build.Id}/edit")">Turn on "Compile test apps"</a> on it again.</span>
+            </Alert>
+        }
+        <section class="card">
+            <div class="card__head"><h2 class="card__title">Test runs</h2></div>
+            <div class="card__body">
+                <EmptyState Icon="flask-conical" Title="No test runs yet" Quiet="true">
+                    <Text>Tests start running once your AL Workbench administrator connects a test machine. This pipeline's settings are saved until then.</Text>
+                </EmptyState>
+            </div>
+        </section>
+    </ChildContent>
+</DetailPage>
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private OeTestPipeline? _tp;
+    private bool _loading = true;
+    private bool _canManage;
+    private bool _busy;
+    private string? _error;
+
+    private IReadOnlyList<Crumb> Trail => [new("Test pipelines", "/pipelines/tests"), new(_tp?.Name ?? "Test pipeline")];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        try
+        {
+            await LoadAsync();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _tp = await TestPipelines.GetAsync(Id);
+            _canManage = _tp is not null && await TestPipelines.CanManageAsync(Id);
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            _tp = null;
+        }
+    }
+
+    private Task ToggleDisabledAsync() => ActAsync(() => TestPipelines.SetDisabledAsync(Id, _tp!.DisabledAt is null));
+
+    private Task SetArchivedAsync(bool archived) => ActAsync(() => TestPipelines.SetArchivedAsync(Id, archived));
+
+    private async Task ActAsync(Func<Task> action)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            await action();
+            await LoadAsync();
+        }
+        catch (PlanValidationException ex)
+        {
+            _error = string.Join(" ", ex.Errors.Values);
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _error = ex.Message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogError(ex, "Changing test pipeline {TestPipelineId} failed.", Id);
+            _error = "Couldn't change the test pipeline. Try again.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

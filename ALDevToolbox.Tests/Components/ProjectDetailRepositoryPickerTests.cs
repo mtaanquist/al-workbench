@@ -80,6 +80,7 @@ public sealed class ProjectDetailRepositoryPickerTests : IAsyncDisposable
         _ctx.Services.AddScoped<ProjectDiscoveryService>();
         _ctx.Services.AddScoped<PipelineService>();
         _ctx.Services.AddScoped<ReleasePipelineService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Testing.TestPipelineService>();
         _ctx.Services.AddScoped<TeamService>();
         // The Business Central tab's chain has to resolve for the page to render,
         // even though nothing here opens it. None of these clients are called.
