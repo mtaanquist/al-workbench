@@ -28,6 +28,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
     private const string Repo = "cronus-dk/payment-import";
     private const string StandardPath = ".github/workflows/build.yml";
     private const string StandardContent = "name: Build\non: push\n";
+    private const string CodeWorkspace = "cronus.code-workspace";
 
     private readonly TestDb _db = new();
 
@@ -138,6 +139,63 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         json["settings"]!["editor"]!["tabSize"]!.GetValue<int>().Should().Be(4);
         json["settings"]!["editor"]!["wordWrap"]!.GetValue<string>().Should().Be("on");
         json["settings"]!["mine"]!.GetValue<int>().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_workspace_whose_extensions_are_not_the_templates_is_not_told_to_hide_the_templates_folders()
+    {
+        // A migrated repository keeps its own extension folders (#1881): the root's
+        // files.exclude hides those, not the ones the template would have made.
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var generated = await GeneratedCodeWorkspaceAsync();
+        generated["settings"]!["files.exclude"]!.AsObject().Select(p => p.Key).Should().Contain("Core",
+            "the template's own extension folder is hidden under the root in a new workspace");
+
+        var expected = await ExpectedAsync(CodeWorkspace);
+        var workspace = expected.Single(f => f.IsWorkspaceSettings);
+        var repository = System.Text.Json.Nodes.JsonNode.Parse(workspace.Content)!.AsObject();
+        repository["folders"] = new System.Text.Json.Nodes.JsonArray(
+            new System.Text.Json.Nodes.JsonObject { ["path"] = "Payments" },
+            new System.Text.Json.Nodes.JsonObject { ["path"] = ".", ["name"] = "Root" });
+        // The repository hides only its own folder, as a migration writes it.
+        var exclude = (generated["settings"]!["files.exclude"]!.DeepClone() as System.Text.Json.Nodes.JsonObject)!;
+        foreach (var folder in generated["folders"]!.AsArray().Select(f => f!["path"]!.GetValue<string>()))
+        {
+            exclude.Remove(folder);
+        }
+        exclude["Payments"] = true;
+        repository["settings"]!["files.exclude"] = exclude;
+
+        var api = RepositoryApi(codeWorkspace: repository.ToJsonString());
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.ChangedPaths.Should().NotContain(CodeWorkspace);
+        check.MissingPaths.Should().NotContain(CodeWorkspace);
+    }
+
+    [Fact]
+    public async Task A_setting_the_organisation_changed_in_the_workspace_file_is_still_reported()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var expected = await ExpectedAsync(CodeWorkspace);
+        var repository = System.Text.Json.Nodes.JsonNode.Parse(expected.Single(f => f.IsWorkspaceSettings).Content)!.AsObject();
+        var settings = repository["settings"]!.AsObject();
+        var (key, _) = settings.First(p => p.Value is System.Text.Json.Nodes.JsonValue);
+        settings[key] = "changed by hand";
+
+        var api = RepositoryApi(codeWorkspace: repository.ToJsonString());
+        var (service, ctx) = NewService(api);
+        await using var __ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+
+        await using var read = _db.NewContext();
+        (await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync()).ChangedPaths.Should().Contain(CodeWorkspace);
     }
 
     // ── The pull request ─────────────────────────────────────────────────
@@ -303,9 +361,9 @@ public sealed class RepositoryFilesServiceTests : IDisposable
     }
 
     /// <summary>What the organisation expects in <see cref="Repo"/>, worked out the way a check does.</summary>
-    private async Task<List<ExpectedRepositoryFile>> ExpectedAsync()
+    private async Task<List<ExpectedRepositoryFile>> ExpectedAsync(string? codeWorkspace = null)
     {
-        var (service, ctx) = NewService(RepositoryApi());
+        var (service, ctx) = NewService(RepositoryApi(codeWorkspace: codeWorkspace is null ? null : "{\"folders\":[]}"));
         await using var _ = ctx;
         return await service.ExpectedFilesAsync(
             "token", new GitHubRepositorySummary(Repo, OrgLogin, "payment-import", "main", true, null, $"https://github.com/{Repo}", $"https://github.com/{Repo}.git"), default);
@@ -315,7 +373,11 @@ public sealed class RepositoryFilesServiceTests : IDisposable
     /// The installation can read <see cref="Repo"/>, which holds the saved settings of a
     /// CRONUS workspace and nothing else: every other file answers 404.
     /// </summary>
-    private static FakeGitHubApi RepositoryApi(bool withSavedSettings = true)
+    /// <param name="codeWorkspace">
+    /// When set, the saved settings name <see cref="CodeWorkspace"/> as the workspace file
+    /// and the repository holds it with this content.
+    /// </param>
+    private static FakeGitHubApi RepositoryApi(bool withSavedSettings = true, string? codeWorkspace = null)
     {
         var api = new FakeGitHubApi()
             .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
@@ -329,7 +391,12 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         if (withSavedSettings)
         {
             api.On(HttpMethod.Get, $"/repos/{Repo}/contents/{WorkspaceConfigService.FileName}", HttpStatusCode.OK,
-                FakeGitHubApi.FileContentsJson(WorkspaceConfigService.FileName, SavedSettings()));
+                FakeGitHubApi.FileContentsJson(WorkspaceConfigService.FileName, SavedSettings(codeWorkspace is null ? null : CodeWorkspace)));
+        }
+        if (codeWorkspace is not null)
+        {
+            api.On(HttpMethod.Get, $"/repos/{Repo}/contents/{CodeWorkspace}", HttpStatusCode.OK,
+                FakeGitHubApi.FileContentsJson(CodeWorkspace, codeWorkspace));
         }
         return api;
     }
@@ -359,11 +426,29 @@ public sealed class RepositoryFilesServiceTests : IDisposable
                 $"{{\"number\":31,\"html_url\":\"https://github.com/{Repo}/pull/31\"}}");
     }
 
-    private static string SavedSettings() =>
+    private static string SavedSettings(string? codeWorkspaceFileName = null) =>
         new WorkspaceConfigService(null!).BuildWorkspace(
-            PlanBuilder.WorkspacePlan(workspaceName: "CRONUS Customer", shortName: "CRO", extensionPrefix: "CRO"),
+            Plan(),
             [new WorkspaceExtensionIdentity(
-                WorkspaceExtensionIdentity.CoreKind, null, Guid.NewGuid(), "CRO Core", "Core", "CRONUS", 50000, 50999)]);
+                WorkspaceExtensionIdentity.CoreKind, null, Guid.NewGuid(), "CRO Core", "Core", "CRONUS", 50000, 50999)],
+            codeWorkspaceFileName);
+
+    private static ProjectPlan Plan() =>
+        PlanBuilder.WorkspacePlan(workspaceName: "CRONUS Customer", shortName: "CRO", extensionPrefix: "CRO");
+
+    /// <summary>The <c>.code-workspace</c> file a new workspace off the test template gets.</summary>
+    private async Task<System.Text.Json.Nodes.JsonObject> GeneratedCodeWorkspaceAsync()
+    {
+        await using var ctx = _db.NewContext();
+        var archive = await _db.NewGenerationService(ctx).GenerateWorkspaceAsync(
+            Plan() with { SelectedExtensionPaths = [], SelectedModuleKeys = [], IncludeExamples = false }, default);
+        await using var stream = archive.Stream;
+        stream.Position = 0;
+        using var zip = new System.IO.Compression.ZipArchive(stream);
+        var entry = zip.Entries.Single(e => e.FullName.EndsWith(".code-workspace", StringComparison.Ordinal));
+        using var reader = new StreamReader(entry.Open());
+        return System.Text.Json.Nodes.JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject();
+    }
 
     private async Task SeedSolutionAsync(ProjectVisibility visibility = ProjectVisibility.Public)
     {

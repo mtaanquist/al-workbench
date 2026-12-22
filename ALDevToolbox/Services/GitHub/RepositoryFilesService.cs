@@ -451,9 +451,35 @@ public sealed class RepositoryFilesService
             var current = await _github.GetFileAsync(token, repo.Owner, repo.Name, path, repo.DefaultBranch, ct);
             // Only compared when the repository has one: a workspace saved under a name
             // nobody can work out is not one to plant a second copy beside.
-            if (current is not null) files.Add(new ExpectedRepositoryFile(path, generated[codeWorkspace], IsWorkspaceSettings: true));
+            if (current is not null) files.Add(new ExpectedRepositoryFile(path, WithoutFolderExclusions(generated[codeWorkspace]), IsWorkspaceSettings: true));
         }
         return files;
+    }
+
+    /// <summary>
+    /// The generated <c>.code-workspace</c> without the <c>files.exclude</c> keys that only
+    /// hide its own extension folders under the workspace root. Those follow the folder
+    /// list, which belongs to the repository: a repository whose extensions are not the
+    /// template's (a migrated one, say) would otherwise be told to hide folders it does not
+    /// have (#1881). What the organisation or template excludes on purpose is still compared.
+    /// </summary>
+    internal static string WithoutFolderExclusions(string json)
+    {
+        if (JsonNode.Parse(json) is not JsonObject root
+            || root["folders"] is not JsonArray folders
+            || root["settings"] is not JsonObject settings
+            || settings["files.exclude"] is not JsonObject exclude)
+        {
+            return json;
+        }
+
+        var paths = folders
+            .Select(f => f is JsonObject o && o["path"] is JsonValue v && v.TryGetValue<string>(out var p) ? p : null)
+            .Where(p => p is not null && p != ".")
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var key in exclude.Select(p => p.Key).Where(paths.Contains).ToList()) exclude.Remove(key);
+        if (exclude.Count == 0) settings.Remove("files.exclude");
+        return root.ToJsonString(IndentedOptions);
     }
 
     /// <summary>The generated workspace's files by repository-relative path.</summary>
