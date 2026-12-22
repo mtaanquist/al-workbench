@@ -13,6 +13,7 @@
 @inject ALDevToolbox.Services.ObjectExplorer.Delivery.PipelineService PipelinesSvc
 @inject ALDevToolbox.Services.ObjectExplorer.Delivery.ReleasePipelineService ReleasePipelinesSvc
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ArtifactService Artifacts
+@inject ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService SharedExtensions
 @inject ALDevToolbox.Services.Organizations.RepositoryProviderPolicyService Config
 @inject ALDevToolbox.Services.Organizations.TeamService Teams
 @inject ALDevToolbox.Services.GitHub.GitHubRepositoryService GitHubRepos
@@ -273,6 +274,14 @@
                                                OnResumeAutoUpdates="ResumeAutoUpdatesAsync"
                                                OnConfirmAccess="ConfirmRepositoryAccessAsync"
                                                OnDirty="MarkDirty" />
+                    @if (Id is not null && !IsSharedExtension)
+                    {
+                        <ProjectDetailSharedExtensions Id="Id.Value" Uses="_sharedUses" />
+                    }
+                }
+                else if (_section == Section.UsedBy && Id is not null && IsSharedExtension)
+                {
+                    <ProjectDetailSharedExtensions Id="Id.Value" UsedBy="true" />
                 }
                 else if (_section == Section.Customer && Id is not null)
                 {
@@ -343,7 +352,7 @@
     /// <summary><c>?kind=shared</c> on <c>/solutions/new</c> starts the form as a shared extension (the Repositories page's "New shared extension").</summary>
     [SupplyParameterFromQuery(Name = "kind")] public string? OpenKind { get; set; }
 
-    private enum Section { General, Repos, Customer, Environments, Bc, Pipelines, Symbols, Access }
+    private enum Section { General, Repos, Customer, Environments, Bc, Pipelines, Symbols, Access, UsedBy }
     private Section _section = Section.General;
 
     /// <summary>
@@ -368,6 +377,8 @@
         if (Id is not null && !IsSharedExtension) yield return ("Customer", Section.Customer);
         yield return ("General", Section.General);
         yield return ("Repositories", Section.Repos);
+        // The customers a change to a shared extension reaches (#1872).
+        if (Id is not null && IsSharedExtension) yield return ("Used by", Section.UsedBy);
         // An on-premises customer's servers, linked from the gateway. Anyone who can
         // see the solution reads them; only an Admin links them.
         if (Id is not null && IsOnPremises && !IsSharedExtension) yield return ("Environments", Section.Environments);
@@ -719,6 +730,7 @@
         "pipelines" => Section.Pipelines,
         "symbols" => Section.Symbols,
         "access" => Section.Access,
+        "used-by" => Section.UsedBy,
         _ => Id is null ? Section.General : HomeSection,
     };
 
@@ -738,6 +750,7 @@
         Section.Pipelines => "pipelines",
         Section.Symbols => "symbols",
         Section.Access => "access",
+        Section.UsedBy => "used-by",
         _ => null,
     };
 
@@ -836,6 +849,11 @@
             _header = await Artifacts.GetProjectHeaderAsync(Id.Value, _calls.Token);
             _pipelines = await PipelinesSvc.ListPipelinesAsync(Id.Value, _calls.Token);
             _waitingForApproval = await ReleasePipelinesSvc.ListWaitingForApprovalAsync(Id.Value, _calls.Token);
+            // Read with the page's own queries rather than by the section under the
+            // repositories, which would race them on the one context (#1872).
+            _sharedUses = solution.Kind == ProjectKind.SharedExtension
+                ? []
+                : await SharedExtensions.ListUsesAsync(Id.Value, _calls.Token);
             _loadedProject = solution;
         }
         catch (ProjectAccessDeniedException)
@@ -848,6 +866,9 @@
     }
 
     private OeProject? _loadedProject;
+
+    /// <summary>The shared extensions this solution's newest build used; empty on a shared extension.</summary>
+    private List<ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionUse> _sharedUses = [];
 
     private bool _following;
     /// <summary>The follow confirmation points at the notification settings; other messages do not.</summary>

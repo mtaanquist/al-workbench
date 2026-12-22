@@ -1,0 +1,109 @@
+@inject ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService SharedExtensions
+@using ALDevToolbox.Services.ObjectExplorer.Projects
+
+@*
+    Which shared extensions a solution uses, or which solutions use a shared extension
+    (#1872). Read from what the newest successful build compiled against, so it shows
+    what a deployment would install. See .design/shared-extensions.md.
+
+    Named user: a BC consultant opening a customer's solution who needs to know that it
+    relies on SharePoint Site Connector before they touch either; or the person
+    maintaining that connector who wants to know which customers a change reaches.
+
+    Two shapes. On a shared extension it is the whole "Used by" tab and always says
+    something. On a customer it is a short section under the repositories, from rows the
+    page read, and draws nothing when the solution uses none, which is most of them.
+*@
+
+@if (UsedBy)
+{
+    <div class="form-sec__head">
+        <h2 class="card__title">Used by</h2>
+    </div>
+    <p class="form-sec__cap">Solutions whose newest build uses this shared extension, and the version each was built with.</p>
+    @if (_rows is null)
+    {
+        <LoadingBlock Text="Loading..." />
+    }
+    else if (_rows.Count == 0)
+    {
+        <div class="card">
+            <div class="card__body">
+                <EmptyState Icon="package" Title="No solution uses it yet">
+                    <Text>
+                        A solution shows up here once one of its builds uses this shared extension. Add it as a
+                        dependency in the extension's app.json, or pick it under Dependencies when you create a
+                        new workspace or extension.
+                    </Text>
+                </EmptyState>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="card card--flush">
+            <div class="sub-rows sub-rows--plain">
+                @foreach (var row in _rows)
+                {
+                    <div class="sub-row">
+                        <div class="sub-row__stack">
+                            <a class="sub-row__name" href="@SolutionLinks.Solution(row.Slug, row.SolutionId, null)">@row.SolutionName</a>
+                            <span class="sub-row__val">@row.AppName <span class="u-num">@row.AppVersion</span></span>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+}
+else if (Uses is { Count: > 0 })
+{
+    <section class="form-sec">
+        <div class="form-sec__head">
+            <h2 class="card__title">Shared extensions</h2>
+        </div>
+        <p class="form-sec__cap">Built in their own solutions and installed ahead of this solution's apps when it is deployed.</p>
+        <div class="card card--flush">
+            <div class="sub-rows sub-rows--plain">
+                @foreach (var row in Uses)
+                {
+                    <div class="sub-row">
+                        <div class="sub-row__stack">
+                            <a class="sub-row__name" href="@SolutionLinks.Solution(row.Slug, row.SolutionId, null)">@row.AppName</a>
+                            <span class="sub-row__val">Version <span class="u-num">@row.AppVersion</span>, as of the newest build</span>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    /// <summary>The solution the list is about.</summary>
+    [Parameter, EditorRequired] public int Id { get; set; }
+
+    /// <summary>True on a shared extension: list the solutions that use it rather than the ones it uses.</summary>
+    [Parameter] public bool UsedBy { get; set; }
+
+    /// <summary>
+    /// On a customer, the shared extensions it uses, read by the page with its own
+    /// queries: this section renders beside the repositories, and reading here would race
+    /// them on the one context.
+    /// </summary>
+    [Parameter] public IReadOnlyList<SharedExtensionUse>? Uses { get; set; }
+
+    private List<SharedExtensionUse>? _rows;
+    private int? _loadedFor;
+
+    /// <summary>
+    /// The "Used by" tab is the only thing on its tab, so it reads its own list, as the
+    /// Symbols tab does.
+    /// </summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!UsedBy || _loadedFor == Id) return;
+        _loadedFor = Id;
+        _rows = await SharedExtensions.ListUsedByAsync(Id);
+    }
+}

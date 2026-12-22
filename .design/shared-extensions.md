@@ -46,10 +46,32 @@ A build records each app it took from another solution's build in
 `oe_project_build_dependencies` (#1869; see `object-explorer-project-builds.md`, "Resolve
 symbols"). That is what the delivery and the repository view read.
 
+## Showing who uses what
+
+Read from the build links (#1872), always from a solution's newest successful pipeline build for
+the current Business Central, which is the build a deployment would take:
+
+- A customer's Repositories tab lists the shared extensions that build used, with the version.
+  Nothing is drawn when it used none.
+- A shared extension has a "Used by" tab listing the solutions the caller can see whose newest
+  build used it.
+
+A dependency in app.json that no solution builds shows up where it always has: the build fails
+naming it.
+
+## Offering them in New Workspace and New Extension
+
+Both forms offer the apps of every shared extension's newest successful build (#1872). New
+Extension shows them as their own group in the dependency picker; New Workspace has a "Shared
+extensions" section that adds the picked ones to the first extension the template generates.
+Either way only an app.json dependency at that build's version is written. A copy was considered
+and set aside: it would keep the original's app id and clash with it in any environment, and
+copying code into a workspace is what catalogue modules are for. Generation looks each picked app
+up again rather than trusting the version the page showed. The MCP twin is
+`list_shared_extensions`, plus `sharedExtensionAppIds` on `generate_workspace`.
+
 ## Still to come
 
-Each is its own issue under #1868: installing shared extensions with a customer's deployment, as a
-deployment pipeline setting (#1871); showing the shared extensions a repository uses, and a "Used
-by" tab (#1872); a Download symbols action for local development (#1873; git submodules were
-considered and set aside); migrating a single Azure DevOps extension as a shared extension
-(#1875); rolling a new version out to every environment that has it (#1874).
+Each is its own issue under #1868: a Download symbols action for local development (#1873; git
+submodules were considered and set aside); rolling a new version out to every environment that has
+it (#1874).
