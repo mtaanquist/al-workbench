@@ -324,7 +324,7 @@ public sealed class ProjectDetailRepositoryPickerTests : IAsyncDisposable
         var api = ListableApi(repo)
             .On(HttpMethod.Get, $"/repos/{repo}/git/ref/heads/main", HttpStatusCode.OK,
                 "{\"ref\":\"refs/heads/main\",\"object\":{\"sha\":\"base\"}}")
-            .On(HttpMethod.Get, $"/repos/{repo}/git/trees/main", HttpStatusCode.OK,
+            .On(HttpMethod.Get, $"/repos/{repo}/git/trees/base", HttpStatusCode.OK,
                 "{\"sha\":\"t\",\"truncated\":false,\"tree\":["
                 + "{\"path\":\"Core/app.json\",\"type\":\"blob\",\"sha\":\"a\"},"
                 + "{\"path\":\"app.json\",\"type\":\"blob\",\"sha\":\"b\"}]}")
@@ -345,8 +345,8 @@ public sealed class ProjectDetailRepositoryPickerTests : IAsyncDisposable
         await OpenReposTabAsync(cut);
         await ClickAsync(cut, "Add test apps");
 
-        cut.WaitForAssertion(() => cut.Markup.Should().Contain("CRONUS Core Tests"));
-        cut.Markup.Should().Contain("In CoreTests/, object IDs 60000-60999");
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("CRONUS Core Tests in"));
+        cut.Markup.Should().Contain("Gets CRONUS Core Tests in CoreTests/, object IDs 60000-60999");
         cut.Markup.Should().Contain("CRONUS Root").And.Contain("root of the repository");
         ButtonLabels(cut).Should().Contain("Open pull request with 1 test app");
         api.Calls.Should().NotContain(c => c.StartsWith("POST /repos", StringComparison.Ordinal), "nothing is written until the person says so");

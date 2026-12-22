@@ -83,7 +83,6 @@ public sealed class TestAppScaffolderTests
             [
                 new("app.json", App(CoreId, "At Root", 50000, 50999)),
                 new("Clash/app.json", App(Guid.NewGuid().ToString(), "Clash", 52000, 52999)),
-                new("Sixty/app.json", App(Guid.NewGuid().ToString(), "Sixty", 60500, 60599)),
                 new("Broken/app.json", "{ not json"),
             ],
             extraPaths: ["ClashTests/README.md"]);
@@ -91,8 +90,7 @@ public sealed class TestAppScaffolderTests
         proposals.Should().OnlyContain(p => p.IsSkipped);
         proposals.Single(p => p.ExtensionFolder == "").SkipReason.Should().Contain("root of the repository");
         proposals.Single(p => p.ExtensionFolder == "Clash").SkipReason.Should().Contain("ClashTests");
-        proposals.Single(p => p.ExtensionFolder == "Sixty").SkipReason.Should().Contain("kept for test apps");
-        proposals.Single(p => p.ExtensionFolder == "Broken").SkipReason.Should().Contain("can't be read");
+        proposals.Single(p => p.ExtensionFolder == "Broken").SkipReason.Should().Contain("isn't valid JSON");
     }
 
     [Fact]
@@ -107,6 +105,22 @@ public sealed class TestAppScaffolderTests
             [new("Core/app.json", App(CoreId, "CRONUS Core", 50000, 50999))],
             reserved: [(60000, 69999)]);
         full[0].SkipReason.Should().Contain("no free object IDs");
+    }
+
+    [Fact]
+    public void Ids_an_extension_declares_in_the_test_range_are_stepped_around_and_a_blanket_range_is_flagged()
+    {
+        var proposals = Propose(
+        [
+            new("Core/app.json", App(CoreId, "CRONUS Core", 50000, 99999)),
+            new("Sixty/app.json", App(WarehouseId, "Sixty", 60000, 60099)),
+        ]);
+
+        var core = proposals.Single(p => p.ExtensionFolder == "Core");
+        core.IsSkipped.Should().BeFalse("declaring 50000-99999 rarely means every id in it is used");
+        core.CoversTestRange.Should().BeTrue();
+        core.IdRangeFrom.Should().Be(61000, "60000-60099 is Sixty's, and Sixty's own test app could not take it either");
+        proposals.Single(p => p.ExtensionFolder == "Sixty").CoversTestRange.Should().BeFalse();
     }
 
     [Fact]

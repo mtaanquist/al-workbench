@@ -993,7 +993,9 @@ public class GenerationService
             FolderStyle: orgConfig.Settings.NamingFolderStyle);
 
         return orgConfig.Files
-            .Where(f => f.Scope == OrganizationFileScope.EveryTestApp)
+            // The test app's app.json is the scaffolder's; an admin's file of that name would write it twice.
+            .Where(f => f.Scope == OrganizationFileScope.EveryTestApp
+                && !string.Equals(f.Path, PlatformOrganizationFiles.AppJsonPath, StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f.Ordering)
             .Select(f => (f.Path, f.MustacheEnabled
                 ? _mustache.Render(f.Content, ctx with { FolderPath = f.Path }, jsonStrings: f.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))

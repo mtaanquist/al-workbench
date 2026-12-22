@@ -10,7 +10,9 @@
 @using ALDevToolbox.Domain.ValueObjects
 @using ALDevToolbox.Services.Generation
 @using ALDevToolbox.Services.GitHub
+@implements IDisposable
 @inject GitHubExtensionDeliveryService Delivery
+@inject ILogger<AddTestAppsDialog> Logger
 
 <ConfirmDialog @ref="_confirm"
                Wide="true"
@@ -44,8 +46,8 @@
                 <li class="tests-plan__row @(p.IsSkipped ? "is-skipped" : "")">
                     <Icon Name="@(p.IsSkipped ? "minus" : "plus")" Width="14" Height="14" />
                     <span class="tests-plan__text">
-                        <span class="tests-plan__name">@(p.TestName ?? p.ExtensionName)</span>
-                        <span class="tests-plan__muted">@(p.SkipReason ?? $"In {p.TestFolder}/, object IDs {p.IdRangeFrom}-{p.IdRangeTo}")</span>
+                        <span class="tests-plan__name">@p.ExtensionName</span>
+                        <span class="tests-plan__muted">@(p.SkipReason ?? $"Gets {p.TestName} in {p.TestFolder}/, object IDs {p.IdRangeFrom}-{p.IdRangeTo}")</span>
                     </span>
                 </li>
             }
@@ -53,9 +55,16 @@
         @if (_plan.ToAdd.Count > 0)
         {
             <p class="tests-plan__note">
-                Each test app depends on its extension and what that extension depends on, and comes with
-                an example test.
+                Each test app depends on its extension and what that extension depends on, comes with an
+                example test, and is added to the workspace file.
             </p>
+            @if (_plan.ToAdd.Where(p => p.CoversTestRange).Select(p => p.ExtensionName).ToList() is { Count: > 0 } covering)
+            {
+                <p class="tests-plan__note">
+                    @string.Join(", ", covering) @(covering.Count == 1 ? "declares" : "declare") object IDs that
+                    include @TestApps.IdRangeFrom-@TestApps.IdRangeTo. Check none of @(covering.Count == 1 ? "its" : "their") objects use those IDs.
+                </p>
+            }
         }
     }
 </ConfirmDialog>
@@ -64,6 +73,7 @@
     private ConfirmDialog? _confirm;
     private GitHubTestAppPlan? _plan;
     private string? _problem;
+    private readonly CancellationTokenSource _cts = new();
 
     /// <summary>The repository, as "owner/name". The dialog opens for it as soon as it renders.</summary>
     [Parameter, EditorRequired] public string Repository { get; set; } = string.Empty;
@@ -88,40 +98,67 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
-        var answer = _confirm!.OpenAsync();
+        var ct = _cts.Token;
         try
         {
-            _plan = await Delivery.PlanTestAppsAsync(Repository);
-        }
-        catch (Exception ex) when (ex is PlanValidationException or GitHubApiException)
-        {
-            _problem = Describe(ex);
-        }
-        StateHasChanged();
-
-        // A refusal after the yes is shown in the dialog again, with nothing left to
-        // confirm, so the loop ends at the person's Cancel.
-        while (await answer)
-        {
+            var answer = _confirm!.OpenAsync();
             try
             {
-                var delivery = await Delivery.AddTestAppsAsync(Repository);
-                _confirm.Close();
-                await OnOpened.InvokeAsync(delivery);
-                break;
+                _plan = await Delivery.PlanTestAppsAsync(Repository, ct);
             }
-            catch (Exception ex) when (ex is PlanValidationException or GitHubApiException)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _confirm.Close();
                 _problem = Describe(ex);
-                _plan = null;
-                answer = _confirm.OpenAsync();
+            }
+            StateHasChanged();
+
+            // A refusal after the yes is shown in the dialog again, with nothing left to
+            // confirm, so the loop ends at the person's Cancel.
+            while (await answer)
+            {
+                try
+                {
+                    var delivery = await Delivery.AddTestAppsAsync(Repository, ct);
+                    _confirm.Close();
+                    await OnOpened.InvokeAsync(delivery);
+                    break;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _confirm.Close();
+                    _problem = Describe(ex);
+                    _plan = null;
+                    answer = _confirm.OpenAsync();
+                }
             }
         }
-        await OnClosed.InvokeAsync();
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The page went away.
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested) await OnClosed.InvokeAsync();
+        }
     }
 
-    private static string Describe(Exception ex) => ex is PlanValidationException refusal
-        ? string.Join(" ", refusal.Errors.Values)
-        : $"GitHub didn't accept the request: {ex.Message}";
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+
+    private string Describe(Exception ex)
+    {
+        switch (ex)
+        {
+            case PlanValidationException refusal:
+                return string.Join(" ", refusal.Errors.Values);
+            case GitHubApiException github:
+                return $"GitHub didn't accept the request: {github.Message}";
+            default:
+                Logger.LogError(ex, "Adding test apps to {Repository} failed.", Repository);
+                return "Something went wrong talking to GitHub. Try again in a moment.";
+        }
+    }
 }

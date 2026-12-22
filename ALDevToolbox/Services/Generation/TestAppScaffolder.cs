@@ -14,6 +14,11 @@ public sealed record RepositoryManifest(string Path, string Text);
 /// </summary>
 /// <param name="ExtensionFolder">The extension's folder, from the repository root.</param>
 /// <param name="SkipReason">Why this extension gets no test app, in words for the person. Null when it gets one.</param>
+/// <param name="CoversTestRange">
+/// The extension declares an id range that takes in all of the test range, as one
+/// declaring 50000-99999 does. It still gets a test app, since such a declaration
+/// rarely means every id in it is used; the pull request asks for a check.
+/// </param>
 public sealed record TestAppProposal(
     string ExtensionFolder,
     string ExtensionName,
@@ -21,7 +26,8 @@ public sealed record TestAppProposal(
     string? TestName,
     int IdRangeFrom,
     int IdRangeTo,
-    string? SkipReason)
+    string? SkipReason,
+    bool CoversTestRange = false)
 {
     public bool IsSkipped => SkipReason is not null;
 }
@@ -42,7 +48,15 @@ public static class TestAppScaffolder
         AllowTrailingCommas = true,
     };
 
-    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+    /// <summary>
+    /// Indented, and with names like "Følgeseddel" written as they are rather than as
+    /// <c>\u00F8</c> escapes. Shared with the workspace file rewrite for the same reason.
+    /// </summary>
+    public static readonly JsonSerializerOptions WriteOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     /// <summary>
     /// Keys of the extension's <c>app.json</c> a test app does not inherit: what
@@ -78,15 +92,19 @@ public static class TestAppScaffolder
             .ToList();
         var extensions = read.Except(tests).ToList();
 
+        // Every declared range is stepped around, except one that takes in the whole
+        // test range: honouring that would leave no test app any ids at all.
         var taken = new List<(int From, int To)>(reserved);
         foreach (var r in read)
         {
-            if (r.Json is not null) taken.AddRange(IdRanges(r.Json));
+            if (r.Json is not null) taken.AddRange(IdRanges(r.Json).Where(range => !CoversTestRangeOf(range)));
         }
 
         var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in repositoryPaths)
         {
+            // The path itself too: a file or submodule named like the test folder blocks it as well.
+            folders.Add(path);
             for (var i = path.IndexOf('/'); i > 0; i = path.IndexOf('/', i + 1))
             {
                 folders.Add(path[..i]);
@@ -103,7 +121,7 @@ public static class TestAppScaffolder
 
             if (json is null || parsed is null)
             {
-                proposals.Add(Skip("Its app.json can't be read."));
+                proposals.Add(Skip("Its app.json isn't valid JSON. Fix it, then try again."));
                 continue;
             }
             if (folder.Length == 0)
@@ -119,12 +137,7 @@ public static class TestAppScaffolder
             }
             if (string.IsNullOrWhiteSpace(parsed.Application))
             {
-                proposals.Add(Skip("Its app.json doesn't say which Business Central version it is for, so the test libraries' version is unknown."));
-                continue;
-            }
-            if (IdRanges(json).Any(r => Overlaps(r, (TestApps.IdRangeFrom, TestApps.IdRangeTo))))
-            {
-                proposals.Add(Skip($"It uses object IDs between {TestApps.IdRangeFrom} and {TestApps.IdRangeTo}, which are kept for test apps."));
+                proposals.Add(Skip("Its app.json has no application version. Add one, then try again."));
                 continue;
             }
 
@@ -133,7 +146,7 @@ public static class TestAppScaffolder
                 + TestApps.FolderFor(folder[(slash + 1)..], folderStyle);
             if (folders.Contains(testFolder))
             {
-                proposals.Add(Skip($"There is already a folder called {testFolder}."));
+                proposals.Add(Skip($"There is already a folder called {testFolder}. Rename or remove it, then try again."));
                 continue;
             }
             if (NextFree(taken, size) is not { } range)
@@ -144,7 +157,8 @@ public static class TestAppScaffolder
 
             taken.Add(range);
             folders.Add(testFolder);
-            proposals.Add(new TestAppProposal(folder, name, testFolder, TestApps.NameFor(name), range.From, range.To, null));
+            proposals.Add(new TestAppProposal(folder, name, testFolder, TestApps.NameFor(name), range.From, range.To, null,
+                CoversTestRange: IdRanges(json).Any(CoversTestRangeOf)));
         }
         return proposals;
     }
@@ -230,6 +244,9 @@ public static class TestAppScaffolder
         return null;
     }
 
+    private static bool CoversTestRangeOf((int From, int To) range) =>
+        range.From <= TestApps.IdRangeFrom && range.To >= TestApps.IdRangeTo;
+
     private static bool SameId(string a, string b) =>
         a.Length > 0 && string.Equals(a.Trim('{', '}', ' '), b.Trim('{', '}', ' '), StringComparison.OrdinalIgnoreCase);
 
@@ -237,15 +254,11 @@ public static class TestAppScaffolder
 
     private static IEnumerable<(int From, int To)> IdRanges(JsonObject json)
     {
-        var ranges = json["idRanges"] as JsonArray ?? [];
-        if (json["idRange"] is JsonObject single) ranges = [single.DeepClone()];
-        foreach (var range in ranges.OfType<JsonObject>())
+        var ranges = (json["idRanges"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        if (json["idRange"] is JsonObject single) ranges.Add(single);
+        foreach (var range in ranges)
         {
-            if (range["from"] is JsonValue f && f.TryGetValue<int>(out var from)
-                && range["to"] is JsonValue t && t.TryGetValue<int>(out var to))
-            {
-                yield return (from, to);
-            }
+            if (Int(range["from"]) is { } from && Int(range["to"]) is { } to) yield return (from, to);
         }
     }
 
@@ -257,6 +270,14 @@ public static class TestAppScaffolder
         var slash = manifestPath.LastIndexOf('/');
         return slash < 0 ? string.Empty : manifestPath[..slash];
     }
+
+    /// <summary>A number, or a number written as a string, which AL's compiler also accepts.</summary>
+    private static int? Int(JsonNode? node) => node switch
+    {
+        JsonValue v when v.TryGetValue<int>(out var number) => number,
+        JsonValue v when v.TryGetValue<string>(out var text) && int.TryParse(text, out var parsed) => parsed,
+        _ => null,
+    };
 
     private static string? Str(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;

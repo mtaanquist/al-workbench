@@ -66,7 +66,7 @@
                 <span>
                     Pull request <a href="@opened.PullRequest.HtmlUrl" target="_blank" rel="noopener noreferrer">#@opened.PullRequest.Number</a>
                     on @opened.Repository.FullName adds @(opened.Proposals.Count(p => !p.IsSkipped) == 1 ? "1 test app" : $"{opened.Proposals.Count(p => !p.IsSkipped)} test apps").
-                    To have builds compile them, turn on Compile test apps too on the build pipeline.
+                    Builds won't compile them until you turn on Compile test apps too in the build pipeline settings.
                 </span>
             </Alert>
         }
