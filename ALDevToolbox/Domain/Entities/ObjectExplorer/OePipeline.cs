@@ -144,6 +144,15 @@ public class OePipeline
     public bool ChangedAppsOnly { get; set; } = true;
 
     /// <summary>
+    /// Whether this pipeline's builds compile the solution's test apps too (an app that
+    /// depends on Microsoft's test framework, or sits in a test folder). A test app that
+    /// fails to compile makes the build partial; one that compiles is kept beside the
+    /// build for a test run, and is never delivered, released or indexed. Off by default.
+    /// See <c>.design/object-explorer-project-builds.md</c>, "Test apps" (#1020, #1021).
+    /// </summary>
+    public bool CompileTestApps { get; set; }
+
+    /// <summary>
     /// When the pipeline was disabled; null while it is enabled. A disabled pipeline
     /// keeps its settings and builds but starts no new build: Build is refused, and
     /// pushes and the nightly preview check pass it by. Anyone who may manage the

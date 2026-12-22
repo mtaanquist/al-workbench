@@ -88,6 +88,10 @@ internal sealed class ProjectBuildConfiguration : IEntityTypeConfiguration<OePro
             .WithOne(a => a.ProjectBuild!)
             .HasForeignKey(a => a.ProjectBuildId)
             .OnDelete(DeleteBehavior.Cascade);
+        entity.HasMany(e => e.TestApps)
+            .WithOne(a => a.ProjectBuild!)
+            .HasForeignKey(a => a.ProjectBuildId)
+            .OnDelete(DeleteBehavior.Cascade);
         entity.HasMany(e => e.Logs)
             .WithOne(l => l.ProjectBuild!)
             .HasForeignKey(l => l.ProjectBuildId)

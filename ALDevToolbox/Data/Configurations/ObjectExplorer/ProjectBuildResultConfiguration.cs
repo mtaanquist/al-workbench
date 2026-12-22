@@ -20,6 +20,7 @@ internal sealed class ProjectBuildResultConfiguration : IEntityTypeConfiguration
         entity.Property(e => e.RepoUrl).HasColumnName("repo_url");
         entity.Property(e => e.CommitSha).HasColumnName("commit_sha").HasMaxLength(64);
         entity.Property(e => e.CommitDate).HasColumnName("commit_date");
+        entity.Property(e => e.IsTest).HasColumnName("is_test").HasDefaultValue(false).IsRequired();
         entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
 
         entity.HasOne(e => e.Organization)

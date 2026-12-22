@@ -202,6 +202,7 @@ public class OeProjectBuild
     public ICollection<OeProjectBuildRepoCommit> RepoCommits { get; set; } = new List<OeProjectBuildRepoCommit>();
     public ICollection<OeProjectBuildCommit> Changelog { get; set; } = new List<OeProjectBuildCommit>();
     public ICollection<OeProjectBuildArtifact> Artifacts { get; set; } = new List<OeProjectBuildArtifact>();
+    public ICollection<OeProjectBuildTestApp> TestApps { get; set; } = new List<OeProjectBuildTestApp>();
     public ICollection<OeProjectBuildLog> Logs { get; set; } = new List<OeProjectBuildLog>();
     public ICollection<OeProjectBuildDiagnostic> Diagnostics { get; set; } = new List<OeProjectBuildDiagnostic>();
 

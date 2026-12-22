@@ -41,6 +41,12 @@ public class OeProjectBuildResult
     /// <summary>The committer date of <see cref="CommitSha"/> (UTC). Lets the UI show how fresh the built source was.</summary>
     public DateTime? CommitDate { get; set; }
 
+    /// <summary>
+    /// True for a test app (#1020): compiled to prove it still builds and kept for a test
+    /// run, but never ingested, delivered or released, so it never becomes <c>ingested</c>.
+    /// </summary>
+    public bool IsTest { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }
 
