@@ -33,6 +33,10 @@
         {
             <div class="dep-cat">
                 <span class="dep-cat__name">@group.Key</span>
+                @if (group.Key == ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionApp.Category)
+                {
+                    <span class="form-sec__cap">Built by your team in their own solutions. The version is their newest build.</span>
+                }
                 <div class="check-list">
                     @foreach (var item in group.OrderBy(c => c.Ordering).ThenBy(c => c.DepName))
                     {

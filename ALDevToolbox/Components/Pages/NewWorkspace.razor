@@ -421,6 +421,10 @@
                     <span class="section-label">Shared extensions</span>
                     <span class="form-sec__note">@_selectedShared.Count of @_sharedApps.Count selected</span>
                 </div>
+                <p class="form-sec__cap">
+                    Extensions your team builds once and reuses across customers. The ones you tick are
+                    added as dependencies; their code isn't copied in.
+                </p>
                 <div class="module-list">
                     @foreach (var app in _sharedApps)
                     {
@@ -431,15 +435,12 @@
                                    @onchange="e => OnSharedToggled(app.AppId, (bool)(e.Value ?? false))" />
                             <span class="module-card__row">
                                 <span class="module-card__title">@app.AppName</span>
-                                <span class="module-card__id u-num">@app.Version</span>
+                                <span class="module-card__id">Newest build <span class="u-num">@app.Version</span></span>
                             </span>
                             <span class="module-card__check"><Icon Name="check" Width="12" Height="12" /></span>
                         </label>
                     }
                 </div>
-                <span class="field__hint">
-                    Extensions your customers share, built in their own solutions. The new workspace depends on the ones you pick; their code is not copied in.
-                </span>
                 <FieldError Field="SharedExtensionAppIds" Errors="_errors" />
             </section>
         }
