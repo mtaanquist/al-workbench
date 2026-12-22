@@ -448,7 +448,7 @@ public sealed class ProjectBuildService
                 try
                 {
                     ExtractArtifactSymbols(download, symbolsDir,
-                        includeTestFramework: discovered.Any(d => AppJsonManifestParser.IsTestApp(d.Manifest)));
+                        includeTestFramework: discovered.Any(d => d.IsTest));
                 }
                 catch (InvalidDataException)
                 {
