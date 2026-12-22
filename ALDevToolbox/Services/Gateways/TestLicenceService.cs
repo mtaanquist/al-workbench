@@ -86,27 +86,34 @@ public sealed class TestLicenceService
             throw new PlanValidationException(new Dictionary<string, string> { ["file"] = problem });
         }
 
-        // One row per organisation: two Admins uploading at once would both find none
-        // and the second insert would hit the unique index. Locking the organisation row
-        // makes the second wait and then replace the first. FOR NO KEY UPDATE, so rows
-        // that only reference the organisation don't wait (#1337).
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        await _db.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT 1 FROM organizations WHERE id = {orgId} FOR NO KEY UPDATE", ct);
-        var row = await _db.OrganizationTestLicences.FirstOrDefaultAsync(ct);
-        if (row is null)
+        var encrypted = _protector.Protect(content);
+        var sha = Convert.ToHexStringLower(SHA256.HashData(content));
+        // One row per organisation. Two Admins uploading the first licence at once would
+        // both find none, and the second insert hits the unique index: that one then
+        // replaces the row the first wrote, as if it had come a moment later.
+        for (var attempt = 0; ; attempt++)
         {
-            row = new OrganizationTestLicence { OrganizationId = orgId };
-            _db.OrganizationTestLicences.Add(row);
+            var row = await _db.OrganizationTestLicences.FirstOrDefaultAsync(ct);
+            var adding = row is null;
+            row ??= new OrganizationTestLicence { OrganizationId = orgId };
+            row.FileName = name;
+            row.ContentEncrypted = encrypted;
+            row.Size = content.Length;
+            row.Sha256 = sha;
+            row.UploadedByUserId = _orgContext.CurrentUserId;
+            row.UploadedAt = _clock.GetUtcNow().UtcDateTime;
+            if (adding) _db.OrganizationTestLicences.Add(row);
+            try
+            {
+                await _db.SaveChangesAsync(ct);
+                break;
+            }
+            catch (DbUpdateException ex) when (adding && attempt == 0 && DbErrors.IsUniqueViolation(ex))
+            {
+                // The page keeps its DbContext: the refused insert must not ride along on the retry.
+                _db.Entry(row).State = EntityState.Detached;
+            }
         }
-        row.FileName = name;
-        row.ContentEncrypted = _protector.Protect(content);
-        row.Size = content.Length;
-        row.Sha256 = Convert.ToHexStringLower(SHA256.HashData(content));
-        row.UploadedByUserId = _orgContext.CurrentUserId;
-        row.UploadedAt = _clock.GetUtcNow().UtcDateTime;
-        await _db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
 
         _logger.LogInformation(
             "Licence for test runs {FileName} ({Size} bytes) uploaded for organisation {OrganizationId}.",
