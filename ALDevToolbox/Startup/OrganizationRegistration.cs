@@ -30,6 +30,7 @@ public static class OrganizationRegistration
         services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesEnvironmentService>();
         // Licence uploads and imports on on-premises environments (#1369).
         services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesLicenceService>();
+        services.AddScoped<ALDevToolbox.Services.Gateways.TestLicenceService>();
         // Restart, stop and start a service tier from its environment page (#1371).
         services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesTierActionService>();
         services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesAppUploadService>();

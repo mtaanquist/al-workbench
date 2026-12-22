@@ -3,6 +3,7 @@
 @rendermode InteractiveServer
 @inject ALDevToolbox.Services.ObjectExplorer.Bc.ProjectConnectionService Connection
 @inject ALDevToolbox.Services.Organizations.OrganizationAdminService OrgAdmin
+@inject ALDevToolbox.Services.Gateways.TestLicenceService TestLicences
 @inject ILogger<AdminAdministrationBusinessCentral> Log
 @inject NavigationManager Nav
 @using ALDevToolbox.Domain.ValueObjects
@@ -124,6 +125,8 @@
                 </SettingRow>
             </div>
 
+            <TestLicenceSection Current="_testLicence" />
+
             <div class="card__head">
                 <div>
                     <h2 class="card__title">App registration</h2>
@@ -242,6 +245,7 @@
 @code {
     private OrganizationBcRegistration? _view;
     private bool _loading = true;
+    private ALDevToolbox.Services.Gateways.TestLicenceSummary? _testLicence;
     private bool _saving;
     private string? _okMessage;
     private string? _errMessage;
@@ -272,6 +276,9 @@
             _sandbox.Load(_view.DefaultWindows.SandboxStart, _view.DefaultWindows.SandboxEnd);
             _refreshInterval = _savedRefreshInterval = await OrgAdmin.GetEnvironmentRefreshIntervalAsync();
             _upgradeScope = _savedUpgradeScope = await OrgAdmin.GetUpgradePermissionScopeAsync();
+            // Loaded here, in sequence with the rest, rather than by the section itself:
+            // the page and the section share one DbContext, which allows one query at a time.
+            _testLicence = await TestLicences.GetAsync();
         }
         catch (ProjectAccessDeniedException ex)
         {

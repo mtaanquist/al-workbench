@@ -94,6 +94,10 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
             // who changed what a customer's server is licensed for. Written once; the
             // file's bytes are hashed, not copied (OriginalValuesToDict).
             [typeof(OeProjectLicense)] = AuditEntityType.ProjectLicense,
+            // The licence the organisation's test containers run under (v14): who put
+            // a partner licence into the test machine's hands. Its ciphertext is redacted
+            // like the other secrets, never copied.
+            [typeof(OrganizationTestLicence)] = AuditEntityType.TestLicence,
             // Deliberately absent: GatewaySeenToken, the replay table - one row per
             // gateway request, and nobody's decision.
             // Deliberately absent: GatewayInstance and its tenants, apps, licence and
@@ -475,6 +479,8 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         var hashContent = entry.Entity is WorkspaceExtensionFile or ModuleExtensionFile or OrganizationFile;
         var hashRecipeContent = entry.Entity is RecipeFile or RecipeSuggestionFile;
         var hashAssetBytes = entry.Entity is OrganizationAsset or OeProjectLicense;
+        // The test licence's ciphertext; its Sha256 column already says which file it was.
+        var redactTestLicence = entry.Entity is OrganizationTestLicence;
         // SystemSettings carries the encrypted SMTP password, the encrypted
         // off-site storage access/secret keys, and the GitHub App's client secret
         // and private key. None of the ciphertext lands in
@@ -521,6 +527,10 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
                          or nameof(SystemSettings.GitHubWebhookSecretEncrypted))
             {
                 dict[property.Name] = value is null ? null : "[redacted]";
+            }
+            else if (redactTestLicence && property.Name == nameof(OrganizationTestLicence.ContentEncrypted))
+            {
+                dict[property.Name] = "[redacted]";
             }
             else if (redactPasswordHash && property.Name == nameof(User.PasswordHash))
             {

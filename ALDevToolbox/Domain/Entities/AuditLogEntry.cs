@@ -119,6 +119,12 @@ public enum AuditEntityType
     /// environments (#1369). Written once per upload; the file is recorded by its hash.
     /// </summary>
     ProjectLicense,
+
+    /// <summary>
+    /// The organisation's licence for test containers (v14): uploaded, replaced or
+    /// removed. The file is recorded by its hash.
+    /// </summary>
+    TestLicence,
 }
 
 /// <summary>The kind of change captured by an audit row.</summary>

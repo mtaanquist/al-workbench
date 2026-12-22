@@ -197,6 +197,7 @@ public class AppDbContext : DbContext
     public DbSet<ApplicationVersion> ApplicationVersions => Set<ApplicationVersion>();
     public DbSet<OrganizationSettings> OrganizationSettings => Set<OrganizationSettings>();
     public DbSet<OrganizationAsset> OrganizationAssets => Set<OrganizationAsset>();
+    public DbSet<OrganizationTestLicence> OrganizationTestLicences => Set<OrganizationTestLicence>();
     public DbSet<OrganizationFile> OrganizationFiles => Set<OrganizationFile>();
     public DbSet<GitHubRepositoryStandardFile> GitHubRepositoryStandardFiles => Set<GitHubRepositoryStandardFile>();
     public DbSet<SystemSettings> SystemSettings => Set<SystemSettings>();
@@ -358,6 +359,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<WellKnownDependency>(modelBuilder);
         ScopeToOrganization<OrganizationSettings>(modelBuilder);
         ScopeToOrganization<OrganizationAsset>(modelBuilder);
+        ScopeToOrganization<OrganizationTestLicence>(modelBuilder);
         ScopeToOrganization<OrganizationFile>(modelBuilder);
         ScopeToOrganization<GitHubRepositoryStandardFile>(modelBuilder);
         ScopeToOrganization<OrganizationEmailDomain>(modelBuilder);
