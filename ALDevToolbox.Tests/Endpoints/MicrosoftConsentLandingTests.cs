@@ -2,6 +2,10 @@ using System.Net;
 using ALDevToolbox.Endpoints;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace ALDevToolbox.Tests.Endpoints;
 
@@ -65,9 +69,40 @@ public sealed class MicrosoftConsentLandingTests : IDisposable
             .Should().Be($"{RouteConstants.Login}?{RouteConstants.ErrQuery}=entra-failed");
     }
 
+    [Fact]
+    public async Task An_error_on_our_own_sign_in_still_fails_as_a_sign_in()
+    {
+        // Microsoft returns our state on an error too, so a cancelled sign-in
+        // must not be mistaken for a consent landing.
+        var options = _factory.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>()
+            .Get(EntraAuthEndpoints.AuthenticationScheme);
+        var properties = new AuthenticationProperties { RedirectUri = "/" };
+        properties.Items[EntraAuthEndpoints.ClientIdItem] = Guid.NewGuid().ToString();
+        var state = Uri.EscapeDataString(options.StateDataFormat.Protect(properties));
+        using var client = _factory.CreateClient();
+
+        var response = await client.GetAsync(
+            $"{EntraAuthEndpoints.CallbackPath}?error=access_denied&state={state}", TestContext.Current.CancellationToken);
+
+        response.Headers.Location!.ToString()
+            .Should().Be($"{RouteConstants.Login}?{RouteConstants.ErrQuery}=entra-failed");
+    }
+
+    [Fact]
+    public async Task A_callback_with_a_code_is_never_forwarded()
+    {
+        using var client = _factory.CreateClient();
+
+        var response = await client.GetAsync(
+            $"{EntraAuthEndpoints.CallbackPath}?code=abc&admin_consent=True", TestContext.Current.CancellationToken);
+
+        response.Headers.Location!.ToString().Should().NotStartWith(RouteConstants.MicrosoftConsent);
+    }
+
     [Theory]
     [InlineData($"?admin_consent=True&tenant={Tenant}", "Consent granted", Tenant)]
     [InlineData("?error=1", "Consent wasn't granted", null)]
+    [InlineData("?admin_consent=False", "Consent wasn't granted", null)]
     [InlineData("", "Nothing to confirm", null)]
     public async Task The_consent_page_shows_the_outcome_to_someone_not_signed_in(string query, string title, string? shows)
     {

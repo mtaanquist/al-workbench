@@ -30,11 +30,11 @@
                 <p class="auth__sub">
                     @if (_tenant is not null)
                     {
-                        <span>AL Workbench is now authorised in tenant <code class="code">@_tenant</code>.</span>
+                        <span>The app is now authorised in tenant <code class="code">@_tenant</code>.</span>
                     }
                     else
                     {
-                        <span>AL Workbench is now authorised in your tenant.</span>
+                        <span>The app is now authorised in your tenant.</span>
                     }
                     You can close this tab.
                 </p>
@@ -55,7 +55,7 @@ else if (_outcome == Outcome.Refused)
 else
 {
     <AuthCard Title="Nothing to confirm">
-        <Sub>This page shows the result after consent is granted to AL Workbench in Microsoft Entra.</Sub>
+        <Sub>This page shows the result after an administrator grants consent in Microsoft Entra.</Sub>
         <Foot>
             <a class="auth__link" href="/">Go to AL Workbench</a>
         </Foot>
@@ -79,6 +79,7 @@ else
         _tenant = Guid.TryParse(Tenant, out var tenant) ? tenant.ToString() : null;
         _outcome = !string.IsNullOrEmpty(Error) ? Outcome.Refused
             : string.Equals(AdminConsent, "true", StringComparison.OrdinalIgnoreCase) ? Outcome.Granted
+            : !string.IsNullOrEmpty(AdminConsent) ? Outcome.Refused
             : Outcome.None;
     }
 }

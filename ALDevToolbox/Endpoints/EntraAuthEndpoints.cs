@@ -214,6 +214,11 @@ internal static class EntraAuthEndpoints
         else forward["admin_consent"] = string.Equals(adminConsent, "true", StringComparison.OrdinalIgnoreCase) ? "True" : "False";
         if (Guid.TryParse(tenant, out var tenantId)) forward["tenant"] = tenantId.ToString();
 
+        ctx.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>()
+            .CreateLogger(typeof(EntraAuthEndpoints))
+            .LogInformation("Microsoft admin-consent landing for tenant {Tenant}: {Outcome}",
+                forward.GetValueOrDefault("tenant") ?? "unknown",
+                forward.ContainsKey("error") ? "refused" : forward["admin_consent"]);
         ctx.HandleResponse();
         ctx.Response.Redirect(Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(RouteConstants.MicrosoftConsent, forward));
         return Task.CompletedTask;
