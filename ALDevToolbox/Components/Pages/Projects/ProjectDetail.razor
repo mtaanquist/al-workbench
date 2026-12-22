@@ -126,7 +126,7 @@
         {
             @if (IsSharedExtension)
             {
-                <text>An extension other solutions depend on. Name it, add its repository, and choose who can see it.</text>
+                <text>Name it, add its repository, and choose who can see it.</text>
             }
             else
             {
@@ -141,7 +141,7 @@
         @if (Id is not null && _loadedProject is not null)
         {
             <button type="button" class="btn" @onclick="ToggleFollowAsync" disabled="@_followSaving" data-follow
-                    title="@(_following ? "You hear when Business Central schedules or moves an update for this solution" : "Hear when Business Central schedules or moves an update for this solution")">
+                    title="@(IsSharedExtension ? null : _following ? "You hear when Business Central schedules or moves an update for this solution" : "Hear when Business Central schedules or moves an update for this solution")">
                 <Icon Name="@(_following ? "check" : "bell")" Width="15" Height="15" />
                 <span>@(_following ? "Following" : "Follow")</span>
             </button>
@@ -162,7 +162,7 @@
             }
             <button type="button" class="btn btn--primary" @onclick="SaveAsync" disabled="@_saving">
                 <Icon Name="@(Id is null ? "plus" : "save")" Width="15" Height="15" />
-                <span>@(_saving ? "Saving..." : Id is null ? (IsSharedExtension ? "Create shared extension" : "Create solution") : "Save solution")</span>
+                <span>@(_saving ? "Saving..." : Id is null ? (IsSharedExtension ? "Create shared extension" : "Create solution") : IsSharedExtension ? "Save shared extension" : "Save solution")</span>
             </button>
         }
     </Actions>
@@ -209,7 +209,7 @@
         @if (!_canManage)
         {
             <p class="u-muted">
-                You're viewing this solution. Only its owner@(_header?.OwnerName is { } ownerName ? $" ({ownerName})" : ""), someone on its team, or an admin can change or build it — you can still
+                You're viewing this @(IsSharedExtension ? "shared extension" : "solution"). Only its owner@(_header?.OwnerName is { } ownerName ? $" ({ownerName})" : ""), someone on its team, or an admin can change or build it — you can still
                 @* The Pipelines list searched for this solution, not /pipelines/{Id}:
                    that route takes a pipeline's id, so it opened whichever pipeline
                    happened to share this solution's number - or nothing. *@
@@ -339,7 +339,7 @@
     /// </summary>
     [SupplyParameterFromQuery(Name = "tab")] public string? OpenTab { get; set; }
 
-    /// <summary><c>?kind=shared</c> on <c>/solutions/new</c> starts the form as a shared extension (the Repositories page's "Add shared extension").</summary>
+    /// <summary><c>?kind=shared</c> on <c>/solutions/new</c> starts the form as a shared extension (the Repositories page's "New shared extension").</summary>
     [SupplyParameterFromQuery(Name = "kind")] public string? OpenKind { get; set; }
 
     private enum Section { General, Repos, Customer, Environments, Bc, Pipelines, Symbols, Access }
@@ -522,9 +522,9 @@
     /// </summary>
     private string NewAccessSummary => _newAccess.Visibility switch
     {
-        ProjectVisibility.Private => "Only the teams you picked can see this solution.",
-        ProjectVisibility.ReadOnly => "Anyone in your organisation can see this solution; only the teams you picked can change it.",
-        _ => "Anyone in your organisation will be able to see and change this solution.",
+        ProjectVisibility.Private => $"Only the teams you picked can see this {Noun}.",
+        ProjectVisibility.ReadOnly => $"Anyone in your organisation can see this {Noun}; only the teams you picked can change it.",
+        _ => $"Anyone in your organisation will be able to see and change this {Noun}.",
     };
     private string? _message;
     private Dictionary<string, string> _errors = new();
@@ -944,6 +944,8 @@
     /// <summary>Hosted anywhere but Business Central online. See .design/solution-customer-info.md.</summary>
     private bool IsOnPremises => _loadedProject?.IsOnPremises == true;
 
+    private string Noun => IsSharedExtension ? "shared extension" : "solution";
+
     private string NewTitle => IsSharedExtension ? "New shared extension" : "New solution";
 
     /// <summary>A shared extension, or one being created as one.</summary>
@@ -1084,7 +1086,7 @@
             await Projects.UpdateProjectAsync(Id.Value, input);
             await LoadAsync();
             HydrateEdit();
-            _message = "Solution saved.";
+            _message = IsSharedExtension ? "Shared extension saved." : "Solution saved.";
             // A new address moves the page with it, or the one in the bar stops working.
             // Rewritten rather than navigated to, like a tab click: a navigation builds
             // the page afresh and the confirmation above would go with it.

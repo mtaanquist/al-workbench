@@ -46,6 +46,7 @@
                 <h2 class="untracked-repos__title" id="untracked-repos-title">@Heading</h2>
                 <p class="untracked-repos__sub">
                     Repositories in @OrgName that hold an AL extension and are not part of any solution yet.
+                    Add one several customers depend on as a shared extension.
                 </p>
             </div>
             <div class="untracked-repos__check">
@@ -349,7 +350,7 @@
             Logger.LogWarning(ex, "Could not track {RepoFullName} as a solution.", row.FullName);
             _errors = new Dictionary<string, string>
             {
-                ["Name"] = "The solution could not be created just now. Try again.",
+                ["Name"] = SharedKind ? "The shared extension could not be added just now. Try again." : "The solution could not be created just now. Try again.",
             };
         }
         finally

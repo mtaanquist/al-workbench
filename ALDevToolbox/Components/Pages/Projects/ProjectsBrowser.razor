@@ -34,7 +34,7 @@
           Trail='@([new("Home", "/"), new("Solutions")])'>
     <SubtitleContent>
         One solution per customer: what they run, how to reach them, and the repositories that
-        build their extensions.
+        build their extensions. Shared extensions several customers depend on are listed below.
     </SubtitleContent>
     <Actions>
         <a class="btn btn--primary" href="/solutions/new">
@@ -97,6 +97,10 @@
                     <a class="btn btn--primary" href="/solutions/new">
                         <Icon Name="plus" Width="15" Height="15" />
                         <span>New solution</span>
+                    </a>
+                    <a class="btn" href="/solutions/new?kind=shared">
+                        <Icon Name="plus" Width="15" Height="15" />
+                        <span>New shared extension</span>
                     </a>
                 </Action>
             </EmptyState>
@@ -198,8 +202,7 @@
             </tbody>
         </table>
         }
-        @if (SharedExtensions.Count > 0)
-        {
+        @* Always shown, so the kind is discoverable before the first one exists. *@
             @* Extensions other solutions depend on. Kept apart so they are never read as
                customers: they have no hosting, version or deliveries of their own. *@
             <section class="sol-shared" aria-labelledby="sol-shared-title">
@@ -210,6 +213,12 @@
                         <span>New shared extension</span>
                     </a>
                 </div>
+                @if (SharedExtensions.Count == 0)
+                {
+                    <p class="u-muted">None yet. An extension several customers depend on, such as a connector you maintain, goes here.</p>
+                }
+                else
+                {
                 <table class="data-table">
                     <thead>
                         <tr>
@@ -240,8 +249,8 @@
                         }
                     </tbody>
                 </table>
+                }
             </section>
-        }
     </ChildContent>
 </ListPage>
 

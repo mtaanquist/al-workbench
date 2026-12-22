@@ -48,7 +48,7 @@
            a shared extension, not as one customer's solution (#1870). *@
         <a class="btn" href="/solutions/new?kind=shared">
             <Icon Name="plus" Width="15" Height="15" />
-            <span>Add shared extension</span>
+            <span>New shared extension</span>
         </a>
         @if (_canUseGitHub && _rows is { Count: > 0 })
         {
@@ -144,10 +144,12 @@
                 <EmptyState Icon="folder-git-2" Title="No repositories yet">
                     <Text>
                         Repositories appear here once a solution has one. Open a solution and add
-                        its repositories on the Repositories tab.
+                        its repositories on the Repositories tab. An extension you maintain for several
+                        customers is added as a shared extension instead.
                     </Text>
                     <Action>
                         <a class="btn" href="/solutions">Go to solutions</a>
+                        <a class="btn" href="/solutions/new?kind=shared">New shared extension</a>
                     </Action>
                 </EmptyState>
             }

@@ -28,7 +28,7 @@ solution is created and never changed afterwards.
   `object-explorer-project-builds.md`, "Resolve symbols"), so a Private shared extension would be
   one nobody could build against. The create form and the Access tab do not offer Private, and
   `ProjectService` refuses it on create and in `SetAccessAsync`.
-- **Where it is created.** `/solutions/new?kind=shared` (the Repositories page's "Add shared
+- **Where it is created.** `/solutions/new?kind=shared` (the Repositories page's "New shared
   extension" and the Solutions list's shared group link there), the kind choice on the create
   form, and "Add as shared extension" on a repository the untracked-repositories panel lists.
 - **Where it is listed.** The Solutions list shows shared extensions as their own group under
