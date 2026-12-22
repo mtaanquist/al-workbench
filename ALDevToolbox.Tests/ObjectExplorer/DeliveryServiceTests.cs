@@ -2700,6 +2700,67 @@ public sealed class DeliveryServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_deployment_that_installs_a_shared_extension_first_cannot_be_moved_to_a_later_update()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        await MirrorInstalledAsync(ctx, seed, "CRONUS Sales");
+        await SeedSharedDependencyAsync(ctx, seed);
+        var deliveryId = await NewService(ctx).ScheduleDeliveryAsync(seed.ReleasePipelineId, seed.BuildId, DateTime.UtcNow.AddHours(4));
+
+        var act = () => NewService(_db.NewContext()).RescheduleDeliveryAsync(deliveryId, RescheduleTiming.NextMinorUpdate);
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["Timing"].Should().Contain("CRONUS Profiles");
+    }
+
+    [Fact]
+    public async Task Approving_a_proposal_adds_a_shared_extension_the_environment_lost_since_it_was_prepared()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        var appId = await SeedSharedDependencyAsync(ctx, seed);
+        ctx.OeEnvironmentApps.Add(new OeEnvironmentApp
+        {
+            OrganizationId = TestDb.DefaultOrgId, EnvironmentId = seed.EnvironmentId, AppId = appId,
+            Name = "CRONUS Profiles", Publisher = "CRONUS A/S", Version = "2.0.0.0", FetchedAt = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync();
+        await PrepareOnNewBuildAsync(ctx, seed.ReleasePipelineId);
+        var proposedId = (await NewService(ctx).ProposeReleasesForBuildAsync(seed.BuildId)).Single();
+        (await ctx.OeProjectDeliveryResults.CountAsync(r => r.ProjectDeliveryId == proposedId)).Should().Be(1);
+        await ctx.OeEnvironmentApps.Where(a => a.EnvironmentId == seed.EnvironmentId).ExecuteDeleteAsync();
+
+        await using (var approve = _db.NewContext()) await NewService(approve).ApproveProposalAsync(proposedId);
+
+        await using var read = _db.NewContext();
+        var rows = await read.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == proposedId).OrderBy(r => r.Ordering).ToListAsync();
+        rows.Select(r => r.AppName).Should().Equal("CRONUS Profiles", "CRONUS Sales");
+        rows[0].IsSharedExtension.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_shared_extension_whose_build_was_removed_is_skipped_when_the_environment_already_has_it()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        var appId = await SeedSharedDependencyAsync(ctx, seed);
+        var deliveryId = await NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+        var sharedArtifactId = await ctx.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == deliveryId && r.IsSharedExtension)
+            .Select(r => r.SharedArtifactId!.Value).SingleAsync();
+        await ctx.OeProjectBuildArtifacts.Where(a => a.Id == sharedArtifactId).ExecuteDeleteAsync();
+        // Installed some other way between queueing and running.
+        _apps.Installed.Add(InstalledApp("CRONUS Profiles") with { AppId = appId, Version = "2.0.0.0" });
+
+        await using (var run = _db.NewContext()) await NewService(run).RunDeliveryAsync(deliveryId);
+
+        await using var read = _db.NewContext();
+        var delivery = await read.OeProjectDeliveries.Include(d => d.Results).SingleAsync(d => d.Id == deliveryId);
+        delivery.Status.Should().Be(ProjectDeliveryStatus.Deployed);
+        delivery.Results.OrderBy(r => r.Ordering).First().Status.Should().Be(ProjectDeliveryResultStatus.Skipped);
+        _apps.UploadedOrder.Should().Equal("CRONUS Sales");
+    }
+
+    [Fact]
     public async Task A_shared_extension_whose_build_was_removed_fails_the_deployment_with_its_name()
     {
         await using var ctx = _db.NewContext();

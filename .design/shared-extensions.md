@@ -66,7 +66,13 @@ What it deliberately does not do:
 - It is refused under an install timing that waits for an update, for the same reason a build
   with several apps is: Business Central installs scheduled apps in no order we control.
 - A shared extension whose build has been deleted since the deployment was queued fails the
-  deployment with that app named; nothing is sent.
+  deployment with that app named, and nothing is sent, unless the environment already has it at
+  that version or newer, in which case it is skipped. Its row records the app id up front so it
+  can still be matched.
+- Moving such a deployment to a later update is refused for the same reason as above.
+- Approving a prepared deployment works its rows out again, since the environment or the setting
+  may have changed since it was prepared.
+- On-premises, the shared extension's objects go through the licence check with the build's own.
 
 ## Still to come
 
