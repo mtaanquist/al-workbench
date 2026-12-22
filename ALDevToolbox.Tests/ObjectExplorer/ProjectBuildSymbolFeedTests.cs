@@ -445,6 +445,29 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shared_artifact_replaced_while_the_build_ran_is_recorded_without_it()
+    {
+        var (projectId, releaseId, buildId) = await SeedAsync();
+        var siblingBuild = await SeedSiblingBuildAsync("Contoso", ProjectVisibility.Public, "1.2.0.0");
+        // The sibling build is rerun while this one compiles: its artifact rows are replaced.
+        _tools.BeforeCompile = () =>
+        {
+            using var seed = _db.NewContext();
+            seed.OeProjectBuildArtifacts.RemoveRange(seed.OeProjectBuildArtifacts.Where(a => a.ProjectBuildId == siblingBuild));
+            seed.SaveChanges();
+        };
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        Status(outcome, "CRONUS PTE Extension").Should().Be(ProjectBuildResultStatus.Compiled,
+            "recording the link never fails a build whose apps compiled");
+        await using var read = _db.NewContext();
+        var link = await read.OeProjectBuildDependencies.AsNoTracking().SingleAsync(d => d.ProjectBuildId == buildId);
+        link.SourceArtifactId.Should().BeNull();
+        link.SourceBuildId.Should().Be(siblingBuild);
+    }
+
+    [Fact]
     public async Task A_rerun_records_the_shared_dependency_once()
     {
         var (projectId, releaseId, buildId) = await SeedAsync();
@@ -481,6 +504,8 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         (await SymbolsLogAsync(buildId)).Should()
             .Contain($"Could not resolve Someone's PTE ({PteId}) 1.0.0.0 or later")
             .And.Contain("no successful build of this solution or of a Public or Read-only solution has it");
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuildDependencies.AnyAsync(d => d.ProjectBuildId == buildId)).Should().BeFalse();
     }
 
     [Fact]
@@ -1889,6 +1914,9 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         /// <summary>The argument list of every <c>git clone</c> run.</summary>
         public List<IReadOnlyList<string>> Clones { get; } = new();
 
+        /// <summary>Runs at the start of every compile, for a test that changes the database while a build runs.</summary>
+        public Action? BeforeCompile { get; set; }
+
         /// <summary>Per compiled extension: the version of each dependency the compiler found in the cache.</summary>
         public Dictionary<string, Dictionary<string, string>> SeenVersions { get; } = new();
 
@@ -2006,6 +2034,7 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
 
         private ProcessRunResult Compile(IReadOnlyList<string> args)
         {
+            BeforeCompile?.Invoke();
             string Arg(string name) => args.Single(a => a.StartsWith(name, StringComparison.Ordinal))[name.Length..];
             var project = Arg("/project:");
             var cache = Arg("/packagecachepath:");

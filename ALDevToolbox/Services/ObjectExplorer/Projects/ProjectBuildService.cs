@@ -1598,29 +1598,53 @@ public sealed class ProjectBuildService
     /// Replaces the build's links to the shared extensions it compiled against (clears stale
     /// rows so a retry doesn't duplicate). An app a stored upload later overwrote in the
     /// symbols is never among them: the resolver skips anything an upload carries.
+    /// Best-effort, like the logs: the apps compiled whatever happens here, so a failure
+    /// only costs the record, never the build.
     /// </summary>
     private async Task PersistSharedDependenciesAsync(OeProjectBuild build, List<ResolvedBuildArtifact> shared, CancellationToken ct)
     {
-        var stale = await _db.OeProjectBuildDependencies.Where(d => d.ProjectBuildId == build.Id).ToListAsync(ct);
-        if (stale.Count > 0) _db.OeProjectBuildDependencies.RemoveRange(stale);
-
-        var now = _clock.GetUtcNow().UtcDateTime;
-        foreach (var d in shared)
+        try
         {
-            _db.OeProjectBuildDependencies.Add(new OeProjectBuildDependency
+            var stale = await _db.OeProjectBuildDependencies.Where(d => d.ProjectBuildId == build.Id).ToListAsync(ct);
+            if (stale.Count > 0) _db.OeProjectBuildDependencies.RemoveRange(stale);
+
+            // The artifact ids were read before compiling. A rerun of the source build in
+            // the meantime replaces its rows under new ids, and inserting the old id would
+            // break the foreign key; the source build and app id still say what was used.
+            var artifactIds = shared.Select(d => d.ArtifactId).ToList();
+            var stillThere = await _db.OeProjectBuildArtifacts.AsNoTracking()
+                .Where(a => artifactIds.Contains(a.Id))
+                .Select(a => a.Id)
+                .ToListAsync(ct);
+
+            var now = _clock.GetUtcNow().UtcDateTime;
+            foreach (var d in shared)
             {
-                OrganizationId = build.OrganizationId,
-                ProjectBuildId = build.Id,
-                AppId = d.AppId,
-                AppName = Truncate(d.AppName, 250),
-                AppVersion = Truncate(d.AppVersion, 50),
-                SourceArtifactId = d.ArtifactId,
-                SourceProjectId = d.ProjectId,
-                SourceBuildId = d.BuildId,
-                CreatedAt = now,
-            });
+                _db.OeProjectBuildDependencies.Add(new OeProjectBuildDependency
+                {
+                    OrganizationId = build.OrganizationId,
+                    ProjectBuildId = build.Id,
+                    AppId = d.AppId,
+                    AppName = Truncate(d.AppName, 250),
+                    AppVersion = Truncate(d.AppVersion, 50),
+                    SourceArtifactId = stillThere.Contains(d.ArtifactId) ? d.ArtifactId : null,
+                    SourceProjectId = d.ProjectId,
+                    SourceBuildId = d.BuildId,
+                    CreatedAt = now,
+                });
+            }
+            await _db.SaveChangesAsync(ct);
         }
-        await _db.SaveChangesAsync(ct);
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Recording the shared extensions build {BuildId} compiled against failed; the build is unaffected.", build.Id);
+            // Only these rows are let go: the build itself stays tracked, and later saves
+            // of its status must not retry the failed insert.
+            foreach (var entry in _db.ChangeTracker.Entries<OeProjectBuildDependency>().ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+        }
     }
 
     /// <summary>Replaces the build's logs with <paramref name="logs"/> (idempotent across the success-path and the failure finally).</summary>

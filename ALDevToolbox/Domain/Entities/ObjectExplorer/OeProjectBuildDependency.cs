@@ -31,8 +31,9 @@ public class OeProjectBuildDependency
     public string AppVersion { get; set; } = string.Empty;
 
     /// <summary>
-    /// The retained <c>.app</c> the build copied. Null once that artifact is gone (its
-    /// build was deleted); the name, version and source solution still say what was used.
+    /// The retained <c>.app</c> the build copied. Null once that row is gone: a rerun of the
+    /// source build replaces its artifact rows under new ids, and deleting it removes them.
+    /// A reader then looks the app up by <see cref="SourceBuildId"/> and <see cref="AppId"/>.
     /// </summary>
     public int? SourceArtifactId { get; set; }
     public OeProjectBuildArtifact? SourceArtifact { get; set; }
