@@ -19,8 +19,11 @@ public sealed partial class AzureDevOpsClient
     /// <summary>Azure DevOps's host for the graph and identity APIs.</summary>
     public const string VsspsHost = "vssps.dev.azure.com";
 
-    /// <summary>The Git Repositories security namespace.</summary>
-    public const string GitRepositoriesNamespace = "2e9eb7ed-3c0a-47d4-87c1-0ffdcd8b1f63";
+    /// <summary>
+    /// The Git Repositories security namespace, as Microsoft's namespace reference
+    /// gives it. A wrong id is not refused but answered 500 (TF205045), #1854.
+    /// </summary>
+    public const string GitRepositoriesNamespace = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87";
 
     /// <summary>The graph API's version: it is still a preview in 7.1.</summary>
     private const string GraphApiVersion = "7.1-preview.1";
@@ -33,9 +36,8 @@ public sealed partial class AzureDevOpsClient
         AzureDevOpsProject project, IReadOnlyList<string> securityTokens, int permissions, string token, string scope,
         CancellationToken ct = default)
     {
-        // The batch evaluation, one entry per token, rather than the GET that
-        // packs every token into one delimited query value: that one answered
-        // 500 in production for repository tokens.
+        // The batch evaluation, one entry per token, so nothing depends on how
+        // a delimited query value is split.
         var path = $"/{Uri.EscapeDataString(project.Organization)}/_apis/security/permissionevaluationbatch?api-version={ApiVersion}";
         var payload = new
         {

@@ -210,7 +210,7 @@ lock can be undone in Azure DevOps by anyone who can manage the repository's sec
 - **Checked up front, changing nothing:** when the switch is turned on (and when rename or a
   companion is toggled), and again in `StartMigrationAsync`, for the repositories the run would
   lock only (see `SourcesToLock` below). It asks for the Admin's Manage permissions (and
-  Rename repository) on each repository with the batch permission evaluation API (the GET that packs the tokens into one query answered 500 in production, #1854), lists the groups and build
+  Rename repository) on each repository with the batch permission evaluation API in the Git Repositories namespace (`2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87`; a mistyped id answered 500, TF205045, in production, #1854), lists the groups and build
   service identities and resolves them to identity descriptors, and when renaming checks that no
   other repository already has the archived name (a moved repository that keeps its name
   counts). A refusal names the scope the token lacks (Security (Manage), Graph (Read),

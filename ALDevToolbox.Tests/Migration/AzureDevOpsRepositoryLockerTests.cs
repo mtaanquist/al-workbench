@@ -108,6 +108,11 @@ public sealed class AzureDevOpsRepositoryLockerTests : IDisposable
     }
 
     [Fact]
+    public void The_git_repositories_namespace_is_the_one_azure_devops_has() =>
+        // From Microsoft's namespace reference; a mistyped id answers 500 (#1854).
+        AzureDevOpsClient.GitRepositoriesNamespace.Should().Be("2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87");
+
+    [Fact]
     public async Task An_azure_devops_error_says_what_azure_devops_said()
     {
         await SeedUserWithTokenAsync();
