@@ -304,34 +304,40 @@ public sealed class ProjectBuildService
                 await PersistRepoProvenanceAsync(build, project, clones, logs, ct);
             }
 
-            // 2. Discover extensions across the successful clones.
+            // 2. Discover extensions across the successful clones. Test apps are left
+            //    out unless the pipeline compiles them (#1020); then they are walked
+            //    into test folders too and carried as IsTest, so later steps keep them
+            //    out of everything that ships (#1021).
+            var compileTestApps = build?.PipelineId is int testPipelineId
+                && await _db.OePipelines.AsNoTracking().AnyAsync(p => p.Id == testPipelineId && p.CompileTestApps, ct);
             var discovered = new List<DiscoveredApp>();
             var testApps = new List<string>();
             foreach (var clone in clones)
             {
-                foreach (var projectDir in DiscoverAppProjectDirs(clone.Dir))
+                foreach (var (projectDir, inTestFolder) in DiscoverAppProjectDirs(clone.Dir, includeTestFolders: compileTestApps))
                 {
                     var manifest = TryReadManifest(projectDir);
                     if (manifest is null)
                     {
                         results.Add(new BuildAppResult(Path.GetFileName(projectDir), string.Empty,
                             ProjectBuildResultStatus.Failed, "Could not read app.json in this folder.",
-                            RepoUrl: clone.Url, CommitSha: clone.CommitSha, CommitDate: clone.CommitDate));
+                            RepoUrl: clone.Url, CommitSha: clone.CommitSha, CommitDate: clone.CommitDate, IsTest: inTestFolder));
                         continue;
                     }
-                    if (AppJsonManifestParser.IsTestApp(manifest))
+                    var isTest = inTestFolder || AppJsonManifestParser.IsTestApp(manifest);
+                    if (isTest && !compileTestApps)
                     {
                         testApps.Add(string.IsNullOrWhiteSpace(manifest.Name) ? Path.GetFileName(projectDir) : manifest.Name);
                         continue;
                     }
-                    discovered.Add(new DiscoveredApp(projectDir, manifest, clone));
+                    discovered.Add(new DiscoveredApp(projectDir, manifest, clone, isTest));
                 }
             }
             if (testApps.Count > 0)
             {
                 logs.Add(new PendingLog(null, "Build", DescribeSkippedTestApps(testApps)));
             }
-            if (discovered.Count == 0)
+            if (!discovered.Any(d => !d.IsTest))
             {
                 throw new InvalidOperationException(DescribeNothingToBuild(results));
             }
@@ -342,9 +348,9 @@ public sealed class ProjectBuildService
             var selectedIds = ParseSelectedAppIds(build?.RequestedAppIdsJson);
             if (selectedIds is not null)
             {
-                var kept = FilterBySelection(discovered, selectedIds);
-                var skipped = discovered.Count - kept.Count;
-                if (kept.Count == 0)
+                var kept = KeepTestAppsOfSelection(discovered, FilterBySelection(discovered, selectedIds));
+                var skipped = discovered.Count(d => !d.IsTest) - kept.Count(d => !d.IsTest);
+                if (!kept.Any(d => !d.IsTest))
                 {
                     throw new InvalidOperationException(
                         "None of the selected extensions were found in the repositories. They may have moved or been removed since the build was requested.");
@@ -352,7 +358,7 @@ public sealed class ProjectBuildService
                 if (skipped > 0)
                 {
                     logs.Add(new PendingLog(null, "Build",
-                        $"Compiling {kept.Count} of {discovered.Count} discovered extension(s); {skipped} were excluded by the build's selection."));
+                        $"Compiling {kept.Count(d => !d.IsTest)} of {discovered.Count(d => !d.IsTest)} discovered extension(s); {skipped} were excluded by the build's selection."));
                 }
                 discovered = kept;
             }
@@ -367,7 +373,8 @@ public sealed class ProjectBuildService
             var carried = new Dictionary<string, CarriedApp>(StringComparer.Ordinal);
             if (settings is { ChangedAppsOnly: true })
             {
-                carried = await FindUnchangedAppsAsync(build!, discovered, settings.PublishesToGitHub, logs, ct);
+                // A test app is compiled every time: nothing ships it, so nothing is saved by carrying it.
+                carried = await FindUnchangedAppsAsync(build!, discovered.Where(d => !d.IsTest).ToList(), settings.PublishesToGitHub, logs, ct);
                 discovered = discovered
                     .Select(d => carried.TryGetValue(NormalizeAppId(d.Manifest.Id), out var c)
                         ? d with { Manifest = d.Manifest with { Version = c.Version } }
@@ -381,7 +388,7 @@ public sealed class ProjectBuildService
             if (settings is { AutoVersion: true })
             {
                 var numbered = StampBuildNumber(
-                    discovered.Where(d => !carried.ContainsKey(NormalizeAppId(d.Manifest.Id))).ToList(), build!.Id, logs);
+                    discovered.Where(d => !d.IsTest && !carried.ContainsKey(NormalizeAppId(d.Manifest.Id))).ToList(), build!.Id, logs);
                 var byDir = numbered.ToDictionary(d => d.ProjectDir, StringComparer.Ordinal);
                 discovered = discovered.Select(d => byDir.GetValueOrDefault(d.ProjectDir) ?? d).ToList();
             }
@@ -486,6 +493,7 @@ public sealed class ProjectBuildService
             //    becomes a symbol for the apps that depend on it.
             var uploads = new List<AppFileUpload>();
             var artifacts = new List<PendingArtifact>();
+            var testArtifacts = new List<PendingArtifact>();
             List<StoredSymbolPackage>? storedSymbols = null;
             List<InstalledAppFact>? installedApps = null;
 
@@ -583,7 +591,7 @@ public sealed class ProjectBuildService
                     }
                     results.Add(new BuildAppResult(app.Manifest.Name, app.Manifest.Id,
                         ProjectBuildResultStatus.Failed, missingMessage ?? $"Compilation failed (see the build report for {app.Manifest.Name}).",
-                        RepoUrl: app.Repo.Url, CommitSha: app.Repo.CommitSha, CommitDate: app.Repo.CommitDate));
+                        RepoUrl: app.Repo.Url, CommitSha: app.Repo.CommitSha, CommitDate: app.Repo.CommitDate, IsTest: app.IsTest));
                     continue;
                 }
                 if (earlier is not null)
@@ -608,6 +616,18 @@ public sealed class ProjectBuildService
                 // cleanup, and copy it into the symbol dir for dependents.
                 var bytes = await File.ReadAllBytesAsync(compiled, ct);
                 var fileName = Path.GetFileName(compiled);
+                if (app.IsTest)
+                {
+                    // Kept for a test run only: never ingested, so it stays out of the
+                    // Object Explorer, and never an artifact, so nothing delivers or
+                    // releases it (#1021). It stays in the symbol dir for a test app
+                    // that builds on it.
+                    testArtifacts.Add(new PendingArtifact(fileName, BuildArtifactAppIdBackfill.CanonicalAppId(app.Manifest.Id), app.Manifest.Name, app.Manifest.Version, app.Manifest.Runtime, bytes));
+                    results.Add(new BuildAppResult(app.Manifest.Name, app.Manifest.Id,
+                        ProjectBuildResultStatus.Compiled, null,
+                        RepoUrl: app.Repo.Url, CommitSha: app.Repo.CommitSha, CommitDate: app.Repo.CommitDate, IsTest: true));
+                    continue;
+                }
                 uploads.Add(new AppFileUpload(
                     FileName: fileName,
                     AppStream: new MemoryStream(bytes, writable: false),
@@ -629,6 +649,7 @@ public sealed class ProjectBuildService
             if (build is not null)
             {
                 await PersistArtifactsAsync(build, artifacts, ct);
+                await PersistTestAppsAsync(build, testArtifacts, ct);
             }
 
             // Project labels aren't unique (the release id is their identity), so
@@ -1147,6 +1168,7 @@ public sealed class ProjectBuildService
                 RepoUrl = r.RepoUrl,
                 CommitSha = r.CommitSha,
                 CommitDate = r.CommitDate,
+                IsTest = r.IsTest,
                 CreatedAt = now,
             });
         }
@@ -1161,7 +1183,7 @@ public sealed class ProjectBuildService
     public async Task MarkCompiledResultsIngestedAsync(int releaseId, CancellationToken ct = default)
     {
         var rows = await _db.OeProjectBuildResults
-            .Where(r => r.ReleaseId == releaseId && r.Status == ProjectBuildResultStatus.Compiled)
+            .Where(r => r.ReleaseId == releaseId && r.Status == ProjectBuildResultStatus.Compiled && !r.IsTest)
             .ToListAsync(ct);
         foreach (var row in rows) row.Status = ProjectBuildResultStatus.Ingested;
         if (rows.Count > 0) await _db.SaveChangesAsync(ct);
@@ -1566,6 +1588,30 @@ public sealed class ProjectBuildService
     // ── ProjectBuild artifacts + logs ───────────────────────────────────────
 
     /// <summary>Replaces the build's retained deliverables with <paramref name="artifacts"/> (clears stale rows so a retry doesn't duplicate).</summary>
+    /// <summary>Replaces the build's test apps (#1021). See <see cref="OeProjectBuildTestApp"/>.</summary>
+    private async Task PersistTestAppsAsync(OeProjectBuild build, List<PendingArtifact> testApps, CancellationToken ct)
+    {
+        var stale = await _db.OeProjectBuildTestApps.Where(a => a.ProjectBuildId == build.Id).ToListAsync(ct);
+        if (stale.Count > 0) _db.OeProjectBuildTestApps.RemoveRange(stale);
+        var now = _clock.GetUtcNow().UtcDateTime;
+        foreach (var a in testApps)
+        {
+            _db.OeProjectBuildTestApps.Add(new OeProjectBuildTestApp
+            {
+                OrganizationId = build.OrganizationId,
+                ProjectBuildId = build.Id,
+                FileName = Truncate(a.FileName, 400),
+                AppId = a.AppId,
+                AppName = Truncate(a.AppName, 250),
+                AppVersion = Truncate(a.AppVersion, 50),
+                SizeBytes = a.Content.LongLength,
+                Content = a.Content,
+                CreatedAt = now,
+            });
+        }
+        if (stale.Count > 0 || testApps.Count > 0) await _db.SaveChangesAsync(ct);
+    }
+
     private async Task PersistArtifactsAsync(OeProjectBuild build, List<PendingArtifact> artifacts, CancellationToken ct)
     {
         var stale = await _db.OeProjectBuildArtifacts.Where(a => a.ProjectBuildId == build.Id).ToListAsync(ct);
@@ -2821,23 +2867,33 @@ public sealed class ProjectBuildService
     /// descent, and never following a symbolic link. Returns the project directories
     /// (the folders holding app.json).
     /// </summary>
-    internal static IReadOnlyList<string> DiscoverAppProjectDirs(string root)
+    internal static IReadOnlyList<string> DiscoverAppProjectDirs(string root) =>
+        DiscoverAppProjectDirs(root, includeTestFolders: false).Select(d => d.Dir).ToList();
+
+    /// <summary>
+    /// As <see cref="DiscoverAppProjectDirs(string)"/>, but with
+    /// <paramref name="includeTestFolders"/> it descends into test folders too and says
+    /// which project directories sit under one, for a pipeline that compiles test apps (#1020).
+    /// </summary>
+    internal static IReadOnlyList<(string Dir, bool InTestFolder)> DiscoverAppProjectDirs(string root, bool includeTestFolders)
     {
-        var results = new List<string>();
-        var stack = new Stack<string>();
-        stack.Push(root);
+        var results = new List<(string, bool)>();
+        var stack = new Stack<(string Dir, bool InTest)>();
+        stack.Push((root, false));
         while (stack.Count > 0)
         {
-            var dir = stack.Pop();
-            if (IsRegularFile(Path.Combine(dir, "app.json"))) results.Add(dir);
+            var (dir, inTest) = stack.Pop();
+            if (IsRegularFile(Path.Combine(dir, "app.json"))) results.Add((dir, inTest));
             string[] subs;
             try { subs = Directory.GetDirectories(dir, "*", NoLinks); }
             catch { continue; }
             foreach (var sub in subs)
             {
                 var name = Path.GetFileName(sub);
-                if (AppJsonManifestParser.IsExcludedSegment(name) || AppJsonManifestParser.IsTestSegment(name)) continue;
-                stack.Push(sub);
+                if (AppJsonManifestParser.IsExcludedSegment(name)) continue;
+                var isTestFolder = AppJsonManifestParser.IsTestSegment(name);
+                if (isTestFolder && !includeTestFolders) continue;
+                stack.Push((sub, inTest || isTestFolder));
             }
         }
         return results;
@@ -2946,6 +3002,20 @@ public sealed class ProjectBuildService
     /// (compared on the normalised id). The pure core of the per-build extension
     /// selection, separated so it's unit-testable without a clone.
     /// </summary>
+    /// <summary>
+    /// The selection plus the test apps that only test what it kept (#1020). The picker
+    /// never offers test apps, so a selection names none; a test app comes along unless it
+    /// depends on an extension the selection left out, which it could not compile without.
+    /// </summary>
+    internal static List<DiscoveredApp> KeepTestAppsOfSelection(IReadOnlyList<DiscoveredApp> discovered, List<DiscoveredApp> kept)
+    {
+        var shipped = discovered.Where(d => !d.IsTest).Select(d => NormalizeAppId(d.Manifest.Id)).ToHashSet(StringComparer.Ordinal);
+        var keptIds = kept.Select(d => NormalizeAppId(d.Manifest.Id)).ToHashSet(StringComparer.Ordinal);
+        var tests = discovered.Where(d => d.IsTest && !keptIds.Contains(NormalizeAppId(d.Manifest.Id))
+            && d.Manifest.Dependencies.All(dep => !shipped.Contains(NormalizeAppId(dep.Id)) || keptIds.Contains(NormalizeAppId(dep.Id))));
+        return [.. kept, .. tests];
+    }
+
     internal static List<DiscoveredApp> FilterBySelection(IReadOnlyList<DiscoveredApp> discovered, IReadOnlySet<string> selectedIds) =>
         discovered.Where(d => selectedIds.Contains(NormalizeAppId(d.Manifest.Id))).ToList();
 
@@ -3088,7 +3158,8 @@ public sealed record ProjectBuildOptions(
 }
 
 /// <summary>A discovered extension: the folder holding its app.json, the parsed manifest, and the repo it came from.</summary>
-public sealed record DiscoveredApp(string ProjectDir, AppJsonManifest Manifest, ClonedRepo Repo);
+/// <param name="IsTest">A test app (#1020): compiled when the pipeline asks for it, never shipped.</param>
+public sealed record DiscoveredApp(string ProjectDir, AppJsonManifest Manifest, ClonedRepo Repo, bool IsTest = false);
 
 /// <summary>
 /// One extension surfaced by the live discovery clone for the "New build" picker:
@@ -3119,7 +3190,8 @@ public sealed record BuildAppResult(
     string? Message,
     string? RepoUrl = null,
     string? CommitSha = null,
-    DateTime? CommitDate = null);
+    DateTime? CommitDate = null,
+    bool IsTest = false);
 
 /// <summary>
 /// The product of a project build: the compiled uploads ready for the shared

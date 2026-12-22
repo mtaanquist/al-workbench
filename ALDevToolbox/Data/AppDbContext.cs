@@ -258,6 +258,7 @@ public class AppDbContext : DbContext
     public DbSet<OeProjectBuildRepoCommit> OeProjectBuildRepoCommits => Set<OeProjectBuildRepoCommit>();
     public DbSet<OeProjectBuildCommit> OeProjectBuildCommits => Set<OeProjectBuildCommit>();
     public DbSet<OeProjectBuildArtifact> OeProjectBuildArtifacts => Set<OeProjectBuildArtifact>();
+    public DbSet<OeProjectBuildTestApp> OeProjectBuildTestApps => Set<OeProjectBuildTestApp>();
     public DbSet<OeProjectBuildLog> OeProjectBuildLogs => Set<OeProjectBuildLog>();
     public DbSet<OeProjectBuildDiagnostic> OeProjectBuildDiagnostics => Set<OeProjectBuildDiagnostic>();
     // Branch watching (#963): where each solution repository's branches point, and
@@ -399,6 +400,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<OeProjectBuildRepoCommit>(modelBuilder);
         ScopeToOrganization<OeProjectBuildCommit>(modelBuilder);
         ScopeToOrganization<OeProjectBuildArtifact>(modelBuilder);
+        ScopeToOrganization<OeProjectBuildTestApp>(modelBuilder);
         ScopeToOrganization<OeProjectBuildLog>(modelBuilder);
         ScopeToOrganization<OeProjectBuildDiagnostic>(modelBuilder);
         ScopeToOrganization<OeRepositoryBranchHead>(modelBuilder);
