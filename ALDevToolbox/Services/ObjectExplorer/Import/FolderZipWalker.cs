@@ -262,11 +262,48 @@ public static class FolderZipWalker
         "DemoTool",
     };
 
+    /// <summary>
+    /// Walks the application artifact for Microsoft's test framework and test libraries
+    /// only (Test Runner, Library Assert, Any, the <c>* Test Library</c> apps, ...): the
+    /// apps a customer's test app compiles against, which <see cref="WalkBcArtifactApplication"/>
+    /// deliberately drops. A build's symbol folder adds these when it compiles a test app
+    /// (#1022); release imports never take them. Microsoft's own test suites
+    /// (<c>Tests-Bank</c> and the like) and the dev tooling stay out.
+    /// </summary>
+    public static IReadOnlyList<FolderZipEntry> WalkBcArtifactTestFramework(ZipArchive archive) =>
+        PreferCountryFolderCopy(Walk(archive, p => IsUnderArtifactAppFolder(p) && IsArtifactTestFrameworkApp(LeafName(p))));
+
+    // The apps of ArtifactNonProductAppNames a test app can depend on; the rest of that
+    // list (Performance Toolkit, BuildTools, DemoTool) is tooling.
+    private static readonly HashSet<string> ArtifactTestFrameworkAppNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Any",
+        "Library Assert",
+        "Library Variable Storage",
+        "AI Test Toolkit",
+        "Permissions Mock",
+        "Test Runner",
+        "Tests-TestLibraries",
+    };
+
+    internal static bool IsArtifactTestFrameworkApp(string fileName)
+    {
+        var stem = SplitAppNameAndVersion(
+            StripPublisherPrefix(Path.GetFileNameWithoutExtension(fileName))).Stem;
+        return ArtifactTestFrameworkAppNames.Contains(stem)
+            || stem.EndsWith(" Test Library", StringComparison.OrdinalIgnoreCase)
+            || stem.EndsWith(" Test Libraries", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsWantedArtifactApp(string fullName)
     {
         if (HasTestAncestor(fullName)) return false;
         if (IsArtifactNonProductApp(LeafName(fullName))) return false;
+        return IsUnderArtifactAppFolder(fullName);
+    }
 
+    private static bool IsUnderArtifactAppFolder(string fullName)
+    {
         foreach (var segment in fullName.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (DvdAppFolderNames.Contains(segment)) return true;

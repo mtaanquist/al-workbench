@@ -83,12 +83,18 @@ public static class AppJsonManifestParser
         "9856ae4f-d1a7-46ef-89bb-6ef056398228", // System Application Test Library
         "5d86850b-0d76-4eca-bd7b-951ad998e997", // Tests-TestLibraries
         "2156302a-872f-4568-be0b-60968696f0d5", // AI Test Toolkit
+        // Read from the 29.2 dk artifact's manifests (2026-12-22, #1022): the other test
+        // libraries the build now supplies as symbols.
+        "d852d5d2-a39d-4179-baeb-f99a19e32510", // Application Test Library
+        "bee8cf2f-494a-42f4-aabd-650e87934d39", // Business Foundation Test Libraries
+        "5afe217e-507a-40b4-9aa5-f4325b6e8230", // Agent Test Library
     };
 
     private static readonly HashSet<string> TestFrameworkAppNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "Library Assert", "Test Runner", "Any", "Library Variable Storage", "Permissions Mock",
         "System Application Test Library", "Tests-TestLibraries", "AI Test Toolkit",
+        "Application Test Library", "Business Foundation Test Libraries", "Agent Test Library",
     };
 
     /// <summary>
