@@ -106,7 +106,7 @@ internal static class ArtifactEndpoints
                     {
                         foreach (var package in packages)
                         {
-                            if (await shared.GetSymbolPackageAsync(projectId, package.SourceArtifactId!.Value, ct) is not { } file) continue;
+                            if (await shared.GetSymbolPackageAsync(projectId, package.SourceArtifactId!.Value, ct, packages) is not { } file) continue;
                             var entry = zip.CreateEntry(SanitiseFileName(file.FileName), CompressionLevel.Fastest);
                             using (var es = entry.Open()) es.Write(file.Content);
                             await buffer.SendAsync(ct);
