@@ -46,6 +46,34 @@ A build records each app it took from another solution's build in
 `oe_project_build_dependencies` (#1869; see `object-explorer-project-builds.md`, "Resolve
 symbols"). That is what the delivery and the repository view read.
 
+## Delivering shared extensions
+
+A deployment pipeline that deploys builds has "Install the shared extensions it needs"
+(`install_shared_extensions`, on by default; #1871). When a deployment is queued, every app the
+build recorded taking from another solution's build is compared with the environment's app list
+as last read. One that is missing, or installed at a lower version than the build compiled
+against, is added ahead of the build's own apps, in the order the build recorded them, and
+marked `is_shared_extension` on its result row with the artifact it came from
+(`shared_artifact_id`). The deployment page labels those rows "Shared extension".
+
+What it deliberately does not do:
+
+- It never installs a newer version than the build compiled against. Moving every environment to a
+  new version of a shared extension is a roll-out, which is #1874.
+- A shared row is treated like an app carried over unchanged from an earlier build: if the live
+  check at run time finds the environment already has it at that version or newer, it is skipped
+  rather than refused.
+- It is refused under an install timing that waits for an update, for the same reason a build
+  with several apps is: Business Central installs scheduled apps in no order we control.
+- A shared extension whose build has been deleted since the deployment was queued fails the
+  deployment with that app named, and nothing is sent, unless the environment already has it at
+  that version or newer, in which case it is skipped. Its row records the app id up front so it
+  can still be matched.
+- Moving such a deployment to a later update is refused for the same reason as above.
+- Approving a prepared deployment works its rows out again, since the environment or the setting
+  may have changed since it was prepared.
+- On-premises, the shared extension's objects go through the licence check with the build's own.
+
 ## Showing who uses what
 
 Read from the build links (#1872), always from a solution's newest successful pipeline build for

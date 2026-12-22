@@ -2597,6 +2597,190 @@ public sealed class DeliveryServiceTests : IDisposable
         _apps.UploadedOrder.Should().BeEmpty("nothing is sent once any app would be refused");
     }
 
+    // ── Shared extensions installed ahead of the build's apps (#1871) ──────────
+
+    /// <summary>
+    /// Seeds a shared extension solution with one built app, and records that the seeded
+    /// customer build compiled against it.
+    /// </summary>
+    private static async Task<Guid> SeedSharedDependencyAsync(AppDbContext ctx, Seed seed, string version = "2.0.0.0")
+    {
+        var now = DateTime.UtcNow;
+        var shared = new OeProject
+        {
+            OrganizationId = TestDb.DefaultOrgId, Name = "CRONUS Shared " + Guid.NewGuid().ToString("N"),
+            Kind = ProjectKind.SharedExtension, CreatedAt = now, UpdatedAt = now,
+        };
+        ctx.OeProjects.Add(shared);
+        await ctx.SaveChangesAsync();
+        var sharedPipeline = await SeedPipelineAsync(ctx, shared.Id);
+        var sharedBuild = await SeedBuildAsync(ctx, shared.Id, sharedPipeline, ProjectBuildStatus.Ready, new[] { "CRONUS Profiles" });
+        var appId = Guid.NewGuid();
+        var artifact = await ctx.OeProjectBuildArtifacts.SingleAsync(a => a.ProjectBuildId == sharedBuild);
+        artifact.AppId = appId.ToString();
+        artifact.AppVersion = version;
+        ctx.OeProjectBuildDependencies.Add(new OeProjectBuildDependency
+        {
+            OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = seed.BuildId,
+            AppId = appId.ToString(), AppName = "CRONUS Profiles", AppVersion = version,
+            SourceArtifactId = artifact.Id, SourceProjectId = shared.Id, SourceBuildId = sharedBuild, CreatedAt = now,
+        });
+        await ctx.SaveChangesAsync();
+        return appId;
+    }
+
+    [Fact]
+    public async Task A_shared_extension_the_environment_lacks_is_installed_first()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        await SeedSharedDependencyAsync(ctx, seed);
+
+        var deliveryId = await NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+        await using (var run = _db.NewContext()) await NewService(run).RunDeliveryAsync(deliveryId);
+
+        await using var read = _db.NewContext();
+        var delivery = await read.OeProjectDeliveries.Include(d => d.Results).SingleAsync(d => d.Id == deliveryId);
+        delivery.Status.Should().Be(ProjectDeliveryStatus.Deployed);
+        var results = delivery.Results.OrderBy(r => r.Ordering).ToList();
+        results.Select(r => r.AppName).Should().Equal("CRONUS Profiles", "CRONUS Sales");
+        results[0].IsSharedExtension.Should().BeTrue();
+        results[0].SharedArtifactId.Should().NotBeNull();
+        results[1].IsSharedExtension.Should().BeFalse();
+        _apps.UploadedOrder.Should().Equal("CRONUS Profiles", "CRONUS Sales");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_already_installed_at_that_version_or_newer_is_left_out()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        var appId = await SeedSharedDependencyAsync(ctx, seed, "2.0.0.0");
+        ctx.OeEnvironmentApps.Add(new OeEnvironmentApp
+        {
+            OrganizationId = TestDb.DefaultOrgId, EnvironmentId = seed.EnvironmentId, AppId = appId,
+            Name = "CRONUS Profiles", Publisher = "CRONUS A/S", Version = "2.1.0.0", FetchedAt = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync();
+
+        var deliveryId = await NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+
+        await using var read = _db.NewContext();
+        var results = await read.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == deliveryId).ToListAsync();
+        results.Select(r => r.AppName).Should().Equal("CRONUS Sales");
+    }
+
+    [Fact]
+    public async Task A_pipeline_with_the_setting_off_leaves_shared_extensions_alone()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        await SeedSharedDependencyAsync(ctx, seed);
+        await ctx.OeReleasePipelines.Where(r => r.Id == seed.ReleasePipelineId)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.InstallSharedExtensions, false));
+
+        var deliveryId = await NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+
+        await using var read = _db.NewContext();
+        var results = await read.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == deliveryId).ToListAsync();
+        results.Select(r => r.AppName).Should().Equal("CRONUS Sales");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_cannot_be_installed_under_a_deferred_install_timing()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" }, deploymentSchedule: BcDeploymentSchedule.NextMinorUpdate);
+        await SeedSharedDependencyAsync(ctx, seed);
+
+        var act = () => NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values.Single()
+            .Should().Contain("CRONUS Profiles");
+    }
+
+    [Fact]
+    public async Task A_deployment_that_installs_a_shared_extension_first_cannot_be_moved_to_a_later_update()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        await MirrorInstalledAsync(ctx, seed, "CRONUS Sales");
+        await SeedSharedDependencyAsync(ctx, seed);
+        var deliveryId = await NewService(ctx).ScheduleDeliveryAsync(seed.ReleasePipelineId, seed.BuildId, DateTime.UtcNow.AddHours(4));
+
+        var act = () => NewService(_db.NewContext()).RescheduleDeliveryAsync(deliveryId, RescheduleTiming.NextMinorUpdate);
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["Timing"].Should().Contain("CRONUS Profiles");
+    }
+
+    [Fact]
+    public async Task Approving_a_proposal_adds_a_shared_extension_the_environment_lost_since_it_was_prepared()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        var appId = await SeedSharedDependencyAsync(ctx, seed);
+        ctx.OeEnvironmentApps.Add(new OeEnvironmentApp
+        {
+            OrganizationId = TestDb.DefaultOrgId, EnvironmentId = seed.EnvironmentId, AppId = appId,
+            Name = "CRONUS Profiles", Publisher = "CRONUS A/S", Version = "2.0.0.0", FetchedAt = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync();
+        await PrepareOnNewBuildAsync(ctx, seed.ReleasePipelineId);
+        var proposedId = (await NewService(ctx).ProposeReleasesForBuildAsync(seed.BuildId)).Single();
+        (await ctx.OeProjectDeliveryResults.CountAsync(r => r.ProjectDeliveryId == proposedId)).Should().Be(1);
+        await ctx.OeEnvironmentApps.Where(a => a.EnvironmentId == seed.EnvironmentId).ExecuteDeleteAsync();
+
+        await using (var approve = _db.NewContext()) await NewService(approve).ApproveProposalAsync(proposedId);
+
+        await using var read = _db.NewContext();
+        var rows = await read.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == proposedId).OrderBy(r => r.Ordering).ToListAsync();
+        rows.Select(r => r.AppName).Should().Equal("CRONUS Profiles", "CRONUS Sales");
+        rows[0].IsSharedExtension.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_shared_extension_whose_build_was_removed_is_skipped_when_the_environment_already_has_it()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        var appId = await SeedSharedDependencyAsync(ctx, seed);
+        var deliveryId = await NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+        var sharedArtifactId = await ctx.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == deliveryId && r.IsSharedExtension)
+            .Select(r => r.SharedArtifactId!.Value).SingleAsync();
+        await ctx.OeProjectBuildArtifacts.Where(a => a.Id == sharedArtifactId).ExecuteDeleteAsync();
+        // Installed some other way between queueing and running.
+        _apps.Installed.Add(InstalledApp("CRONUS Profiles") with { AppId = appId, Version = "2.0.0.0" });
+
+        await using (var run = _db.NewContext()) await NewService(run).RunDeliveryAsync(deliveryId);
+
+        await using var read = _db.NewContext();
+        var delivery = await read.OeProjectDeliveries.Include(d => d.Results).SingleAsync(d => d.Id == deliveryId);
+        delivery.Status.Should().Be(ProjectDeliveryStatus.Deployed);
+        delivery.Results.OrderBy(r => r.Ordering).First().Status.Should().Be(ProjectDeliveryResultStatus.Skipped);
+        _apps.UploadedOrder.Should().Equal("CRONUS Sales");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_whose_build_was_removed_fails_the_deployment_with_its_name()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        await SeedSharedDependencyAsync(ctx, seed);
+        var deliveryId = await NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+        // The shared solution's build is deleted between queueing and running.
+        var sharedArtifactId = await ctx.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == deliveryId && r.IsSharedExtension)
+            .Select(r => r.SharedArtifactId!.Value).SingleAsync();
+        await ctx.OeProjectBuildArtifacts.Where(a => a.Id == sharedArtifactId).ExecuteDeleteAsync();
+
+        await using (var run = _db.NewContext()) await NewService(run).RunDeliveryAsync(deliveryId);
+
+        await using var read = _db.NewContext();
+        var delivery = await read.OeProjectDeliveries.SingleAsync(d => d.Id == deliveryId);
+        delivery.Status.Should().Be(ProjectDeliveryStatus.Failed);
+        delivery.FailureMessage.Should().Contain("CRONUS Profiles");
+        _apps.UploadedOrder.Should().BeEmpty();
+    }
+
     // ── Apps carried over unchanged from an earlier build (#1094) ──────────────
 
     [Fact]
