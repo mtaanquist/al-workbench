@@ -242,7 +242,7 @@ public sealed class ArtifactService
             .Where(p => _db.OeProjects.Where(visible).Any(v => v.Id == p.ProjectId))
             .Select(p => new
             {
-                p.Id, p.Name, p.ProjectId, p.PreviewCheck, p.PreviewCheckBlocked, p.AutoVersion, p.ChangedAppsOnly, p.DisabledAt,
+                p.Id, p.Name, p.ProjectId, p.PreviewCheck, p.PreviewCheckBlocked, p.AutoVersion, p.ChangedAppsOnly, p.CompileTestApps, p.DisabledAt,
                 ProjectName = p.Project!.Name,
                 OwnerName = p.Project.CreatedByUser != null ? p.Project.CreatedByUser.DisplayName : null,
             })
@@ -303,7 +303,8 @@ public sealed class ArtifactService
                 PreviewCheckBlocked: p.PreviewCheck ? p.PreviewCheckBlocked : null,
                 AutoVersion: p.AutoVersion,
                 ChangedAppsOnly: p.ChangedAppsOnly,
-                Disabled: p.DisabledAt != null));
+                Disabled: p.DisabledAt != null,
+                CompileTestApps: p.CompileTestApps));
         }
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -758,16 +759,24 @@ public sealed class ArtifactService
         {
             var failed = await _db.OeProjectBuildResults.AsNoTracking()
                 .Where(r => r.ReleaseId == releaseId && r.Status == ProjectBuildResultStatus.Failed)
-                .OrderBy(r => r.AppName)
-                .Select(r => new { r.AppName, r.Message })
+                .OrderBy(r => r.IsTest).ThenBy(r => r.AppName)
+                .Select(r => new { r.AppName, r.Message, r.IsTest })
                 .ToListAsync(ct);
             failedApps = failed
                 .Select(r => new FailedAppRow(
                     r.AppName,
                     r.Message,
-                    MissingDependencyReport.NamesMissingDependency(r.Message)))
+                    MissingDependencyReport.NamesMissingDependency(r.Message),
+                    r.IsTest))
                 .ToList();
         }
+
+        // The test apps it compiled (#1020): kept for a test run, never released or deployed.
+        var testApps = await _db.OeProjectBuildTestApps.AsNoTracking()
+            .Where(a => a.ProjectBuildId == buildId)
+            .OrderBy(a => a.AppName)
+            .Select(a => new TestAppRow(a.AppName, a.AppVersion, a.SizeBytes))
+            .ToListAsync(ct);
 
         return new BuildDetail(
             build.Id, build.ProjectId, build.ProjectName, build.PipelineId, build.PipelineName,
@@ -775,7 +784,7 @@ public sealed class ArtifactService
             build.BcVersion, build.Branch, build.StartedAt, build.FinishedAt, build.FailureMessage,
             build.StartedBy, repoCommits, changelogGroups, artifacts, logSections,
             errorCount, warningCount, failedApps, build.BcTarget, build.BcArtifactVersion, build.HasObjects,
-            LicenceChecksOrNull(build.LicenceCheckJson));
+            LicenceChecksOrNull(build.LicenceCheckJson), testApps);
     }
 
     /// <summary>The deliverables of a build (metadata only), ordered by file name.</summary>
@@ -990,7 +999,9 @@ public sealed record PipelineArtifactsRow(
     /// <summary>Whether the pipeline's builds publish only the extensions that changed since it last produced them.</summary>
     bool ChangedAppsOnly = true,
     /// <summary>Whether the pipeline is disabled, so it starts no build (#1131).</summary>
-    bool Disabled = false);
+    bool Disabled = false,
+    /// <summary>Whether the pipeline's builds compile the solution's test apps too (#1020).</summary>
+    bool CompileTestApps = false);
 
 /// <summary>
 /// A pipeline's header for the pipeline detail page (its project + owner drive the
@@ -1133,7 +1144,9 @@ public sealed record BuildDetail(
     string? BcArtifactVersion = null,
     bool HasObjects = true,
     /// <summary>The build's licence checks (#1370); null when it has none. See <see cref="BuildRow.LicenceChecks"/>.</summary>
-    IReadOnlyList<LicenceCheck>? LicenceChecks = null)
+    IReadOnlyList<LicenceCheck>? LicenceChecks = null,
+    /// <summary>The test apps the build compiled (#1020); empty when it compiled none.</summary>
+    IReadOnlyList<TestAppRow>? TestApps = null)
 {
     /// <summary>True for a build against a preview version: check-only, never deployable or published.</summary>
     public bool IsPreview => ProjectBuildTarget.IsPreview(BcTarget);
@@ -1144,7 +1157,10 @@ public sealed record BuildDetail(
 /// set when the reason is a dependency the solution has to supply, which is what
 /// puts a way to the solution's Symbols tab beside it.
 /// </summary>
-public sealed record FailedAppRow(string AppName, string? Message, bool NeedsSymbols);
+public sealed record FailedAppRow(string AppName, string? Message, bool NeedsSymbols, bool IsTest = false);
+
+/// <summary>A test app a build compiled (#1020): kept for a test run, never released or deployed.</summary>
+public sealed record TestAppRow(string AppName, string AppVersion, long SizeBytes);
 
 /// <summary>
 /// One compiler error of a build. <see cref="RepoName"/> is null when the repository

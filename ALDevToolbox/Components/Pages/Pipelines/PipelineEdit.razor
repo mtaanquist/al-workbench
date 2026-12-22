@@ -243,6 +243,15 @@
                                 </label>
                                 <small class="field__hint">Builds against Microsoft's previews of the next minor and next major Business Central versions, to catch breaking changes before they reach your customers. These preview builds can't be deployed; their results show beside the pipeline in the pipelines list.</small>
                             </div>
+                            <div class="field">
+                                <label class="@(_compileTestApps ? "check is-checked" : "check")">
+                                    <input id="pe-compile-test-apps" type="checkbox" checked="@_compileTestApps" disabled="@_saving"
+                                           @onchange="e => _compileTestApps = (bool)(e.Value ?? false)" />
+                                    <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                    <span>Compile test apps too</span>
+                                </label>
+                                <small class="field__hint">Apps in a test folder or that use Microsoft's test libraries. If one doesn't compile, the build fails. Test apps are never released or deployed.</small>
+                            </div>
                         </div>
                     </section>
 
@@ -375,6 +384,7 @@
     // Whether builds add their build number to each app's version.
     private bool _autoVersion = true;
     private bool _changedAppsOnly = true;
+    private bool _compileTestApps;
     // Whether a push to the branch starts a build (#1079).
     private bool _buildOnPush;
     // The solution's GitHub repositories inside the connected organisation. Empty
@@ -508,6 +518,7 @@
             _previewCheck = pipeline.PreviewCheck;
             _autoVersion = pipeline.AutoVersion;
             _changedAppsOnly = pipeline.ChangedAppsOnly;
+            _compileTestApps = pipeline.CompileTestApps;
             _buildOnPush = pipeline.BuildOnPush;
         }
         catch (ProjectAccessDeniedException)
@@ -850,7 +861,8 @@
                 _previewCheck,
                 _autoVersion,
                 _buildOnPush,
-                _changedAppsOnly);
+                _changedAppsOnly,
+                _compileTestApps);
 
             int id;
             if (_editing && PipelineId is { } pid)
