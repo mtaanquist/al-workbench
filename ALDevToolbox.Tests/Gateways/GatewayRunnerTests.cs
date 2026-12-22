@@ -1040,16 +1040,25 @@ public sealed class GatewayRunnerTests : IDisposable
     {
         _policy.InForce = GatewayInventoryParsingTests.Policy;
         var heartbeats = 0;
+        var editedAt = 0;
         _workbench.Respond = request =>
         {
             if (request.Path == GatewayProtocol.HeartbeatPath)
             {
-                // The second heartbeat finds the file edited.
-                if (Interlocked.Increment(ref heartbeats) == 2)
+                var seen = Interlocked.Increment(ref heartbeats);
+                // The file is edited only once the first round has been sent. Edited any
+                // earlier, that round can read the new version itself, and then there is
+                // rightly nothing to read again.
+                if (Volatile.Read(ref editedAt) == 0 && InventoryPosts().Count >= 3)
+                {
                     _policy.Snapshot = _policy.Snapshot with { Version = _policy.Snapshot.Version + 1 };
+                    Volatile.Write(ref editedAt, seen);
+                }
                 return FakeWorkbench.Heartbeat(approved: true);
             }
-            if (request.Path == GatewayProtocol.NextCommandPath && Volatile.Read(ref heartbeats) >= 4) _stop.Cancel();
+            var edited = Volatile.Read(ref editedAt);
+            if (request.Path == GatewayProtocol.NextCommandPath && edited != 0
+                && (InventoryPosts().Count >= 6 || Volatile.Read(ref heartbeats) >= edited + 3)) _stop.Cancel();
             return FakeWorkbench.NoContent();
         };
 
