@@ -124,6 +124,8 @@ public sealed class ProjectService
         var query = _db.OeProjects
             .AsNoTracking()
             .Where(p => p.DeletedAt == null)
+            // Picking a solution here picks a customer; a shared extension is not one (#1870).
+            .Where(p => p.Kind == ProjectKind.Customer)
             .Where(ProjectAccess.VisibleProjectPredicate(snapshot));
 
         if (!string.IsNullOrWhiteSpace(search))

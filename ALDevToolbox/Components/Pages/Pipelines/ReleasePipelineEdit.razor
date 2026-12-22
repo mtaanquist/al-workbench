@@ -849,7 +849,8 @@
     private async Task LoadForCreateAsync()
     {
         var projects = await Projects.ListProjectsAsync();
-        _projectOptions = projects.Select(p => new PipelineProjectOption(p.Id, p.Name)).ToList();
+        // A shared extension has no environments to deploy to (#1870).
+        _projectOptions = projects.Where(p => p.Kind == ProjectKind.Customer).Select(p => new PipelineProjectOption(p.Id, p.Name)).ToList();
         if (Solution is { } sid && _projectOptions.FirstOrDefault(p => p.Id == sid) is { } chosen)
         {
             _pickProject = false;

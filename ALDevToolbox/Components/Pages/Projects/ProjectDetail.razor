@@ -92,7 +92,7 @@
         }
     </NotFound>
     <Crumbs>
-        <a href="/solutions">Solutions</a>
+        <a href="@ListHref">@ListName</a>
         <Icon Name="chevron-right" Width="12" Height="12" />
         <span>@(Id is null ? NewTitle : _header?.Name)</span>
     </Crumbs>
@@ -147,9 +147,9 @@
                 <span>@(_following ? "Following" : "Follow")</span>
             </button>
         }
-        <a class="btn" href="/solutions">
+        <a class="btn" href="@ListHref">
             <Icon Name="arrow-left" Width="15" Height="15" />
-            <span>All solutions</span>
+            <span>@(IsSharedExtension ? "All repositories" : "All solutions")</span>
         </a>
         @* Save solution applies to General + Repositories. The Business Central and
            Pipelines sections have their own save/actions, so the header primary is
@@ -952,6 +952,10 @@
     /// <summary>A shared extension, or one being created as one.</summary>
     private bool IsSharedExtension => Id is null ? _edit.Kind == ProjectKind.SharedExtension : _loadedProject?.IsSharedExtension == true;
 
+    // Shared extensions are listed on Repositories rather than Solutions (#1870), so that is where "back" goes.
+    private string ListHref => IsSharedExtension ? "/repositories" : "/solutions";
+    private string ListName => IsSharedExtension ? "Repositories" : "Solutions";
+
     /// <summary>
     /// A linked or unlinked production tier changes what the Customer tab shows (its
     /// version and modules come from the tier), so the solution is read again.
@@ -1177,7 +1181,7 @@
         try
         {
             await Projects.SoftDeleteProjectAsync(Id!.Value);
-            Nav.NavigateTo("/solutions");
+            Nav.NavigateTo(ListHref);
         }
         catch (Exception ex)
         {

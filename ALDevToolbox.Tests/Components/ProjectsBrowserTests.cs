@@ -96,7 +96,7 @@ public sealed class ProjectsBrowserTests : IDisposable
     }
 
     [Fact]
-    public async Task Shared_extensions_are_listed_apart_from_the_customers()
+    public async Task Shared_extensions_are_not_listed_among_the_customers()
     {
         await SeedProjectAsync("CRONUS Denmark", ProjectBuildStatus.Ready, bcVersion: "26.0");
         await SeedProjectAsync("SharePoint Site Connector", ProjectBuildStatus.Ready, bcVersion: "26.0");
@@ -109,12 +109,11 @@ public sealed class ProjectsBrowserTests : IDisposable
 
         var cut = _ctx.Render<ProjectsBrowser>();
 
+        // They are listed on Repositories instead (#1870).
         cut.WaitForAssertion(() =>
-        {
             cut.FindAll(".sol-list__row").Select(r => r.QuerySelector(".sol-list__name")!.TextContent.Trim())
-                .Should().Equal("CRONUS Denmark");
-            cut.Find(".sol-shared").TextContent.Should().Contain("SharePoint Site Connector").And.Contain("Built on BC 26.0");
-        });
+                .Should().Equal("CRONUS Denmark"));
+        cut.Markup.Should().NotContain("SharePoint Site Connector");
     }
 
     [Fact]
