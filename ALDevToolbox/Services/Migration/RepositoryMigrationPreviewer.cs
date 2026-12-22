@@ -167,7 +167,7 @@ public sealed class RepositoryMigrationPreviewer
                     // edited in between (#1706). A run brings the preview's.
                     if (target.Template is null)
                     {
-                        target = target with { Template = await _workspace.GenerateTemplateAsync(target.Plan, ct) };
+                        target = target with { Template = await _workspace.GenerateTemplateAsync(target, ct) };
                     }
                     workspace = await _workspace.BuildAsync(target, alSources, analysis, commits, Path.Combine(root, "workspace"), job.Project, ct);
                 }

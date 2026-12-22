@@ -69,6 +69,17 @@ public sealed class MigrationPreviewDetailsTests : IDisposable
     }
 
     [Fact]
+    public void A_shared_extension_sits_at_the_repository_root_with_no_folder_to_rename()
+    {
+        var cut = _ctx.Render<MigrationPreviewDetails>(p => p
+            .Add(c => c.Preview, Preview() with { SharedExtension = true })
+            .Add(c => c.OnRenameFolder, EventCallback.Factory.Create<(string, string)>(this, _ => { })));
+
+        cut.FindAll("button[title='Rename the folder']").Should().BeEmpty();
+        cut.Markup.Should().Contain("The repository's root");
+    }
+
+    [Fact]
     public void A_preview_already_used_for_a_migration_does_not_offer_a_rename()
     {
         var cut = _ctx.Render<MigrationPreviewDetails>(p => p

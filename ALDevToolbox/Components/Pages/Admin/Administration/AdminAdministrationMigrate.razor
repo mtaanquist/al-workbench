@@ -166,7 +166,7 @@
                         <div class="card__head">
                             <div>
                                 <h2 class="card__title">3. New repository</h2>
-                                <p class="card__sub">The customer, and the template the new repository is laid out by.</p>
+                                <p class="card__sub">@(_sharedExtension ? "The shared extension, and the template the new repository is laid out by." : "The customer, and the template the new repository is laid out by.")</p>
                             </div>
                         </div>
                         <div class="card__body form-sec">
@@ -179,13 +179,29 @@
                             }
                             else
                             {
+                                <fieldset class="field check-list mig__kind">
+                                    <legend class="field__label">What are you moving?</legend>
+                                    @foreach (var choice in KindChoices)
+                                    {
+                                        <label class="module-card @(_sharedExtension == choice.Shared ? "is-selected" : null)">
+                                            <input type="radio" name="mig-kind" checked="@(_sharedExtension == choice.Shared)"
+                                                   @onchange="() => PickKindAsync(choice.Shared)" />
+                                            <span class="module-card__title">@choice.Label</span>
+                                            <span class="module-card__text">@choice.Caption</span>
+                                            <span class="module-card__check"><Icon Name="check" Width="12" Height="12" /></span>
+                                        </label>
+                                    }
+                                </fieldset>
                                 <div class="field">
-                                    <label class="field__label" for="mig-customer">Customer name</label>
+                                    <label class="field__label" for="mig-customer">@(_sharedExtension ? "Shared extension name" : "Customer name")</label>
                                     <input class="input" id="mig-customer" type="text" required
-                                           maxlength="@CustomerNaming.MaxLength" placeholder="e.g. CRONUS A/S"
+                                           maxlength="@(_sharedExtension ? CustomerNaming.MaxExtensionNameLength : CustomerNaming.MaxLength)"
+                                           placeholder="@(_sharedExtension ? "e.g. SharePoint Site Connector" : "e.g. CRONUS A/S")"
                                            @ref="_customerInput"
                                            @bind="_customerName" @bind:event="oninput" @bind:after="CheckCustomerNameAsync" />
-                                    <span class="field__hint">Names the workspace and the solution. If a solution of this name has no GitHub repository yet, the repository is added to it; otherwise a new solution is created.</span>
+                                    <span class="field__hint">@(_sharedExtension
+                                        ? "Names the shared extension's solution. The extension keeps its own name in app.json."
+                                        : "Names the workspace and the solution. If a solution of this name has no GitHub repository yet, the repository is added to it; otherwise a new solution is created.")</span>
                                     <FieldError Field="@RepositoryMigrationService.CustomerField" Errors="_errors" />
                                     @if (_nameClash is { CanJoin: true } join)
                                     {
@@ -202,6 +218,15 @@
                                             </span>
                                         </Alert>
                                     }
+                                    else if (_nameClash is { OtherKind: true } other)
+                                    {
+                                        <Alert Tone="AlertTone.Warn">
+                                            <span>
+                                                <a href="@SolutionLinks.Solution(other.Slug, other.Id)">@other.Name</a>
+                                                @(_sharedExtension ? " is a customer's solution, so a shared extension can't be added to it. Use another name." : " is a shared extension, so a customer's repository can't be added to it. Use another customer name.")
+                                            </span>
+                                        </Alert>
+                                    }
                                     else if (_nameClash is { } taken)
                                     {
                                         <Alert Tone="AlertTone.Warn">
@@ -212,14 +237,17 @@
                                         </Alert>
                                     }
                                 </div>
-                                <div class="field">
-                                    <label class="field__label" for="mig-short">Short name <span class="u-muted">(optional)</span></label>
-                                    <input class="input mig__short" id="mig-short" type="text"
-                                           maxlength="@CustomerNaming.MaxShortNameLength" placeholder="e.g. CRO"
-                                           @bind="_shortName" @bind:event="oninput" />
-                                    <span class="field__hint">Used in the names of the template's extensions, for example CRO Core. Leave blank to use the full name.</span>
-                                    <FieldError Field="@RepositoryMigrationService.ShortNameField" Errors="_errors" />
-                                </div>
+                                @if (!_sharedExtension)
+                                {
+                                    <div class="field">
+                                        <label class="field__label" for="mig-short">Short name <span class="u-muted">(optional)</span></label>
+                                        <input class="input mig__short" id="mig-short" type="text"
+                                               maxlength="@CustomerNaming.MaxShortNameLength" placeholder="e.g. CRO"
+                                               @bind="_shortName" @bind:event="oninput" />
+                                        <span class="field__hint">Used in the names of the template's extensions, for example CRO Core. Leave blank to use the full name.</span>
+                                        <FieldError Field="@RepositoryMigrationService.ShortNameField" Errors="_errors" />
+                                    </div>
+                                }
                                 <div class="field">
                                     <label class="field__label" for="mig-template">Template</label>
                                     <SelectBox>
@@ -231,16 +259,21 @@
                                         </select>
                                     </SelectBox>
                                     <span class="field__hint">
-                                        The template's workspace file, .gitignore and app.json settings replace the ones in the repositories.
-                                        Each extension keeps its id, name, publisher, version, object ranges and dependencies.
+                                        @(_sharedExtension
+                                            ? "The template's .gitignore, README and app.json settings replace the ones in the repository, as for a new extension."
+                                            : "The template's workspace file, .gitignore and app.json settings replace the ones in the repositories.")
+                                        @(_sharedExtension ? "The extension keeps" : "Each extension keeps") its id, name, publisher, version, object ranges and dependencies.
                                     </span>
                                     <FieldError Field="@RepositoryMigrationService.TemplateField" Errors="_errors" />
                                 </div>
-                                <div class="field">
-                                    <Switch Name="mig-template-extensions" Label="Also add the template's own extensions"
-                                            Checked="_addTemplateExtensions" CheckedChanged="v => _addTemplateExtensions = v" />
-                                    <span class="field__hint">Adds the extensions a new workspace from this template would start with, next to the customer's own.</span>
-                                </div>
+                                @if (!_sharedExtension)
+                                {
+                                    <div class="field">
+                                        <Switch Name="mig-template-extensions" Label="Also add the template's own extensions"
+                                                Checked="_addTemplateExtensions" CheckedChanged="v => _addTemplateExtensions = v" />
+                                        <span class="field__hint">Adds the extensions a new workspace from this template would start with, next to the customer's own.</span>
+                                    </div>
+                                }
                                 <div class="u-row mig__go">
                                     @* Once a preview is ready, Create repository is the page's one primary action. *@
                                     <button type="button" class="btn @(ReadyToCreate ? "" : "btn--primary")" @onclick="PreviewAsync"
@@ -263,7 +296,7 @@
                             <h2 class="card__title">@(_preview.IsMigration ? "Migration" : "4. Preview")</h2>
                             <p class="card__sub">
                                 From <a href="@_preview.ProjectUrl" target="_blank" rel="noopener">@_preview.ProjectName</a>
-                                into @_preview.CustomerName, laid out by @_preview.TemplateName.
+                                into @(_preview.SharedExtension ? "the shared extension " : "")@_preview.CustomerName, laid out by @_preview.TemplateName.
                                 @if (!_preview.IsMigration)
                                 {
                                     <text>Nothing has been created on GitHub.</text>
@@ -417,6 +450,14 @@
     private string _customerName = string.Empty;
     private string _shortName = string.Empty;
     private bool _addTemplateExtensions;
+    // One extension moved on its own as a shared extension (#1875), rather than a customer's workspace.
+    private bool _sharedExtension;
+
+    private static readonly (bool Shared, string Label, string Caption)[] KindChoices =
+    [
+        (false, "A customer's repositories", "Their extensions go into one workspace from the template, with a solution for the customer."),
+        (true, "One shared extension", "An extension several customers depend on. It gets a repository of its own, laid out like a new extension, and a shared extension solution."),
+    ];
     private readonly HashSet<string> _chosen = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<string, string> _errors = new Dictionary<string, string>();
     private IReadOnlyDictionary<string, string> _againErrors = new Dictionary<string, string>();
@@ -468,12 +509,13 @@
                 _customerName = _preview.CustomerName;
                 _shortName = _preview.ShortName ?? string.Empty;
                 _addTemplateExtensions = _preview.AddTemplateExtensions;
+                _sharedExtension = _preview.SharedExtension;
                 _folderNames = new Dictionary<string, string>(_preview.FolderNames ?? new Dictionary<string, string>(), StringComparer.Ordinal);
             }
         }
         _history = await Db(() => Migration.ListHistoryAsync(_historySearch, _historyTake));
         await PrepareCreateAsync();
-        if (_customerName.Length > 0) _nameClash = await Db(() => Migration.FindSolutionClashAsync(_customerName));
+        if (_customerName.Length > 0) _nameClash = await Db(() => Migration.FindSolutionClashAsync(_customerName, sharedExtension: _sharedExtension));
         _loading = false;
     }
 
@@ -483,8 +525,8 @@
         if (!ReadyToCreate || _preparedFor == _preview!.Id) return;
         _preparedFor = _preview.Id;
         _createErrors = new Dictionary<string, string>();
-        var customer = _preview.CustomerName;
-        _clash = await Db(() => Migration.FindSolutionClashAsync(customer));
+        var (customer, shared) = (_preview.CustomerName, _preview.SharedExtension);
+        _clash = await Db(() => Migration.FindSolutionClashAsync(customer, sharedExtension: shared));
         _github = await Db(() => Migration.CheckGitHubAsync());
     }
 
@@ -505,11 +547,21 @@
         {
             if (name.Length > 0) await Task.Delay(NameCheckDelay, check.Token);
             // Not cancelled once asked: the database context is shared with the page's other reads.
-            var clash = name.Length == 0 ? null : await Db(() => Migration.FindSolutionClashAsync(name));
+            var shared = _sharedExtension;
+            var clash = name.Length == 0 ? null : await Db(() => Migration.FindSolutionClashAsync(name, sharedExtension: shared));
             if (!check.IsCancellationRequested) _nameClash = clash;
         }
         catch (OperationCanceledException) { /* typed on */ }
         catch (ObjectDisposedException) { /* typed on, or left the page */ }
+    }
+
+    /// <summary>Switches between a customer's repositories and one shared extension; the name is checked again for the other kind.</summary>
+    private async Task PickKindAsync(bool shared)
+    {
+        if (_sharedExtension == shared) return;
+        _sharedExtension = shared;
+        _nameClash = null;
+        await CheckCustomerNameAsync();
     }
 
     private async Task SearchHistoryAsync(string search)
@@ -563,6 +615,7 @@
             _shortName = row.ShortName ?? string.Empty;
             _addTemplateExtensions = row.AddTemplateExtensions;
         }
+        _sharedExtension = row.SharedExtension;
         if (_templates.Any(t => t.Key == row.TemplateKey)) _templateKey = row.TemplateKey;
         _projectAddress = row.SourceProjectUrl;
         await ListAsync();
@@ -665,7 +718,7 @@
         }
     }
 
-    private MigrationTargetInput Target() => new(_templateKey, _customerName, _shortName, _addTemplateExtensions, _folderNames);
+    private MigrationTargetInput Target() => new(_templateKey, _customerName, _shortName, _addTemplateExtensions, _folderNames, _sharedExtension);
 
     /// <summary>
     /// Previews the same repositories into the same template and customer again,
@@ -686,7 +739,7 @@
         if (rename.Folder.Length == 0) names.Remove(rename.Source); else names[rename.Source] = rename.Folder;
         var previous = _preview;
         await StartAsync(previous.ProjectUrl, previous.Repositories.Select(r => r.Id).ToList(),
-            new MigrationTargetInput(previous.TemplateKey, previous.CustomerName, previous.ShortName, previous.AddTemplateExtensions, names),
+            new MigrationTargetInput(previous.TemplateKey, previous.CustomerName, previous.ShortName, previous.AddTemplateExtensions, names, previous.SharedExtension),
             errors => _folderError = string.Join(" ", errors.Values));
         if (_preview != previous) _folderNames = names;
     }

@@ -39,6 +39,17 @@ public sealed record MigrationTarget(
     /// <see cref="RepositoryMigrationService"/>; empty when none were renamed.
     /// </summary>
     public IReadOnlyDictionary<string, string> FolderNames { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// Set when one extension moves on its own as a shared extension (#1875): it is
+    /// laid out the way New Extension lays one out, at the repository's root, and
+    /// its solution is a shared extension rather than a customer's. Null for a
+    /// customer's workspace. <see cref="CustomerName"/> then holds the extension's name.
+    /// </summary>
+    public StandaloneExtensionPlan? ExtensionPlan { get; init; }
+
+    /// <summary>Whether this moves one shared extension rather than a customer's workspace.</summary>
+    public bool IsSharedExtension => ExtensionPlan is not null;
 }
 
 /// <summary>Why a source file is not in the new workspace.</summary>
@@ -181,7 +192,11 @@ public sealed class MigrationWorkspaceBuilder
         CancellationToken ct)
     {
         Directory.CreateDirectory(destination);
-        var template = target.Template ?? await GenerateTemplateAsync(target.Plan, ct);
+        var template = target.Template ?? await GenerateTemplateAsync(target, ct);
+        if (target.IsSharedExtension)
+        {
+            return await BuildSharedExtensionAsync(target, template, sources, analysis, commits, destination, project, ct);
+        }
         var findings = new List<MigrationFinding>();
         var templateFolders = template.Extensions.Select(e => e.Folder).ToList();
         var keptTemplateFolders = new List<string>();
@@ -303,6 +318,154 @@ public sealed class MigrationWorkspaceBuilder
     }
 
     /// <summary>
+    /// <see cref="BuildAsync"/> for one shared extension (#1875): laid out the way New
+    /// Extension lays one out, with the extension at the repository's root beside the
+    /// template's root files, and no workspace file. Exactly one extension can move
+    /// this way; anything else is a blocking finding.
+    ///
+    /// <para>The moved extension's files win inside folders, so its own <c>src</c>,
+    /// <c>.vscode</c> and the like are kept and the template's scaffold is not used.
+    /// At the root the template's files win, as they do for a workspace (#1698).</para>
+    /// </summary>
+    private async Task<MigrationWorkspace> BuildSharedExtensionAsync(
+        MigrationTarget target,
+        MigrationTemplate template,
+        IReadOnlyList<ClonedSource> sources,
+        MigrationSourceAnalysis analysis,
+        IReadOnlyDictionary<string, string> commits,
+        string destination,
+        AzureDevOpsProject? project,
+        CancellationToken ct)
+    {
+        var findings = new List<MigrationFinding>();
+        if (analysis.Extensions.Count != 1)
+        {
+            var repository = analysis.Extensions.FirstOrDefault()?.RepositoryName ?? sources.FirstOrDefault()?.RepositoryName ?? string.Empty;
+            findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, repository,
+                analysis.Extensions.Count == 0
+                    ? "There is no extension to move. Choose the repository that holds the shared extension."
+                    : $"A shared extension is moved on its own, but these repositories hold {analysis.Extensions.Count} extensions. "
+                      + "Choose only the repository that holds it, or move them as a customer's repositories instead."));
+            return new MigrationWorkspace(target.TemplateName, [], [], [], [], findings, 0);
+        }
+
+        var extension = analysis.Extensions[0];
+        var source = sources.First(s => s.RepositoryName == extension.RepositoryName);
+        var from = extension.SourcePath.Length == 0 ? source.Directory : Path.Combine(source.Directory, extension.SourcePath);
+        CopyExtension(from, destination, extension.SourcePath, []);
+
+        var leftBehind = new List<MigrationLeftBehind>();
+        var rootFiles = new List<string>();
+        foreach (var dir in template.Directories.Where(IsSharedRootPath))
+        {
+            Directory.CreateDirectory(Under(destination, dir));
+        }
+        foreach (var (path, content) in template.Files)
+        {
+            if (!IsSharedRootPath(path) || path == AppJsonManifestParser.FileName || path == WorkspaceConfigService.FileName) continue;
+            var to = Under(destination, path);
+            if (!path.Contains('/'))
+            {
+                rootFiles.Add(path);
+                // The extension's own README, say: the template's takes its place.
+                var existing = Directory.EnumerateFiles(destination, "*", NoLinks)
+                    .FirstOrDefault(f => Path.GetFileName(f).Equals(path, StringComparison.OrdinalIgnoreCase));
+                if (existing is not null)
+                {
+                    leftBehind.Add(new MigrationLeftBehind(source.RepositoryName, Join(extension.SourcePath, Path.GetFileName(existing)),
+                        MigrationLeftBehindReason.ReplacedByTemplate, 1));
+                    File.Delete(existing);
+                }
+            }
+            else if (File.Exists(to))
+            {
+                continue; // the extension's own copy, inside a folder, wins
+            }
+            Write(to, content);
+        }
+
+        var manifestPath = Path.Combine(destination, AppJsonManifestParser.FileName);
+        var sourceJson = MigrationAppJson.Parse(await File.ReadAllTextAsync(manifestPath, ct)) ?? new JsonObject();
+        var (normalized, changes) = MigrationAppJson.Normalize(
+            TemplateAppJsonFor(template, destination, destination), sourceJson, null,
+            relative => FileInWorkspace(destination, destination, relative));
+        await File.WriteAllTextAsync(manifestPath, WorkspaceZipBuilder.WriteJson(normalized) + "\n", ct);
+        var appJson = new MigrationAppJsonReport(string.Empty, extension.RepositoryName, changes);
+
+        leftBehind.AddRange(OutsideExtensions(source, [extension.SourcePath], template));
+        foreach (var other in sources.Where(s => s.RepositoryName != source.RepositoryName))
+        {
+            leftBehind.AddRange(OutsideExtensions(other, [], template));
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(destination, ArchiveFile), ArchiveText(_clock.GetUtcNow().UtcDateTime, project, sources, commits), ct);
+        if (!rootFiles.Contains(ArchiveFile, StringComparer.OrdinalIgnoreCase)) rootFiles.Add(ArchiveFile);
+        await File.WriteAllTextAsync(
+            Path.Combine(destination, WorkspaceConfigService.FileName),
+            _config.BuildExtension(ExtensionPlanFrom(target.ExtensionPlan!, normalized)),
+            ct);
+        rootFiles.Add(WorkspaceConfigService.FileName);
+        rootFiles.Add(AppJsonManifestParser.FileName);
+        leftBehind.AddRange(await RemoveIgnoredAtRootAsync(destination, extension, rootFiles, ct));
+
+        var fileCount = Directory.EnumerateFiles(destination, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
+            .Count(f => !Path.GetRelativePath(destination, f).Replace('\\', '/').StartsWith(".git/", StringComparison.Ordinal));
+        _logger.LogInformation(
+            "Built a shared extension migration from template {Template} for {Extension}: {FileCount} files, {LeftBehind} left behind.",
+            target.TemplateKey, extension.Name, fileCount, leftBehind.Count);
+
+        return new MigrationWorkspace(
+            target.TemplateName,
+            [],
+            rootFiles.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList(),
+            [appJson],
+            leftBehind
+                .OrderBy(l => l.RepositoryName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(l => l.Path, StringComparer.OrdinalIgnoreCase)
+                .ToList(),
+            findings,
+            fileCount);
+    }
+
+    /// <summary>
+    /// Whether a path of a generated standalone extension belongs to the repository
+    /// rather than to the template's scaffold: a file at the root, or anything in a
+    /// folder whose name starts with a dot (<c>.assets</c>, <c>.github</c>,
+    /// <c>.vscode</c>). An AL source folder never does, so the scaffold's
+    /// <c>src</c> and its placeholders stay out of a moved extension.
+    /// </summary>
+    private static bool IsSharedRootPath(string path) => !path.Contains('/') || path.StartsWith('.');
+
+    /// <summary>
+    /// The settings New Extension would have saved for the moved extension, read from
+    /// its rebuilt <c>app.json</c>, so the extension can be reopened there later.
+    /// </summary>
+    private static StandaloneExtensionPlan ExtensionPlanFrom(StandaloneExtensionPlan template, JsonObject appJson)
+    {
+        var (from, to) = FirstRange(appJson);
+        var dependencies = appJson["dependencies"] is JsonArray array
+            ? array.OfType<JsonObject>()
+                .Select(d => new Domain.ValueObjects.DependencyEntry(Text(d, "id"), Text(d, "name"), Text(d, "publisher"), Text(d, "version")))
+                .ToList()
+            : [];
+        return template with
+        {
+            ExtensionName = Text(appJson, "name") is { Length: > 0 } name ? name : template.ExtensionName,
+            Brief = Text(appJson, "brief"),
+            Description = Text(appJson, "description"),
+            Publisher = Text(appJson, "publisher") is { Length: > 0 } publisher ? publisher : template.Publisher,
+            ApplicationVersion = Text(appJson, "application") is { Length: > 0 } application ? application : template.ApplicationVersion,
+            RuntimeVersion = Text(appJson, "runtime") is { Length: > 0 } runtime ? runtime : template.RuntimeVersion,
+            IdRangeFrom = from > 0 ? from : template.IdRangeFrom,
+            IdRangeTo = to > 0 ? to : template.IdRangeTo,
+            Dependencies = dependencies,
+        };
+
+        static string Text(JsonObject o, string name) =>
+            o[name] is JsonValue v && v.TryGetValue<string>(out var text) ? text : string.Empty;
+    }
+
+    /// <summary>
     /// The moved extension that already stands in for the template's extension
     /// <paramref name="extension"/>, if any (#1826): it goes into the same folder,
     /// has the same app id, or has the same name and publisher. The template's
@@ -379,9 +542,42 @@ public sealed class MigrationWorkspaceBuilder
     /// moved extension's is rebuilt on.
     /// </summary>
     /// <exception cref="PlanValidationException">The template can no longer be generated (it was deleted, say).</exception>
+    internal async Task<MigrationTemplate> GenerateTemplateAsync(MigrationTarget target, CancellationToken ct)
+    {
+        if (target.ExtensionPlan is not { } extensionPlan) return await GenerateTemplateAsync(target.Plan, ct);
+
+        // A shared extension is laid out the way New Extension lays one out (#1875):
+        // one folder that is the repository's root, with no workspace file.
+        var (files, directories) = await ReadArchiveAsync(await _generation.GenerateExtensionAsync(extensionPlan, ct: ct), ct);
+        var appJson = files.TryGetValue(AppJsonManifestParser.FileName, out var bytes)
+            ? MigrationAppJson.Parse(Encoding.UTF8.GetString(bytes)) ?? new JsonObject()
+            : new JsonObject();
+        return new MigrationTemplate(files, directories, [], target.Plan, null, appJson, string.Empty);
+    }
+
+    /// <inheritdoc cref="GenerateTemplateAsync(MigrationTarget, CancellationToken)"/>
     internal async Task<MigrationTemplate> GenerateTemplateAsync(ProjectPlan plan, CancellationToken ct)
     {
-        var archive = await _generation.GenerateWorkspaceAsync(plan, ct);
+        var (files, directories) = await ReadArchiveAsync(await _generation.GenerateWorkspaceAsync(plan, ct), ct);
+        if (!files.TryGetValue(WorkspaceConfigService.FileName, out var toml))
+        {
+            throw new InvalidOperationException("The generated workspace has no workspace.aldt.toml.");
+        }
+        var config = await _config.ParseAsync(Encoding.UTF8.GetString(toml), ct);
+        var first = config.Extensions.FirstOrDefault();
+        var appJson = first is not null && files.TryGetValue($"{first.Folder}/{AppJsonManifestParser.FileName}", out var bytes)
+            ? MigrationAppJson.Parse(Encoding.UTF8.GetString(bytes)) ?? new JsonObject()
+            : new JsonObject();
+        return new MigrationTemplate(files, directories, config.Extensions, config.Workspace ?? plan, config.CodeWorkspaceFileName, appJson, first?.Folder);
+    }
+
+    /// <summary>
+    /// A generated archive's files and folders by path below the one folder every
+    /// entry sits under (named after the customer, or the extension).
+    /// </summary>
+    private static async Task<(Dictionary<string, byte[]> Files, List<string> Directories)> ReadArchiveAsync(
+        GeneratedArchive archive, CancellationToken ct)
+    {
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var directories = new List<string>();
         await using (archive.Stream)
@@ -390,7 +586,6 @@ public sealed class MigrationWorkspaceBuilder
             using var zip = new ZipArchive(archive.Stream, ZipArchiveMode.Read, leaveOpen: true);
             foreach (var entry in zip.Entries)
             {
-                // Every entry sits under one folder named after the customer.
                 var slash = entry.FullName.IndexOf('/');
                 if (slash < 0) continue;
                 var path = entry.FullName[(slash + 1)..];
@@ -406,17 +601,7 @@ public sealed class MigrationWorkspaceBuilder
                 files[path] = buffer.ToArray();
             }
         }
-
-        if (!files.TryGetValue(WorkspaceConfigService.FileName, out var toml))
-        {
-            throw new InvalidOperationException("The generated workspace has no workspace.aldt.toml.");
-        }
-        var config = await _config.ParseAsync(Encoding.UTF8.GetString(toml), ct);
-        var first = config.Extensions.FirstOrDefault();
-        var appJson = first is not null && files.TryGetValue($"{first.Folder}/{AppJsonManifestParser.FileName}", out var bytes)
-            ? MigrationAppJson.Parse(Encoding.UTF8.GetString(bytes)) ?? new JsonObject()
-            : new JsonObject();
-        return new MigrationTemplate(files, directories, config.Extensions, config.Workspace ?? plan, config.CodeWorkspaceFileName, appJson, first?.Folder);
+        return (files, directories);
     }
 
     private async Task WriteWorkspaceFilesAsync(
@@ -623,6 +808,54 @@ public sealed class MigrationWorkspaceBuilder
                 }
                 var inSource = Join(extension.SourcePath, path[(slash + 1)..]);
                 result.Add(new MigrationLeftBehind(extension.RepositoryName, inSource, MigrationLeftBehindReason.IgnoredByGitignore, count));
+            }
+            return result;
+        }
+        finally
+        {
+            if (Directory.Exists(gitDir)) DeleteTree(gitDir);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="RemoveIgnoredAsync"/> for a shared extension at the repository's
+    /// root (#1875): everything the template's <c>.gitignore</c> ignores goes, except
+    /// the files the template itself wrote at the root.
+    /// </summary>
+    private async Task<IReadOnlyList<MigrationLeftBehind>> RemoveIgnoredAtRootAsync(
+        string destination, MigrationExtension extension, IReadOnlyCollection<string> templateRootFiles, CancellationToken ct)
+    {
+        var git = RepositoryMigrationPreviewer.GitPath();
+        var gitDir = Path.Combine(destination, ".git");
+        try
+        {
+            var init = await _processes.RunAsync(new ProcessRunRequest(git, ["init", "--quiet", destination], destination, null, GitTimeout), ct);
+            if (!init.Succeeded) throw new InvalidOperationException($"git init failed with exit code {init.ExitCode}.");
+            var listed = await _processes.RunAsync(new ProcessRunRequest(git,
+                ["-C", destination, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], destination, null, GitTimeout), ct);
+            if (!listed.Succeeded) throw new InvalidOperationException($"git ls-files failed with exit code {listed.ExitCode}.");
+
+            var result = new List<MigrationLeftBehind>();
+            foreach (var path in listed.StdOut.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = path.TrimEnd('/');
+                if (trimmed.Length == 0 || templateRootFiles.Contains(trimmed, StringComparer.OrdinalIgnoreCase)) continue;
+                var full = Under(destination, trimmed);
+                var count = 1;
+                if (Directory.Exists(full))
+                {
+                    count = Directory.EnumerateFiles(full, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }).Count();
+                    Directory.Delete(full, recursive: true);
+                }
+                else if (File.Exists(full))
+                {
+                    File.Delete(full);
+                }
+                else
+                {
+                    continue;
+                }
+                result.Add(new MigrationLeftBehind(extension.RepositoryName, Join(extension.SourcePath, path), MigrationLeftBehindReason.IgnoredByGitignore, count));
             }
             return result;
         }

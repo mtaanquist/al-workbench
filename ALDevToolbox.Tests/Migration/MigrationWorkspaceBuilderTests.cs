@@ -435,6 +435,92 @@ public sealed class MigrationWorkspaceBuilderTests : IDisposable
             .Should().Contain($"on {movedOn:yyyy-MM-dd} with AL Workbench", "the date comes from the clock");
     }
 
+    [Fact]
+    public async Task A_shared_extension_is_laid_out_at_the_repository_root_like_a_new_extension()
+    {
+        if (!GitAvailable()) return;
+        await MigrationTestServices.SeedTemplateAsync(_db);
+        var repo = _temp.Sub("sharepoint-site-connector");
+        WriteApp(repo, BaseId, "SharePoint Site Connector", version: "2.3.0.0", dependencies: (SalesId, "CRONUS Sales", "CRONUS"));
+        WriteFile(Path.Combine(repo, "src", "Connector.Codeunit.al"), "codeunit 50100 Connector { }");
+        WriteFile(Path.Combine(repo, ".vscode", "settings.json"), "{ \"own\": true }");
+        WriteFile(Path.Combine(repo, "README.md"), "# Old readme");
+        WriteFile(Path.Combine(repo, "azure-pipelines.yml"), "trigger: none");
+        WriteFile(Path.Combine(repo, "build", "Connector.app"), "compiled");
+        var sources = new[] { new ClonedSource("sharepoint-site-connector", repo, "https://dev.azure.com/cronus/Internal/_git/sharepoint-site-connector") };
+        var analysis = MigrationSourceAnalyzer.Analyze(sources);
+        var destination = Path.Combine(_temp.Path, "out");
+
+        MigrationWorkspace workspace;
+        await using (var ctx = _db.NewContext())
+        {
+            workspace = await MigrationTestServices.NewBuilder(_db, ctx).BuildAsync(
+                MigrationTestServices.SharedTarget(), sources, analysis,
+                new Dictionary<string, string> { ["sharepoint-site-connector"] = "abc1234" },
+                destination, new AzureDevOpsProject("cronus", "Internal"), CancellationToken.None);
+        }
+
+        workspace.CanMigrate.Should().BeTrue();
+        Files(destination).Should().BeEquivalentTo(
+            ".gitignore",
+            "ARCHIVE.md",
+            "README.md",
+            ".assets/rulesets/Company.ruleset.json",
+            "workspace.aldt.toml",
+            "app.json",
+            ".vscode/settings.json",
+            "src/Connector.Codeunit.al");
+        Files(destination).Should().NotContain(f => f.EndsWith(".code-workspace"), "a shared extension is one extension, not a workspace");
+        File.ReadAllText(Path.Combine(destination, ".vscode", "settings.json")).Should().Contain("own", "the extension's own files win inside folders");
+        File.ReadAllText(Path.Combine(destination, "README.md")).Should().NotContain("Old readme", "the template's root files win");
+
+        var app = JsonNode.Parse(File.ReadAllText(Path.Combine(destination, "app.json")))!;
+        app["id"]!.GetValue<string>().Should().Be(BaseId);
+        app["name"]!.GetValue<string>().Should().Be("SharePoint Site Connector");
+        app["version"]!.GetValue<string>().Should().Be("2.3.0.0");
+        app["dependencies"]![0]!["id"]!.GetValue<string>().Should().Be(SalesId);
+        workspace.AppJson.Should().ContainSingle().Which.Folder.Should().BeEmpty();
+        workspace.RootFiles.Should().Contain(["app.json", "workspace.aldt.toml", MigrationWorkspaceBuilder.ArchiveFile]);
+
+        workspace.LeftBehind.Select(l => (l.Path, l.Reason)).Should().BeEquivalentTo(new[]
+        {
+            ("README.md", MigrationLeftBehindReason.ReplacedByTemplate),
+            ("azure-pipelines.yml", MigrationLeftBehindReason.NotInExtension),
+            ("build/", MigrationLeftBehindReason.IgnoredByGitignore),
+        });
+
+        await using (var ctx = _db.NewContext())
+        {
+            var config = await new WorkspaceConfigService(ctx).ParseAsync(File.ReadAllText(Path.Combine(destination, "workspace.aldt.toml")));
+            config.Extension.Should().NotBeNull("New Extension can reopen it");
+            config.Extension!.ExtensionName.Should().Be("SharePoint Site Connector");
+            config.Extension.Dependencies.Should().ContainSingle(d => d.DepId == SalesId);
+        }
+    }
+
+    [Fact]
+    public async Task A_shared_extension_move_with_more_than_one_extension_is_blocked()
+    {
+        if (!GitAvailable()) return;
+        await MigrationTestServices.SeedTemplateAsync(_db);
+        var mono = _temp.Sub("internal");
+        WriteApp(Path.Combine(mono, "Profiles"), BaseId, "Consortio Profiles");
+        WriteApp(Path.Combine(mono, "Markdown"), SalesId, "Markdown Editor");
+        var sources = new[] { new ClonedSource("internal", mono, null) };
+        var analysis = MigrationSourceAnalyzer.Analyze(sources);
+
+        MigrationWorkspace workspace;
+        await using (var ctx = _db.NewContext())
+        {
+            workspace = await MigrationTestServices.NewBuilder(_db, ctx).BuildAsync(
+                MigrationTestServices.SharedTarget(), sources, analysis,
+                new Dictionary<string, string>(), Path.Combine(_temp.Path, "out"), null, CancellationToken.None);
+        }
+
+        workspace.CanMigrate.Should().BeFalse();
+        workspace.Findings.Should().ContainSingle(f => f.Severity == MigrationFindingSeverity.Blocking && f.Message.Contains("2 extensions"));
+    }
+
     private static bool GitAvailable()
     {
         try

@@ -1,4 +1,5 @@
 using ALDevToolbox.Data;
+using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.GitHub;
 using Microsoft.EntityFrameworkCore;
@@ -161,8 +162,11 @@ public sealed class RepositoryMigrationService
     /// asks as the name is typed, so a clash shows before the preview runs (#1706);
     /// step 5 asks again for the preview's name.
     /// </summary>
-    public Task<MigrationSolutionClash?> FindSolutionClashAsync(string? customerName, CancellationToken ct = default) =>
-        _publisher.FindSolutionClashAsync(customerName ?? string.Empty, ct);
+    /// <param name="sharedExtension">Whether a shared extension is moving (#1875), which only joins a shared extension.</param>
+    public Task<MigrationSolutionClash?> FindSolutionClashAsync(
+        string? customerName, CancellationToken ct = default, bool sharedExtension = false) =>
+        _publisher.FindSolutionClashAsync(customerName ?? string.Empty, ct,
+            sharedExtension ? ProjectKind.SharedExtension : ProjectKind.Customer);
 
     /// <summary>Where the repository would go on GitHub, or what stops it being created.</summary>
     public Task<MigrationGitHubReadiness> CheckGitHubAsync(CancellationToken ct = default) =>
@@ -206,7 +210,8 @@ public sealed class RepositoryMigrationService
         {
             throw Refuse(RepositoryField, $"{string.Join(", ", renamed)} was renamed in Azure DevOps since the preview. Preview again.");
         }
-        var clash = await _publisher.FindSolutionClashAsync(target.CustomerName, ct);
+        var kind = RepositoryMigrationPublisher.KindOf(target);
+        var clash = await _publisher.FindSolutionClashAsync(target.CustomerName, ct, kind);
         var repositoryName = (input.RepositoryName ?? string.Empty).Trim();
         var request = new MigrationCreateRequest(
             repositoryName,
@@ -219,7 +224,7 @@ public sealed class RepositoryMigrationService
             CompanionsFor(preview, repositoryName, input.CompanionRepositories),
             input.LockSources,
             input.LockSources && input.RenameSources);
-        await _publisher.CheckAsync(target.CustomerName, request, ct);
+        await _publisher.CheckAsync(target.CustomerName, request, ct, kind);
 
         // Said before anything is created, never discovered halfway (#1829).
         if (request.LockSources
@@ -355,7 +360,7 @@ public sealed class RepositoryMigrationService
             .Select(m => new
             {
                 m.Id, m.CreatedAt, m.CustomerName, m.ShortName, m.SourceProject, m.SourceProjectUrl, m.SourceRepositoryIds,
-                m.TemplateKey, m.AddTemplateExtensions, m.RepositoryFullName, m.RepositoryUrl, m.CompanionRepositories,
+                m.TemplateKey, m.AddTemplateExtensions, m.SharedExtension, m.RepositoryFullName, m.RepositoryUrl, m.CompanionRepositories,
                 SolutionId = m.Project != null && m.Project.DeletedAt == null ? m.ProjectId : null,
                 SolutionSlug = m.Project != null && m.Project.DeletedAt == null ? m.Project.Slug : null,
                 StartedBy = m.CreatedByUser != null ? (m.CreatedByUser.DisplayName != "" ? m.CreatedByUser.DisplayName : m.CreatedByUser.Email) : null,
@@ -370,7 +375,7 @@ public sealed class RepositoryMigrationService
                 m.SourceRepositoryIds.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
                 m.ShortName, m.TemplateKey, m.AddTemplateExtensions,
                 (m.CompanionRepositories ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                m.SourcesLocked, m.SourcesRenamed))
+                m.SourcesLocked, m.SourcesRenamed, m.SharedExtension))
                 .ToList(),
             total);
     }
@@ -393,12 +398,16 @@ public sealed class RepositoryMigrationService
         {
             errors[TemplateField] = key.Length == 0 ? "Choose the template the new repository is laid out by." : "That template no longer exists. Choose another.";
         }
+        var shared = input.SharedExtension;
         if (customer.Length == 0)
         {
-            errors[CustomerField] = "Enter the customer's name, for example CRONUS A/S.";
+            errors[CustomerField] = shared
+                ? "Enter the shared extension's name, for example SharePoint Site Connector."
+                : "Enter the customer's name, for example CRONUS A/S.";
         }
         var folderNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (source, raw) in input.FolderNames ?? new Dictionary<string, string>())
+        // A shared extension sits at the repository's root, so it has no folder to name.
+        foreach (var (source, raw) in (shared ? null : input.FolderNames) ?? new Dictionary<string, string>())
         {
             var name = (raw ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(source) || name.Length == 0) continue; // blank puts the folder back to its own name
@@ -416,7 +425,7 @@ public sealed class RepositoryMigrationService
         var plan = new ProjectPlan(
             TemplateKey: template!.Key,
             WorkspaceName: customer,
-            ShortName: shortName,
+            ShortName: shared ? string.Empty : shortName,
             ExtensionPrefix: string.Empty,
             Brief: string.Empty,
             Description: string.Empty,
@@ -426,13 +435,13 @@ public sealed class RepositoryMigrationService
             CoreIdRangeTo: template.CoreIdRangeTo,
             IncludeExamples: false,
             SelectedExtensionPaths: [],
-            SelectedModuleKeys: input.AddTemplateExtensions
+            SelectedModuleKeys: input.AddTemplateExtensions && !shared
                 ? await _templates.GetDefaultModuleKeysAsync(template.Key, ct)
                 : [],
             // The customer's own tenant when their solution knows it, so the
             // launch configurations point at their environments; blank otherwise,
             // as New Workspace leaves it when nobody typed one.
-            TenantId: await TenantIdAsync(customer, ct) ?? string.Empty);
+            TenantId: shared ? string.Empty : await TenantIdAsync(customer, ct) ?? string.Empty);
         plan = plan with { ExtensionPrefix = await _generation.ResolveExtensionPrefixAsync(plan, ct) };
 
         var problems = await _generation.ValidateWorkspaceAsync(plan, ct);
@@ -450,6 +459,40 @@ public sealed class RepositoryMigrationService
                 mapped[target] = mapped.TryGetValue(target, out var before) ? before + " " + message : message;
             }
             throw new PlanValidationException(mapped);
+        }
+
+        if (shared)
+        {
+            // Laid out as New Extension lays one out (#1875). The template's app.json
+            // is only the shape the moved one is rebuilt on: its id, name, version,
+            // ranges and dependencies stay the extension's own. No production version
+            // either: a shared extension runs on many customers' environments.
+            var extensionPlan = new StandaloneExtensionPlan(
+                TemplateKey: template.Key,
+                ExtensionName: customer,
+                Brief: string.Empty,
+                Description: string.Empty,
+                ApplicationVersion: application,
+                RuntimeVersion: runtime,
+                IdRangeFrom: template.CoreIdRangeFrom,
+                IdRangeTo: template.CoreIdRangeTo,
+                IncludeExamples: false,
+                // The organisation's publisher wins when it has one; this is only the
+                // fallback New Workspace uses too (GenerationNaming.ResolvePublisher).
+                Publisher: template.Defaults.Publisher ?? string.Empty,
+                Dependencies: []);
+            var extensionProblems = await _generation.ValidateExtensionAsync(extensionPlan, ct: ct);
+            if (extensionProblems.Count > 0)
+            {
+                throw new PlanValidationException(new Dictionary<string, string>
+                {
+                    [extensionProblems.ContainsKey("ExtensionName") ? CustomerField : TemplateField] = string.Join(" ", extensionProblems.Values),
+                });
+            }
+            return new MigrationTarget(template.Key, template.Name, customer, AddTemplateExtensions: false, plan)
+            {
+                ExtensionPlan = extensionPlan,
+            };
         }
 
         return new MigrationTarget(template.Key, template.Name, customer, input.AddTemplateExtensions, plan,
@@ -650,7 +693,8 @@ public sealed record RepositoryMigrationHistoryRow(
     bool AddTemplateExtensions,
     IReadOnlyList<string>? CompanionRepositories = null,
     bool SourcesLocked = false,
-    bool SourcesRenamed = false);
+    bool SourcesRenamed = false,
+    bool SharedExtension = false);
 
 /// <summary>A page of earlier migrations, and how many match in all.</summary>
 public sealed record RepositoryMigrationHistoryPage(IReadOnlyList<RepositoryMigrationHistoryRow> Rows, int Total);
@@ -662,9 +706,14 @@ public sealed record RepositoryMigrationHistoryPage(IReadOnlyList<RepositoryMigr
 /// Folder names the Admin gave moved extensions on the preview, by
 /// <see cref="MigrationExtension.Source"/> (#1830). A blank name puts the folder back to its own.
 /// </param>
+/// <param name="SharedExtension">
+/// Move one extension on its own as a shared extension (#1875): <paramref name="CustomerName"/>
+/// is then the extension's name, and the short name, folder names and template extensions are ignored.
+/// </param>
 public sealed record MigrationTargetInput(
     string? TemplateKey,
     string? CustomerName,
     string? ShortName = null,
     bool AddTemplateExtensions = false,
-    IReadOnlyDictionary<string, string>? FolderNames = null);
+    IReadOnlyDictionary<string, string>? FolderNames = null,
+    bool SharedExtension = false);

@@ -97,6 +97,49 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shared_extension_gets_a_new_shared_extension_solution_and_the_run_says_so()
+    {
+        if (!GitAvailable()) return;
+        await ReadyAsync();
+        var (workspace, bare) = Workspace();
+        var api = WritableApi();
+
+        MigrationOutcome outcome;
+        await using (var ctx = _db.NewContext())
+        {
+            outcome = await NewPublisher(ctx, api, bare).PublishAsync(
+                Job() with { Target = MigrationTestServices.SharedTarget() }, Request(), workspace, Commits, CancellationToken.None);
+        }
+
+        await using var check = _db.NewContext();
+        var solution = await check.OeProjects.AsNoTracking().SingleAsync(p => p.Id == outcome.SolutionId);
+        solution.Kind.Should().Be(ProjectKind.SharedExtension);
+        solution.Name.Should().Be("SharePoint Site Connector");
+        solution.Visibility.Should().Be(ProjectVisibility.Public, "other solutions' builds can only take a dependency from a Public or Read-only one");
+        (await check.RepositoryMigrations.AsNoTracking().SingleAsync()).SharedExtension.Should().BeTrue("Migrate again refills the choice");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_is_never_added_to_a_customers_solution_of_the_same_name()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync("SharePoint Site Connector");
+        var api = WritableApi();
+
+        await using var ctx = _db.NewContext();
+        var publisher = NewPublisher(ctx, api, _temp.Path);
+        var clash = (await publisher.FindSolutionClashAsync("sharepoint site connector", CancellationToken.None, ProjectKind.SharedExtension))!;
+        clash.OtherKind.Should().BeTrue();
+        clash.CanJoin.Should().BeFalse("it has no GitHub repository, but it is a customer's solution");
+
+        var act = () => publisher.CheckAsync("SharePoint Site Connector", Request(), CancellationToken.None, ProjectKind.SharedExtension);
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors[RepositoryMigrationService.SolutionField]
+            .Should().Contain("customer's solution");
+        api.Calls.Should().NotContain(c => c.Contains($"/orgs/{OrgLogin}/repos"));
+    }
+
+    [Fact]
     public async Task The_migration_commit_is_the_apps_with_the_person_who_ran_it_as_co_author()
     {
         if (!GitAvailable()) return;
