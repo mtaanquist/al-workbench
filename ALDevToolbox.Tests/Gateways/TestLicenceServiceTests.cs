@@ -74,6 +74,17 @@ public sealed class TestLicenceServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Two_first_uploads_at_once_leave_one_licence()
+    {
+        await Task.WhenAll(
+            Service().UploadAsync("first.bclicense", Licence),
+            Service().UploadAsync("second.bclicense", Licence));
+
+        await using var ctx = _db.NewContext();
+        (await ctx.OrganizationTestLicences.AsNoTracking().CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
     public async Task Remove_deletes_the_licence_and_is_harmless_when_there_is_none()
     {
         await Service().RemoveAsync();

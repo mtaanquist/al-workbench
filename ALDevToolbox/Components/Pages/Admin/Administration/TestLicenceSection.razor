@@ -14,13 +14,13 @@
 <div class="card__head">
     <div>
         <h2 class="card__title">Licence for test runs</h2>
-        <p class="card__sub">Test runs use this licence in their test containers. Without one, they use the container's demo licence, which may not cover your apps' object IDs.</p>
+        <p class="card__sub">Test runs use this licence. Without one, they use the demo licence, which may not cover your apps' object IDs.</p>
     </div>
 </div>
 <div class="setting-list">
     <SettingRow Name="Licence file">
         <HintContent>
-            Usually your partner development licence. It is stored encrypted and can't be downloaded again.
+            Your partner development licence (.bclicense, or .flf for older versions). It is stored encrypted and can't be downloaded again, so keep your own copy.
         </HintContent>
         <ChildContent>
             @if (_current is { } current)
@@ -32,10 +32,14 @@
                     </span>
                 </p>
             }
+            else
+            {
+                <p class="test-licence__current u-muted">No licence uploaded. Test runs use the demo licence.</p>
+            }
             <div class="test-licence__actions">
                 <label class="btn btn--sm" for="test-licence-file" aria-disabled="@_busy">
                     <Icon Name="upload" Width="14" Height="14" />
-                    <span>@(_current is null ? "Upload licence" : "Replace licence")</span>
+                    <span>@(_busy ? "Uploading..." : _current is null ? "Upload licence" : "Replace licence")</span>
                 </label>
                 <InputFile id="test-licence-file" class="u-sr" OnChange="UploadAsync" disabled="@_busy"
                            accept="@(GatewayLicenceFormats.BcLicense + "," + GatewayLicenceFormats.Flf)" />
@@ -54,7 +58,7 @@
 
 <ConfirmDialog @ref="_confirmRemove"
                Title="Remove the licence for test runs?"
-               Message="Test runs then use the container's demo licence, and apps it doesn't cover fail to install until a licence is uploaded again."
+               Message="Test runs then use the demo licence, and apps it doesn't cover fail to install until a licence is uploaded again."
                ConfirmLabel="Remove licence"
                ConfirmIcon="trash-2" />
 
@@ -94,7 +98,7 @@
             await stream.CopyToAsync(buffer);
             await Licences.UploadAsync(chosen.Name, buffer.ToArray());
             _current = await Licences.GetAsync();
-            _ok = $"{chosen.Name} uploaded.";
+            _ok = $"{chosen.Name} uploaded. The next test run uses it.";
         }
         catch (PlanValidationException ex)
         {
@@ -104,6 +108,11 @@
         {
             Log.LogWarning(ex, "Reading an uploaded licence for test runs failed.");
             _error = "Couldn't read the file. Choose it again.";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogError(ex, "Saving the licence for test runs failed.");
+            _error = "Couldn't save the licence. Try again.";
         }
         finally
         {
@@ -121,6 +130,11 @@
             await Licences.RemoveAsync();
             _current = null;
             _ok = "Licence removed.";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogError(ex, "Removing the licence for test runs failed.");
+            _error = "Couldn't remove the licence. Try again.";
         }
         finally
         {
