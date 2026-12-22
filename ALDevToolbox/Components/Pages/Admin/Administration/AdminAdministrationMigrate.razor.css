@@ -38,3 +38,8 @@
 /* #1830: a moved extension's folder name, typed in place on the preview. */
 .mig ::deep .mig__folder-edit { margin-left: calc(-1 * var(--space-2)); }
 .mig ::deep .mig__folder-input { height: var(--control-h-sm); width: 14rem; max-width: 100%; }
+
+/* What is moving: one of two, so its tick is round like the solution form's kind choice (#1875). */
+.mig__kind { border: 0; padding: 0; margin: 0; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.mig__kind legend { margin-bottom: var(--space-2); }
+.mig__kind .module-card__check { border-radius: var(--r-pill); }

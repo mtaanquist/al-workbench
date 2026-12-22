@@ -6765,6 +6765,12 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(500)")
                         .HasColumnName("repository_url");
 
+                    b.Property<bool>("SharedExtension")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("shared_extension");
+
                     b.Property<string>("ShortName")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)")
