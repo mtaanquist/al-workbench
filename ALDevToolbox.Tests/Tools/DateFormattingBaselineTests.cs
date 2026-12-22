@@ -63,6 +63,8 @@ public sealed class DateFormattingBaselineTests
     {
         ["ALDevToolbox/Components/Pages/AccountSecurity/RecoveryCodes.razor"] = (1, "The date is part of the downloaded file's name, not a time shown on screen."),
         ["ALDevToolbox/Components/Pages/Admin/Administration/AdminAdministrationBusinessCentral.razor"] = (2, "The client secret's expiry is a calendar date the admin typed from Entra, not an instant."),
+        ["ALDevToolbox/Components/Pages/Admin/Administration/TestLicenceSection.razor"] = (5,
+            "The licence's expiry is a calendar date from the licence file or typed by the admin, and the date field's upper bound is in the machine format the browser requires."),
         ["ALDevToolbox/Components/Pages/Environments/EnvironmentDetail.razor"] = (5,
             "The delivery window and Business Central's update window are times of day in the customer's zone, and the scheduled update is repeated as a labelled wall clock in that zone beside them so the three can be compared."),
         ["ALDevToolbox/Components/Pages/Environments/OnPremisesUploadDialog.razor"] = (1,
