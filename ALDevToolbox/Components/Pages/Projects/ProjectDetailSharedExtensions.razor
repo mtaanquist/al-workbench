@@ -71,8 +71,18 @@ else if (Uses is { Count: > 0 })
     <section class="form-sec">
         <div class="form-sec__head">
             <h2 class="card__title">Shared extensions</h2>
+            @if (Uses.Any(u => u.SourceArtifactId is not null))
+            {
+                <a class="btn btn--sm" href="@($"/solutions/{Id}/shared-symbols")" download>
+                    <Icon Name="download" Width="14" Height="14" />
+                    <span>Download symbols</span>
+                </a>
+            }
         </div>
-        <p class="form-sec__cap">Built in their own solutions and installed with this solution's apps.</p>
+        <p class="form-sec__cap">
+            Built in their own solutions and installed with this solution's apps. To compile locally,
+            download their symbols and unpack them into each extension's .alpackages folder.
+        </p>
         <div class="card card--flush">
             <div class="sub-rows sub-rows--plain">
                 @foreach (var row in Uses)

@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace ALDevToolbox.Services.Mcp.Tools;
@@ -22,4 +24,32 @@ public sealed class SharedExtensionTools
     [Description("Lists the apps of the organisation's shared extensions - extensions built once in their own solution and used by several customers - at the version of each one's newest successful build. Pass an appId as sharedExtensionAppIds to generate_workspace, or add it with its name, publisher and version as a dependency of generate_extension, to depend on it; it is never copied in. A shared extension that has not built successfully yet is not listed.")]
     public async Task<IReadOnlyList<SharedExtensionApp>> ListSharedExtensionsAsync(CancellationToken ct = default) =>
         await _shared.ListAvailableAsync(ct);
+
+    [McpServerTool(Name = "get_solution_shared_symbols", ReadOnly = true)]
+    [Description("Lists the shared extensions a solution's newest successful build compiled against, with the version of each, and where to download their .app files. Unpacked into each extension's .alpackages folder, they let the solution's code compile on a developer's machine. Each app carries a DownloadPath, and DownloadAllPath is one zip of them all; the user appends either to the app's base URL to fetch it (the bytes are not returned inline). Empty when the solution uses no shared extension or has not built successfully yet.")]
+    public async Task<SolutionSharedSymbols> GetSolutionSharedSymbolsAsync(
+        [Description("The solution's id, from list_solutions.")] int solutionId,
+        CancellationToken ct = default)
+    {
+        List<SharedExtensionUse> packages;
+        try
+        {
+            packages = await _shared.ListSymbolPackagesAsync(solutionId, ct);
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            // Said the same way as a solution that does not exist, which would otherwise be confirmed.
+            throw new McpException($"Solution {solutionId} was not found in this organisation.");
+        }
+        return new SolutionSharedSymbols(
+            packages.Select(p => new SharedSymbolPackage(p.AppName, p.AppVersion, p.SolutionId, p.SolutionName,
+                $"/artifacts/build/{p.SourceBuildId}/app/{p.SourceArtifactId}")).ToList(),
+            packages.Count > 0 ? $"/solutions/{solutionId}/shared-symbols" : null);
+    }
 }
+
+/// <summary>What <c>get_solution_shared_symbols</c> returns.</summary>
+public sealed record SolutionSharedSymbols(IReadOnlyList<SharedSymbolPackage> Apps, string? DownloadAllPath);
+
+/// <summary>One shared extension package a solution's newest build compiled against.</summary>
+public sealed record SharedSymbolPackage(string AppName, string AppVersion, int SharedExtensionSolutionId, string SharedExtensionName, string DownloadPath);

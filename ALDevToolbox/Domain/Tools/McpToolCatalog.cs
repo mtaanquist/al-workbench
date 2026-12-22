@@ -150,6 +150,8 @@ public static class McpToolCatalog
         // ---- Solutions and pipelines ----
         new McpToolDescriptor("list_solutions", Projects,
             "Lists the customer solutions you can see.", false, ToolKey.Projects),
+        new McpToolDescriptor("get_solution_shared_symbols", Projects,
+            "Gives the download links for the shared extensions a solution builds on, so its code compiles locally.", false, ToolKey.Projects),
         new McpToolDescriptor("list_solution_builds", Projects,
             "Lists the builds recorded against one solution.", false, ToolKey.Pipelines),
         new McpToolDescriptor("get_solution_build", Projects,
