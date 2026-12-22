@@ -48,6 +48,8 @@ public sealed class NewExtensionTests : IDisposable
         _ctx.Services.AddScoped<TemplateService>();
         _ctx.Services.AddScoped<ApplicationVersionService>();
         _ctx.Services.AddScoped<OrganizationConfigService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.ProjectAccess>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService>();
         // The generator pages validate against the real service before they
         // let their native POST through (#546), so it has to be resolvable
         // here or the page cannot even render.

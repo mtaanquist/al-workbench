@@ -5,6 +5,7 @@
 @inject FolderTreeHydrator FolderTree
 @inject ApplicationVersionService Versions
 @inject OrganizationConfigService OrgConfig
+@inject ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService SharedExtensions
 @inject GenerationService Gen
 @inject GitHubRepositoryService GitHubRepos
 @inject GitHubWorkspaceRepositoryService GitHubCreate
@@ -410,6 +411,39 @@
                 <FieldError Field="SelectedModuleKeys" Errors="_errors" />
             }
         </section>
+
+        @* Only when the organisation has a shared extension with a build to offer: most
+           don't, and an empty section would only raise the question (#1872). *@
+        @if (_sharedApps is { Count: > 0 })
+        {
+            <section class="form-sec">
+                <div class="form-sec__head">
+                    <span class="section-label">Shared extensions</span>
+                    <span class="form-sec__note">@_selectedShared.Count of @_sharedApps.Count selected</span>
+                </div>
+                <p class="form-sec__cap">
+                    Extensions your team builds once and reuses across customers. The ones you tick are
+                    added as dependencies; their code isn't copied in.
+                </p>
+                <div class="module-list">
+                    @foreach (var app in _sharedApps)
+                    {
+                        var picked = _selectedShared.Contains(app.AppId);
+                        <label class="module-card @(picked ? "is-selected" : "")">
+                            <input type="checkbox" name="SharedExtensionAppIds" value="@app.AppId"
+                                   checked="@picked"
+                                   @onchange="e => OnSharedToggled(app.AppId, (bool)(e.Value ?? false))" />
+                            <span class="module-card__row">
+                                <span class="module-card__title">@app.AppName</span>
+                                <span class="module-card__id">Newest build <span class="u-num">@app.Version</span></span>
+                            </span>
+                            <span class="module-card__check"><Icon Name="check" Width="12" Height="12" /></span>
+                        </label>
+                    }
+                </div>
+                <FieldError Field="SharedExtensionAppIds" Errors="_errors" />
+            </section>
+        }
     </Form>
     <Preview>
         <div class="card">
@@ -798,6 +832,10 @@
     /// </summary>
     private bool _extensionPrefixEdited;
     private readonly HashSet<string> _selectedModuleKeys = new(StringComparer.Ordinal);
+
+    /// <summary>The apps shared extensions offer as dependencies, and the ones picked (#1872).</summary>
+    private List<ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionApp>? _sharedApps;
+    private readonly HashSet<string> _selectedShared = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>
     /// Paths of optional template-declared extensions the user ticked. The
     /// required ones are emitted regardless and don't go through this set.
@@ -1031,7 +1069,7 @@
     private static readonly HashSet<string> FieldedKeys = new(StringComparer.Ordinal)
     {
         "TemplateKey", "WorkspaceName", "ShortName", "CoreIdRangeFrom", "CoreIdRangeTo",
-        "ApplicationVersion", "RuntimeVersion", "SelectedModuleKeys", "TenantId",
+        "ApplicationVersion", "RuntimeVersion", "SelectedModuleKeys", "TenantId", "SharedExtensionAppIds",
     };
 
     /// <summary>
@@ -1106,7 +1144,8 @@
             IncludeExamples: _includeExamples,
             SelectedExtensionPaths: _selectedExtensionPaths.ToList(),
             SelectedModuleKeys: SelectedModulesInOrder().Select(m => m.Key).ToList(),
-            TenantId: _tenantId.Trim());
+            TenantId: _tenantId.Trim(),
+            SharedExtensionAppIds: _selectedShared.ToList());
 
         SetErrors(await Gen.ValidateWorkspaceAsync(plan));
         return _errors.Count > 0 ? null : plan;
@@ -1280,6 +1319,7 @@
         // has repository standards, which the card mentions before the button
         // is pressed rather than after (#628).
         var standardsSummary = await Standards.GetSummaryAsync();
+        var sharedApps = await SharedExtensions.ListAvailableAsync();
         // Honour the ?template=<key> hint from the Templates browser when present
         // and the key matches an active template; otherwise fall back to the
         // per-org default flagged in admin, then the first row in the list.
@@ -1298,6 +1338,7 @@
         _orgConfig = orgConfig;
         _gitHub = gitHub;
         _standardsSummary = standardsSummary;
+        _sharedApps = sharedApps;
         _selected = selected;
         // Pre-fill the brief / description from the org's defaults block
         // (Milestone P3.14). Users can still edit either field; the template's
@@ -1372,6 +1413,12 @@
                 _selectedModuleKeys.Add(key);
             }
         }
+    }
+
+    private void OnSharedToggled(string appId, bool isChecked)
+    {
+        if (isChecked) _selectedShared.Add(appId);
+        else _selectedShared.Remove(appId);
     }
 
     private void OnModuleToggled(string key, bool isChecked)

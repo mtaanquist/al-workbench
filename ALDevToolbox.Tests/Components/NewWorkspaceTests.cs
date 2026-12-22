@@ -61,6 +61,7 @@ public sealed class NewWorkspaceTests : IDisposable
         // The Customer field is a picker over the org's solutions (#758), and it
         // reads through its own service scope, so its chain has to resolve here.
         _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.ProjectAccess>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService>();
         _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.ProjectService>();
         _ctx.Services.AddScoped(sp => _db.NewQuotaGuard(sp.GetRequiredService<ALDevToolbox.Data.AppDbContext>()));
         _db.AddRepositoryReadProbe(_ctx.Services);

@@ -29,7 +29,9 @@ public sealed record ProjectPlanInput(
     [property: Description("Which modules to generate, by key, from list_modules. Leave it out to use the template's own default modules, which get_template lists; pass an empty list for none.")]
     IReadOnlyList<string>? SelectedModuleKeys = null,
     [property: Description("Optional short form of the customer's name used in extension names, e.g. JM. Leave out to use the full name.")]
-    string? ShortName = null)
+    string? ShortName = null,
+    [property: Description("App ids of shared extensions the workspace's first extension should depend on, from list_shared_extensions. They are added to app.json at the version of their newest build, never copied in. Leave out for none.")]
+    IReadOnlyList<string>? SharedExtensionAppIds = null)
 {
     public ProjectPlan ToDomain() => new(
         TemplateKey,
@@ -44,7 +46,8 @@ public sealed record ProjectPlanInput(
         CoreIdRangeTo,
         IncludeExamples,
         SelectedExtensionPaths ?? Array.Empty<string>(),
-        SelectedModuleKeys ?? Array.Empty<string>());
+        SelectedModuleKeys ?? Array.Empty<string>(),
+        SharedExtensionAppIds: SharedExtensionAppIds);
 
     /// <summary>
     /// <see cref="ToDomain"/>, with a left-out <see cref="SelectedModuleKeys"/>

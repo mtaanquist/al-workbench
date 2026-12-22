@@ -125,6 +125,7 @@ public static class ObjectExplorerRegistration
                 ActivatorUtilities.CreateInstance<ALDevToolbox.Services.ObjectExplorer.Delivery.DeliveryWorker>(sp, workerSlot));
         }
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.ArtifactService>();
+        services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService>();
         // Project-build pipeline: the compile/ingest service, its release coordinator,
         // and the (stateless) external-process seam for git + alc.
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.ProjectBuildService>();

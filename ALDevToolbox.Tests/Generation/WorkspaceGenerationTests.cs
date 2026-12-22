@@ -961,6 +961,70 @@ public sealed class WorkspaceGenerationTests : IDisposable
         appJson.RootElement.GetProperty("application").GetString().Should().Be("28.2.0.0");
     }
 
+    // ── Shared extensions as dependencies (#1872) ──────────────────────────────
+
+    [Fact]
+    public async Task A_picked_shared_extension_is_added_to_the_first_extension_as_a_dependency_at_its_newest_version()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+        var appId = await SeedSharedExtensionAsync("1.4.0.0");
+
+        using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
+
+        using var appJson = JsonDocument.Parse(ReadEntry(zip.GetEntry("AcmeCustomer/Core/app.json")!));
+        var dep = appJson.RootElement.GetProperty("dependencies").EnumerateArray().Single();
+        dep.GetProperty("id").GetString().Should().Be(appId);
+        dep.GetProperty("name").GetString().Should().Be("CRONUS Profiles");
+        dep.GetProperty("publisher").GetString().Should().Be("CRONUS A/S");
+        dep.GetProperty("version").GetString().Should().Be("1.4.0.0");
+        zip.Entries.Should().NotContain(e => e.FullName.Contains("Profiles"), "a shared extension is depended on, never copied in");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_that_is_no_longer_offered_is_refused_under_its_field()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+
+        var errors = await NewService().ValidateWorkspaceAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [Guid.NewGuid().ToString()] });
+
+        errors.Should().ContainKey(nameof(ProjectPlan.SharedExtensionAppIds));
+    }
+
+    private async Task<string> SeedSharedExtensionAsync(string version)
+    {
+        await using var ctx = _db.NewContext();
+        var now = DateTime.UtcNow;
+        var project = new ALDevToolbox.Domain.Entities.ObjectExplorer.OeProject
+        {
+            OrganizationId = TestDb.DefaultOrgId, Name = "CRONUS Profiles",
+            Kind = ALDevToolbox.Domain.Entities.ObjectExplorer.ProjectKind.SharedExtension, CreatedAt = now, UpdatedAt = now,
+        };
+        ctx.OeProjects.Add(project);
+        await ctx.SaveChangesAsync();
+        var pipeline = new ALDevToolbox.Domain.Entities.ObjectExplorer.OePipeline
+        {
+            OrganizationId = TestDb.DefaultOrgId, ProjectId = project.Id, Name = "Build", CreatedAt = now, UpdatedAt = now,
+        };
+        ctx.OePipelines.Add(pipeline);
+        await ctx.SaveChangesAsync();
+        var build = new ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuild
+        {
+            OrganizationId = TestDb.DefaultOrgId, ProjectId = project.Id, PipelineId = pipeline.Id,
+            Status = ALDevToolbox.Domain.Entities.ObjectExplorer.ProjectBuildStatus.Ready, StartedAt = now,
+        };
+        ctx.OeProjectBuilds.Add(build);
+        await ctx.SaveChangesAsync();
+        var appId = Guid.NewGuid().ToString();
+        var bytes = ALDevToolbox.Tests.ObjectExplorer.SyntheticApp.Build(appId, "CRONUS Profiles", "CRONUS A/S", version);
+        ctx.OeProjectBuildArtifacts.Add(new ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifact
+        {
+            OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = build.Id, FileName = "CRONUS Profiles.app",
+            AppId = appId, AppName = "CRONUS Profiles", AppVersion = version, SizeBytes = bytes.Length, Content = bytes, CreatedAt = now,
+        });
+        await ctx.SaveChangesAsync();
+        return appId;
+    }
+
     private async Task SeedTemplateAsync(RuntimeTemplate template, params Module[] modules)
     {
         await using var ctx = _db.NewContext();

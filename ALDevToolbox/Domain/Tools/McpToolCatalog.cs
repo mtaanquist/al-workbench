@@ -75,6 +75,8 @@ public static class McpToolCatalog
             "Lists the optional modules that can be added to a workspace.", false, ToolKey.Templates),
         new McpToolDescriptor("list_well_known_dependencies", Generation,
             "Lists the dependencies your organisation has on file, so the assistant names them correctly.", false, ToolKey.Templates),
+        new McpToolDescriptor("list_shared_extensions", Generation,
+            "Lists your organisation's shared extensions, so the assistant can add them as dependencies.", false, ToolKey.Templates),
         new McpToolDescriptor("generate_workspace", Generation,
             "Builds a new workspace and hands back the ZIP, or creates a repository for it in "
             + "your GitHub organisation.", true, ToolKey.Templates),

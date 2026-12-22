@@ -266,12 +266,51 @@ public class GenerationService
             orgConfig.Settings.DefaultPublisher, template.Defaults.Publisher);
 
         var extensions = BuildExtensionList(template, plan, modules, publisher, orgConfig.Settings.NamingFolderStyle);
+        extensions = await AddSharedExtensionsAsync(extensions, plan.SharedExtensionAppIds, ct);
         ValidateExtensionFolders(extensions);
         ValidateExtensionReferences(extensions);
         ValidateIdRanges(extensions);
         ValidateExtensionNames(extensions);
 
         return (plan, template, extensions, orgConfig);
+    }
+
+    /// <summary>
+    /// Adds the shared extensions a workspace plan picked (#1872) to the workspace's base
+    /// extension - the first one the template declares - as app.json dependencies at the
+    /// version their newest build offers. Each id is looked up again rather than trusted
+    /// from the form, so a shared extension that has gone since the page loaded is named
+    /// rather than written with a stale version. See <c>.design/shared-extensions.md</c>.
+    /// </summary>
+    private async Task<List<EmittableExtension>> AddSharedExtensionsAsync(
+        List<EmittableExtension> extensions, IReadOnlyList<string>? appIds, CancellationToken ct)
+    {
+        if (appIds is not { Count: > 0 }) return extensions;
+        var offered = await Services.ObjectExplorer.Projects.SharedExtensionService.ReadAvailableAsync(_db, ct);
+        var picked = new List<EmittableDependency>();
+        foreach (var id in appIds.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var app = offered.FirstOrDefault(a => string.Equals(a.AppId, id, StringComparison.OrdinalIgnoreCase))
+                ?? throw new PlanValidationException(new Dictionary<string, string>
+                {
+                    [nameof(ProjectPlan.SharedExtensionAppIds)] =
+                        "One of the shared extensions you picked has no successful build any more. Reload the page and pick again.",
+                });
+            picked.Add(new EmittableDependency(null, null, app.AppId, app.AppName, app.Publisher, app.Version));
+        }
+        var baseIndex = extensions.FindIndex(e => !e.IsModuleClone);
+        if (baseIndex < 0)
+        {
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                [nameof(ProjectPlan.SharedExtensionAppIds)] = "This template generates no extension of its own to add the shared extensions to.",
+            });
+        }
+        var target = extensions[baseIndex];
+        var existing = target.Dependencies.Select(d => d.LitId).Where(i => i is not null).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var copy = extensions.ToList();
+        copy[baseIndex] = target with { Dependencies = [.. target.Dependencies, .. picked.Where(p => !existing.Contains(p.LitId!))] };
+        return copy;
     }
 
     /// <summary>
