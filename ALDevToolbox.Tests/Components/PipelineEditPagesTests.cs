@@ -405,7 +405,9 @@ public sealed class PipelineEditPagesTests : IAsyncDisposable
             option.TextContent.Should().EndWith("(not available on Production)");
         });
 
-        cut.Find("#rpe-schedule").Change(BcDeploymentSchedule.Immediate);
+        // Find and change on the renderer's own thread: a render still in flight between the
+        // two would replace the select's handler and the change would go nowhere.
+        await cut.InvokeAsync(() => cut.Find("#rpe-schedule").Change(BcDeploymentSchedule.Immediate));
         cut.WaitForAssertion(() => cut.Find(".page-head .btn--primary").HasAttribute("disabled").Should().BeTrue());
     }
 
