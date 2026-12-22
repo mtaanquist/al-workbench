@@ -395,7 +395,8 @@ public sealed class ProjectBuildService
 
             // 3. Resolve the target BC version + country, download Microsoft symbols.
             var country = ResolveCountry(project.DefaultArtifactCountry);
-            var majorMinor = SelectTargetMajorMinor(discovered.Select(d => d.Manifest));
+            // The shipped extensions decide the version; a test app never moves it (#1020).
+            var majorMinor = SelectTargetMajorMinor(discovered.Where(d => !d.IsTest).Select(d => d.Manifest));
             if (majorMinor is null)
             {
                 throw new InvalidOperationException(
@@ -461,7 +462,14 @@ public sealed class ProjectBuildService
                 // Stored uploads are read first so neither fetches an app the
                 // operator has deliberately supplied.
                 var supplemental = await LoadSupplementalSymbolsAsync(projectId, ct);
-                fromFeeds = await ResolveDependencySymbolsAsync(projectId, discovered, supplemental, symbolsDir, resolved.MajorMinor, country, logs, ct);
+                fromFeeds = await ResolveDependencySymbolsAsync(projectId, discovered.Where(d => !d.IsTest).ToList(), supplemental, symbolsDir, resolved.MajorMinor, country, logs, ct);
+                // What only the test apps need is fetched after, so it lands in the symbol
+                // folder but never in fromFeeds: those become vendor releases in the Object
+                // Explorer, and test framework packages are not code anyone ships (#1021).
+                if (discovered.Any(d => d.IsTest))
+                {
+                    await ResolveDependencySymbolsAsync(projectId, discovered, supplemental, symbolsDir, resolved.MajorMinor, country, logs, ct);
+                }
                 // Operator-supplied symbols (the manual-symbols recovery path) are
                 // written last so they win over a stale committed/artifact/feed/build
                 // copy of the same package — the upload is the deliberate fix.
@@ -1587,7 +1595,6 @@ public sealed class ProjectBuildService
 
     // ── ProjectBuild artifacts + logs ───────────────────────────────────────
 
-    /// <summary>Replaces the build's retained deliverables with <paramref name="artifacts"/> (clears stale rows so a retry doesn't duplicate).</summary>
     /// <summary>Replaces the build's test apps (#1021). See <see cref="OeProjectBuildTestApp"/>.</summary>
     private async Task PersistTestAppsAsync(OeProjectBuild build, List<PendingArtifact> testApps, CancellationToken ct)
     {
@@ -1612,6 +1619,7 @@ public sealed class ProjectBuildService
         if (stale.Count > 0 || testApps.Count > 0) await _db.SaveChangesAsync(ct);
     }
 
+    /// <summary>Replaces the build's retained deliverables with <paramref name="artifacts"/> (clears stale rows so a retry doesn't duplicate).</summary>
     private async Task PersistArtifactsAsync(OeProjectBuild build, List<PendingArtifact> artifacts, CancellationToken ct)
     {
         var stale = await _db.OeProjectBuildArtifacts.Where(a => a.ProjectBuildId == build.Id).ToListAsync(ct);
@@ -3011,9 +3019,22 @@ public sealed class ProjectBuildService
     {
         var shipped = discovered.Where(d => !d.IsTest).Select(d => NormalizeAppId(d.Manifest.Id)).ToHashSet(StringComparer.Ordinal);
         var keptIds = kept.Select(d => NormalizeAppId(d.Manifest.Id)).ToHashSet(StringComparer.Ordinal);
-        var tests = discovered.Where(d => d.IsTest && !keptIds.Contains(NormalizeAppId(d.Manifest.Id))
-            && d.Manifest.Dependencies.All(dep => !shipped.Contains(NormalizeAppId(dep.Id)) || keptIds.Contains(NormalizeAppId(dep.Id))));
-        return [.. kept, .. tests];
+        var tests = discovered.Where(d => d.IsTest).ToList();
+        var testIds = tests.Select(d => NormalizeAppId(d.Manifest.Id)).ToHashSet(StringComparer.Ordinal);
+        // Drop until nothing changes: a test app built on a dropped test app goes too.
+        bool dropped;
+        do
+        {
+            var allowed = keptIds.Concat(tests.Select(t => NormalizeAppId(t.Manifest.Id))).ToHashSet(StringComparer.Ordinal);
+            var before = tests.Count;
+            tests = tests.Where(t => t.Manifest.Dependencies.All(dep =>
+            {
+                var id = NormalizeAppId(dep.Id);
+                return !(shipped.Contains(id) || testIds.Contains(id)) || allowed.Contains(id);
+            })).ToList();
+            dropped = tests.Count < before;
+        } while (dropped);
+        return [.. kept, .. tests.Where(t => !keptIds.Contains(NormalizeAppId(t.Manifest.Id)))];
     }
 
     internal static List<DiscoveredApp> FilterBySelection(IReadOnlyList<DiscoveredApp> discovered, IReadOnlySet<string> selectedIds) =>
