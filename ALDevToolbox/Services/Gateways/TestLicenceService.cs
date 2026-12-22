@@ -9,7 +9,17 @@ using Microsoft.EntityFrameworkCore;
 namespace ALDevToolbox.Services.Gateways;
 
 /// <summary>What the Business Central page shows about the organisation's licence for test runs.</summary>
-public sealed record TestLicenceSummary(string FileName, int Size, DateTime UploadedAt, string? UploadedBy);
+public sealed record TestLicenceSummary(string FileName, int Size, DateTime UploadedAt, string? UploadedBy, DateOnly? ExpiresOn = null)
+{
+    /// <summary>How many days before the expiry date the page starts warning.</summary>
+    public const int WarnDays = 30;
+
+    /// <summary>Whether the licence has run out on <paramref name="today"/>: valid through its expiry date, gone the day after.</summary>
+    public bool IsExpired(DateOnly today) => ExpiresOn is { } d && today > d;
+
+    /// <summary>Whether the licence runs out within <see cref="WarnDays"/> of <paramref name="today"/> and hasn't yet.</summary>
+    public bool ExpiresSoon(DateOnly today) => ExpiresOn is { } d && !IsExpired(today) && d.DayNumber - today.DayNumber <= WarnDays;
+}
 
 /// <summary>
 /// The Business Central licence an organisation's test runs import into their test
@@ -58,7 +68,7 @@ public sealed class TestLicenceService
         await GatewayService.EnsureAdminAsync(_db, _orgContext, ct);
         return await _db.OrganizationTestLicences.AsNoTracking()
             .Select(l => new TestLicenceSummary(
-                l.FileName, l.Size, l.UploadedAt, l.UploadedBy == null ? null : l.UploadedBy.DisplayName))
+                l.FileName, l.Size, l.UploadedAt, l.UploadedBy == null ? null : l.UploadedBy.DisplayName, l.ExpiresOn))
             .FirstOrDefaultAsync(ct);
     }
 
@@ -88,6 +98,8 @@ public sealed class TestLicenceService
 
         var encrypted = _protector.Protect(content);
         var sha = Convert.ToHexStringLower(SHA256.HashData(content));
+        // A new file brings its own date, or none: a date typed for the old file doesn't carry over.
+        var expiresOn = TestLicenceExpiry.TryRead(content);
         // One row per organisation. Two Admins uploading the first licence at once would
         // both find none, and the second insert hits the unique index: that one then
         // replaces the row the first wrote, as if it had come a moment later.
@@ -102,6 +114,7 @@ public sealed class TestLicenceService
             row.Sha256 = sha;
             row.UploadedByUserId = _orgContext.CurrentUserId;
             row.UploadedAt = _clock.GetUtcNow().UtcDateTime;
+            row.ExpiresOn = expiresOn;
             if (adding) _db.OrganizationTestLicences.Add(row);
             try
             {
@@ -118,6 +131,28 @@ public sealed class TestLicenceService
         _logger.LogInformation(
             "Licence for test runs {FileName} ({Size} bytes) uploaded for organisation {OrganizationId}.",
             name, content.Length, orgId);
+    }
+
+    /// <summary>
+    /// Sets the expiry date by hand, for a licence file that doesn't show it as text.
+    /// Null clears it. Does nothing when no licence is on file.
+    /// </summary>
+    /// <exception cref="PlanValidationException">On <c>expiresOn</c>: a date before 2000 or more than ten years ahead.</exception>
+    public async Task SetExpiryAsync(DateOnly? expiresOn, CancellationToken ct = default)
+    {
+        await GatewayService.EnsureAdminAsync(_db, _orgContext, ct);
+        var today = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime);
+        if (expiresOn is { } d && (d.Year < 2000 || d > today.AddYears(10)))
+        {
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                ["expiresOn"] = "Enter a date between 2000 and ten years from now.",
+            });
+        }
+        var row = await _db.OrganizationTestLicences.FirstOrDefaultAsync(ct);
+        if (row is null) return;
+        row.ExpiresOn = expiresOn;
+        await _db.SaveChangesAsync(ct);
     }
 
     /// <summary>Removes the licence; test runs then use the container's own demo licence.</summary>

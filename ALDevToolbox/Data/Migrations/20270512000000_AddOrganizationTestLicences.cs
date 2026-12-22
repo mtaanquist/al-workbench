@@ -24,7 +24,8 @@ namespace ALDevToolbox.Data.Migrations
                     size = table.Column<int>(type: "integer", nullable: false),
                     sha256 = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
                     uploaded_by_user_id = table.Column<int>(type: "integer", nullable: true),
-                    uploaded_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
+                    uploaded_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                    expires_on = table.Column<DateOnly>(type: "date", nullable: true)
                 },
                 constraints: table =>
                 {

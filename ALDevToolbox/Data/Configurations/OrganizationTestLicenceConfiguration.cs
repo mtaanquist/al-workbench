@@ -18,6 +18,7 @@ internal sealed class OrganizationTestLicenceConfiguration : IEntityTypeConfigur
         entity.Property(e => e.Sha256).HasColumnName("sha256").HasMaxLength(64).IsRequired();
         entity.Property(e => e.UploadedByUserId).HasColumnName("uploaded_by_user_id");
         entity.Property(e => e.UploadedAt).HasColumnName("uploaded_at").IsRequired();
+        entity.Property(e => e.ExpiresOn).HasColumnName("expires_on");
         entity.HasIndex(e => e.OrganizationId).IsUnique();
         entity.HasOne(e => e.Organization)
             .WithMany()

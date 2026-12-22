@@ -37,4 +37,11 @@ public class OrganizationTestLicence
     public User? UploadedBy { get; set; }
 
     public DateTime UploadedAt { get; set; }
+
+    /// <summary>
+    /// The last day the licence is valid, read from the file when it shows it, else typed
+    /// by the Admin; null when neither. The page warns as it nears. See
+    /// <c>TestLicenceExpiry</c>.
+    /// </summary>
+    public DateOnly? ExpiresOn { get; set; }
 }

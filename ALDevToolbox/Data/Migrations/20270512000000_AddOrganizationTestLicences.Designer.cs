@@ -6155,6 +6155,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("bytea")
                         .HasColumnName("content_encrypted");
 
+                    b.Property<DateOnly?>("ExpiresOn")
+                        .HasColumnType("date")
+                        .HasColumnName("expires_on");
+
                     b.Property<string>("FileName")
                         .IsRequired()
                         .HasMaxLength(255)

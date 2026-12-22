@@ -85,6 +85,52 @@ public sealed class TestLicenceServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task An_expiry_date_in_the_file_is_stored_and_a_new_file_replaces_it()
+    {
+        await Service().UploadAsync("CRONUS.bclicense", "<License><ExpirationDate>2027-03-31</ExpirationDate></License>"u8.ToArray());
+        (await Service().GetAsync())!.ExpiresOn.Should().Be(new DateOnly(2027, 3, 31));
+
+        await Service().UploadAsync("CRONUS.flf", Licence);
+        (await Service().GetAsync())!.ExpiresOn.Should().BeNull("a date for the old file doesn't carry over to the new one");
+    }
+
+    [Fact]
+    public async Task An_admin_can_type_the_expiry_date_when_the_file_does_not_show_it()
+    {
+        await Service().UploadAsync("CRONUS.flf", Licence);
+
+        await Service().SetExpiryAsync(new DateOnly(2027, 6, 30));
+
+        (await Service().GetAsync())!.ExpiresOn.Should().Be(new DateOnly(2027, 6, 30));
+    }
+
+    [Theory]
+    [InlineData(1999, 12, 31)]
+    [InlineData(2040, 1, 1)]
+    public async Task An_implausible_expiry_date_is_refused(int year, int month, int day)
+    {
+        await Service().UploadAsync("CRONUS.flf", Licence);
+
+        var act = () => Service().SetExpiryAsync(new DateOnly(year, month, day));
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("expiresOn");
+    }
+
+    [Theory]
+    [InlineData(2027, 3, 31, false, true)]
+    [InlineData(2027, 3, 1, false, true)]
+    [InlineData(2027, 3, 30, false, true)]
+    [InlineData(2027, 4, 1, true, false)]
+    public void The_summary_says_when_to_warn(int year, int month, int day, bool expired, bool soon)
+    {
+        var summary = new TestLicenceSummary("CRONUS.bclicense", 1, Start.UtcDateTime, null, new DateOnly(2027, 3, 31));
+        var today = new DateOnly(year, month, day);
+
+        summary.IsExpired(today).Should().Be(expired);
+        summary.ExpiresSoon(today).Should().Be(soon);
+    }
+
+    [Fact]
     public async Task Remove_deletes_the_licence_and_is_harmless_when_there_is_none()
     {
         await Service().RemoveAsync();

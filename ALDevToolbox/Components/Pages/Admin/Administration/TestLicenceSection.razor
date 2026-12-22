@@ -10,6 +10,7 @@
 @using ALWorkbench.Gateway.Contracts
 @inject TestLicenceService Licences
 @inject ILogger<TestLicenceSection> Log
+@inject TimeProvider Clock
 
 <div class="card__head">
     <div>
@@ -17,6 +18,18 @@
         <p class="card__sub">Test runs use this licence. Without one, they use the demo licence, which may not cover your apps' object IDs.</p>
     </div>
 </div>
+@if (_current is { } shown && shown.IsExpired(Today))
+{
+    <Alert Tone="AlertTone.Danger">
+        <span>The licence for test runs expired on @shown.ExpiresOn!.Value.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture). Upload the new one so apps outside the demo licence still install.</span>
+    </Alert>
+}
+else if (_current is { } soon && soon.ExpiresSoon(Today))
+{
+    <Alert Tone="AlertTone.Warn">
+        <span>The licence for test runs expires on @soon.ExpiresOn!.Value.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture). Upload the new one before then.</span>
+    </Alert>
+}
 <div class="setting-list">
     <SettingRow Name="Licence file">
         <HintContent>
@@ -30,7 +43,23 @@
                     <span class="u-muted">
                         uploaded <Timestamp Value="current.UploadedAt" Format="d MMM yyyy" />@(current.UploadedBy is { } by ? $" by {by}" : "")
                     </span>
+                    @if (current.ExpiresOn is { } expires)
+                    {
+                        <span class="u-muted">- expires @expires.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</span>
+                    }
                 </p>
+                @if (current.ExpiresOn is null)
+                {
+                    <div class="test-licence__expiry">
+                        <label class="field__label" for="test-licence-expiry">Expiry date</label>
+                        <span class="u-row">
+                            <input id="test-licence-expiry" class="input" type="date" @bind="_expiry" disabled="@_busy"
+                                   min="2000-01-01" max="@Today.AddYears(10).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)" />
+                            <button type="button" class="btn btn--sm" @onclick="SaveExpiryAsync" disabled="@(_busy || _expiry is null)">Save date</button>
+                        </span>
+                        <small class="field__hint">The file doesn't show when it expires. Enter the date to get a warning before it runs out.</small>
+                    </div>
+                }
             }
             else
             {
@@ -72,6 +101,34 @@
     private string? _ok;
     private string? _error;
     private ConfirmDialog? _confirmRemove;
+    private DateOnly? _expiry;
+
+    private DateOnly Today => DateOnly.FromDateTime(Clock.GetUtcNow().UtcDateTime);
+
+    private async Task SaveExpiryAsync()
+    {
+        _ok = _error = null;
+        _busy = true;
+        try
+        {
+            await Licences.SetExpiryAsync(_expiry);
+            _current = await Licences.GetAsync();
+            _ok = "Expiry date saved.";
+        }
+        catch (PlanValidationException ex)
+        {
+            _error = string.Join(" ", ex.Errors.Values);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogError(ex, "Saving the expiry date of the licence for test runs failed.");
+            _error = "Couldn't save the date. Try again.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
 
     protected override void OnParametersSet()
     {
@@ -98,7 +155,9 @@
             await stream.CopyToAsync(buffer);
             await Licences.UploadAsync(chosen.Name, buffer.ToArray());
             _current = await Licences.GetAsync();
-            _ok = $"{chosen.Name} uploaded. The next test run uses it.";
+            _ok = _current?.ExpiresOn is { } expires
+                ? $"{chosen.Name} uploaded. It expires on {expires.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)}. The next test run uses it."
+                : $"{chosen.Name} uploaded. The next test run uses it.";
         }
         catch (PlanValidationException ex)
         {
