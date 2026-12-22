@@ -77,6 +77,84 @@ public sealed class ProjectServiceTests : IDisposable
             ? new[] { new ProjectRepositoryInput(RepositoryProvider.GitHub, "https://github.com/acme/core", "Core") }
             : repos);
 
+    // ── Shared extensions (#1870) ───────────────────────────────────────
+
+    [Fact]
+    public async Task A_new_solution_is_a_customer_unless_created_as_a_shared_extension()
+    {
+        await using var ctx = _db.NewContext();
+        var svc = Svc(ctx);
+        var customer = await svc.CreateProjectAsync(NewInput("CRONUS A/S"));
+        var shared = await svc.CreateProjectAsync(NewInput("SharePoint Site Connector",
+                repos: new ProjectRepositoryInput(RepositoryProvider.GitHub, "https://github.com/acme/sharepoint", "SharePoint"))
+            with { Kind = ProjectKind.SharedExtension, HostingType = ProjectHostingType.CustomerHardware });
+
+        await using var read = _db.NewContext();
+        (await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == customer)).Kind.Should().Be(ProjectKind.Customer);
+        var saved = await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == shared);
+        saved.Kind.Should().Be(ProjectKind.SharedExtension);
+        saved.HostingType.Should().BeNull("a shared extension has no Business Central of its own to host");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_cannot_be_created_private()
+    {
+        var teamId = await SeedTeamAsync();
+        await using var ctx = _db.NewContext();
+        var act = () => Svc(ctx).CreateProjectAsync(
+            NewInput("SharePoint Site Connector") with { Kind = ProjectKind.SharedExtension },
+            new ProjectAccessSettings(ProjectVisibility.Private, new[] { teamId }));
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("Visibility");
+        (await _db.NewContext().OeProjects.AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_shared_extension_can_be_read_only_but_never_made_private_later()
+    {
+        var teamId = await SeedTeamAsync();
+        await using var ctx = _db.NewContext();
+        var svc = Svc(ctx);
+        var id = await svc.CreateProjectAsync(
+            NewInput("SharePoint Site Connector") with { Kind = ProjectKind.SharedExtension },
+            new ProjectAccessSettings(ProjectVisibility.ReadOnly, new[] { teamId }));
+
+        var act = () => Svc(_db.NewContext()).SetAccessAsync(id, ProjectVisibility.Private, new[] { teamId });
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("Visibility");
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).Visibility
+            .Should().Be(ProjectVisibility.ReadOnly);
+    }
+
+    [Fact]
+    public async Task Saving_a_shared_extension_keeps_its_kind()
+    {
+        await using var ctx = _db.NewContext();
+        var id = await Svc(ctx).CreateProjectAsync(NewInput("SharePoint Site Connector") with { Kind = ProjectKind.SharedExtension });
+
+        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("SharePoint Connector"));
+
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).Kind
+            .Should().Be(ProjectKind.SharedExtension, "the kind is chosen once, on create");
+    }
+
+    private async Task<int> SeedTeamAsync()
+    {
+        await using var ctx = _db.NewContext();
+        var team = new Team
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            Name = "Shared",
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        };
+        ctx.Teams.Add(team);
+        await ctx.SaveChangesAsync();
+        ctx.TeamMembers.Add(new TeamMember { OrganizationId = TestDb.DefaultOrgId, TeamId = team.Id, UserId = OwnerUserId, CreatedAt = DateTime.UtcNow });
+        await ctx.SaveChangesAsync();
+        return team.Id;
+    }
+
     [Fact]
     public async Task Turning_on_automatic_update_pull_requests_makes_the_saver_the_person_they_are_opened_as()
     {

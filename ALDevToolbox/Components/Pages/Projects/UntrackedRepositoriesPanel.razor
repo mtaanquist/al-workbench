@@ -1,3 +1,4 @@
+@using ALDevToolbox.Domain.Entities.ObjectExplorer
 @using ALDevToolbox.Services
 @using ALDevToolbox.Services.GitHub
 @using ALDevToolbox.Domain.ValueObjects
@@ -115,8 +116,11 @@
                         @if (_trackingId != row.CandidateId)
                         {
                             <div class="untracked-repos__actions">
-                                <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="() => StartTracking(row)">
+                                <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="() => StartTracking(row, ProjectKind.Customer)">
                                     <span>Create a solution</span>
+                                </button>
+                                <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="() => StartTracking(row, ProjectKind.SharedExtension)">
+                                    <span>Add as shared extension</span>
                                 </button>
                                 <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="() => IgnoreAsync(row)">
                                     <span>Hide</span>
@@ -131,13 +135,15 @@
                                one for someone is how a build fails a day later. *@
                             <div class="untracked-repos__form">
                                 <div class="field">
-                                    <label class="field__label" for="track-name">Solution name</label>
+                                    <label class="field__label" for="track-name">@(SharedKind ? "Shared extension name" : "Solution name")</label>
                                     <input id="track-name" class="input" type="text" maxlength="200" required
-                                           placeholder="e.g. CRONUS A/S"
+                                           placeholder="@(SharedKind ? "e.g. SharePoint Site Connector" : "e.g. CRONUS A/S")"
                                            @bind="_name" @bind:event="oninput" disabled="@_busy" />
                                     <FieldError Field="Name" Errors="_errors" />
                                     <small class="field__hint">
-                                        The name your team will recognise this customer by. You can change it later.
+                                        @(SharedKind
+                                            ? "The name your team will recognise this extension by. You can change it later."
+                                            : "The name your team will recognise this customer by. You can change it later.")
                                     </small>
                                 </div>
                                 <div class="field">
@@ -147,7 +153,7 @@
                                            @bind="_country" @bind:event="oninput" disabled="@_busy" />
                                     <FieldError Field="DefaultArtifactCountry" Errors="_errors" />
                                     <small class="field__hint">
-                                        The Microsoft localisation this solution's builds compile against
+                                        The Microsoft localisation @(SharedKind ? "this extension's" : "this solution's") builds compile against
                                         (dk for Denmark, w1 for the worldwide base).
                                     </small>
                                 </div>
@@ -156,7 +162,7 @@
                                 <FieldError Field="Repositories[0].Url" Errors="_errors" />
                                 <div class="untracked-repos__actions">
                                     <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="() => ConfirmTrackAsync(row)">
-                                        <span>@(_creating ? "Creating..." : "Create solution")</span>
+                                        <span>@(_creating ? "Creating..." : SharedKind ? "Add shared extension" : "Create solution")</span>
                                     </button>
                                     <button type="button" class="btn btn--sm btn--ghost" disabled="@_busy" @onclick="CancelTracking">
                                         <span>Cancel</span>
@@ -197,6 +203,9 @@
     private UntrackedRepositoryRow? _hidden;
     private string? _actionError;
     private string _name = string.Empty;
+    // What "Create a solution" or "Add as shared extension" will make of the row being confirmed.
+    private ProjectKind _trackingKind = ProjectKind.Customer;
+    private bool SharedKind => _trackingKind == ProjectKind.SharedExtension;
     private string _country = string.Empty;
     private Dictionary<string, string> _errors = new();
 
@@ -306,9 +315,10 @@
         else StateHasChanged();
     }
 
-    private void StartTracking(UntrackedRepositoryRow row)
+    private void StartTracking(UntrackedRepositoryRow row, ProjectKind kind)
     {
         _trackingId = row.CandidateId;
+        _trackingKind = kind;
         _name = row.AppName;
         _country = _suggestedCountry ?? string.Empty;
         _errors = new();
@@ -327,7 +337,7 @@
         _errors = new();
         try
         {
-            var projectId = await ReadAsync(s => s.TrackAsync(row.CandidateId, _name, _country));
+            var projectId = await ReadAsync(s => s.TrackAsync(row.CandidateId, _name, _country, _trackingKind));
             Nav.NavigateTo($"/solutions/{projectId}/repositories");
         }
         catch (PlanValidationException ex)

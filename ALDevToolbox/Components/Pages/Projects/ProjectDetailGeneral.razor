@@ -23,12 +23,30 @@
     <p class="form-sec__cap">Identifies the solution across the workbench and tells the compiler which Business Central localisation to target.</p>
 <div class="card">
     <div class="card__body">
+        @if (Id is null)
+        {
+            @* Asked first, because it decides what the rest of the solution has. *@
+            <fieldset class="field check-list pd-kind">
+                <legend class="field__label">What is it?</legend>
+                @foreach (var choice in KindChoices)
+                {
+                    <label class="module-card @(Edit.Kind == choice.Value ? "is-selected" : null)">
+                        <input type="radio" name="solution-kind" checked="@(Edit.Kind == choice.Value)"
+                               @onchange="() => PickKind(choice.Value)" disabled="@(Saving || !CanManage)" />
+                        <span class="module-card__title">@choice.Label</span>
+                        <span class="module-card__text">@choice.Caption</span>
+                        <span class="module-card__check"><Icon Name="check" Width="12" Height="12" /></span>
+                    </label>
+                }
+                <FieldError Field="Kind" Errors="Errors" />
+            </fieldset>
+        }
         <div class="form-grid">
             <section class="field">
                 <label class="field__label" for="proj-name">Name</label>
                 @* required + maxlength mirror ProjectService.ValidateAsync. *@
                 <input id="proj-name" type="text" class="input" maxlength="200" required @bind="Edit.Name" @bind:after="MarkDirty"
-                       disabled="@(Saving || !CanManage)" placeholder="e.g. CRONUS A/S" />
+                       disabled="@(Saving || !CanManage)" placeholder="@(IsShared ? "e.g. SharePoint Site Connector" : "e.g. CRONUS A/S")" />
                 <FieldError Field="Name" Errors="Errors" />
                 <small class="field__hint">Labels each build, e.g. "CRONUS A/S on BC 26.0".</small>
             </section>
@@ -44,7 +62,7 @@
                     <code class="code">CRO Core</code>. Leave blank to use the full name.
                 </small>
             </section>
-            @if (Id is null)
+            @if (Id is null && !IsShared)
             {
                 <section class="field">
                     <label class="field__label" for="proj-hosting">Hosted by</label>
@@ -156,6 +174,22 @@
 @code {
     /// <summary>The solution's id, or null on /solutions/new - the audit trail and the delete row exist only once it is saved.</summary>
     [Parameter] public int? Id { get; set; }
+
+    private bool IsShared => Id is null ? Edit.Kind == ProjectKind.SharedExtension : LoadedProject?.IsSharedExtension == true;
+
+    private static readonly (ProjectKind Value, string Label, string Caption)[] KindChoices =
+    {
+        (ProjectKind.Customer, "A customer's solution",
+            "Their extensions, Business Central environments and deployments."),
+        (ProjectKind.SharedExtension, "A shared extension",
+            "An extension other solutions depend on. It is built here and installed with the customers' own deployments."),
+    };
+
+    private async Task PickKind(ProjectKind kind)
+    {
+        Edit.Kind = kind;
+        await MarkDirty();
+    }
 
     /// <summary>Whether this person may change the solution. A viewer sees the same fields, disabled.</summary>
     [Parameter] public bool CanManage { get; set; }

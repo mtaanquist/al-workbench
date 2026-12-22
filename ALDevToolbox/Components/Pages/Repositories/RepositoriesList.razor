@@ -44,6 +44,12 @@
           HasNoMatches="@(shown.Count == 0)"
           Trail='@([new("Home", "/"), new("Solutions", "/solutions"), new("Repositories")])'>
     <Actions>
+        @* An extension many customers use lives in its own repository and is built as
+           a shared extension, not as one customer's solution (#1870). *@
+        <a class="btn" href="/solutions/new?kind=shared">
+            <Icon Name="plus" Width="15" Height="15" />
+            <span>Add shared extension</span>
+        </a>
         @if (_canUseGitHub && _rows is { Count: > 0 })
         {
             <button type="button" class="btn" disabled="@(_busy || behind.Count == 0)" @onclick="() => OpenAsync(behind)"

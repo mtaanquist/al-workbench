@@ -33,6 +33,14 @@ internal sealed class ProjectConfiguration : IEntityTypeConfiguration<OeProject>
             .HasDefaultValue(ProjectVisibility.Public)
             .HasSentinel((ProjectVisibility)(-1))
             .IsRequired();
+        // Text for the reason visibility is; Customer is the zero value, hence the sentinel.
+        entity.Property(e => e.Kind)
+            .HasColumnName("kind")
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(ProjectKind.Customer)
+            .HasSentinel((ProjectKind)(-1))
+            .IsRequired();
         entity.Property(e => e.DiscoveredExtensionsJson).HasColumnName("discovered_extensions_json");
         entity.Property(e => e.DiscoveredAt).HasColumnName("discovered_at");
         entity.Property(e => e.DiscoveryError).HasColumnName("discovery_error");
@@ -57,6 +65,7 @@ internal sealed class ProjectConfiguration : IEntityTypeConfiguration<OeProject>
         entity.Property(e => e.BcStorageAdditionalKb).HasColumnName("bc_storage_additional_kb");
         entity.Property(e => e.BcStorageFetchedAt).HasColumnName("bc_storage_fetched_at");
         entity.Ignore(e => e.IsOnPremises);
+        entity.Ignore(e => e.IsSharedExtension);
 
         // Business Central SaaS connection (delivery). See .design/saas-delivery.md.
         entity.Property(e => e.BcTenantId).HasColumnName("bc_tenant_id");

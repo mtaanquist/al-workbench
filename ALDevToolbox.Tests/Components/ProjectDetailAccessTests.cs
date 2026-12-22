@@ -465,6 +465,30 @@ public sealed class ProjectDetailAccessTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_shared_extension_has_no_customer_or_Business_Central_tab_and_no_private_choice()
+    {
+        var (projectId, _) = await SeedAsync();
+        await using (var seed = _db.NewContext())
+        {
+            await seed.OeProjects.Where(p => p.Id == projectId)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Kind, ProjectKind.SharedExtension));
+        }
+
+        var cut = _ctx.Render<ProjectDetail>(p => p.Add(c => c.SolutionId, projectId));
+
+        cut.WaitForAssertion(() =>
+            cut.FindAll(".settings__tabs button, .settings__tabs a")
+                .Select(t => t.TextContent.Trim())
+                .Should().Contain(new[] { "General", "Repositories", "Pipelines", "Symbols", "Access" })
+                .And.NotContain(new[] { "Customer", "Business Central", "Environments" }));
+        cut.Markup.Should().Contain("Shared extension");
+
+        await OpenAccessTabAsync(cut);
+        cut.FindAll(".module-card__title").Select(t => t.TextContent.Trim())
+            .Should().Contain(new[] { "Public", "View-only for everyone else" }).And.NotContain("Private");
+    }
+
+    [Fact]
     public async Task The_owner_gets_the_access_tab_with_the_three_choices()
     {
         var (projectId, _) = await SeedAsync();

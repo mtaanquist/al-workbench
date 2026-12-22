@@ -44,7 +44,7 @@
                reader can hear before three long labels. *@
             <fieldset class="check-list pd-choice">
                 <legend class="u-sr">Who can see and change this solution</legend>
-                @foreach (var choice in VisibilityChoices)
+                @foreach (var choice in VisibilityChoices.Where(c => AllowPrivate || c.Value != ProjectVisibility.Private))
                 {
                     @* Neither of the restricted levels can be saved without a
                        team, so with none in the org they are shown unavailable
@@ -186,6 +186,12 @@ else
     /// way - the level is the same question whenever it is asked.
     /// </summary>
     [Parameter] public int? Id { get; set; }
+
+    /// <summary>
+    /// False for a shared extension: other solutions only build against a Public or
+    /// Read-only one, so Private is not offered (the service refuses it too).
+    /// </summary>
+    [Parameter] public bool AllowPrivate { get; set; } = true;
 
     /// <summary>
     /// Raised on every pick while creating, so the page holds the answer until the

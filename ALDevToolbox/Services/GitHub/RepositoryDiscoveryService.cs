@@ -1,5 +1,6 @@
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
+using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.ObjectExplorer.Import;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
@@ -389,7 +390,14 @@ public sealed class RepositoryDiscoveryService
     /// beside the field the person typed in.</para>
     /// </summary>
     /// <exception cref="PlanValidationException">The name or country was refused, or the candidate is gone.</exception>
-    public async Task<int> TrackAsync(int candidateId, string name, string? country, CancellationToken ct = default)
+    public async Task<int> TrackAsync(int candidateId, string name, string? country, CancellationToken ct = default) =>
+        await TrackAsync(candidateId, name, country, ProjectKind.Customer, ct);
+
+    /// <summary>
+    /// <see cref="TrackAsync(int, string, string?, CancellationToken)"/> as a solution of
+    /// <paramref name="kind"/>: "Add as shared extension" passes <see cref="ProjectKind.SharedExtension"/>.
+    /// </summary>
+    public async Task<int> TrackAsync(int candidateId, string name, string? country, ProjectKind kind, CancellationToken ct = default)
     {
         RequireOrganizationId();
         var userId = RequireUserId();
@@ -418,7 +426,8 @@ public sealed class RepositoryDiscoveryService
             // own settings page is where one gets typed.
             ShortName: null,
             country,
-            [new ProjectRepositoryInput(RepositoryProvider.GitHub, candidate.CloneUrl, RepositoryName(candidate.FullName))]),
+            [new ProjectRepositoryInput(RepositoryProvider.GitHub, candidate.CloneUrl, RepositoryName(candidate.FullName))],
+            Kind: kind),
             access: null, ct);
 
         _db.GitHubRepositoryCandidates.Remove(candidate);
