@@ -185,7 +185,7 @@
                                     {
                                         <label class="module-card @(_sharedExtension == choice.Shared ? "is-selected" : null)">
                                             <input type="radio" name="mig-kind" checked="@(_sharedExtension == choice.Shared)"
-                                                   @onchange="() => PickKindAsync(choice.Shared)" />
+                                                   @onchange="() => PickKindAsync(choice.Shared)" disabled="@(_preview?.IsActive == true)" />
                                             <span class="module-card__title">@choice.Label</span>
                                             <span class="module-card__text">@choice.Caption</span>
                                             <span class="module-card__check"><Icon Name="check" Width="12" Height="12" /></span>
@@ -195,7 +195,7 @@
                                 <div class="field">
                                     <label class="field__label" for="mig-customer">@(_sharedExtension ? "Shared extension name" : "Customer name")</label>
                                     <input class="input" id="mig-customer" type="text" required
-                                           maxlength="@(_sharedExtension ? CustomerNaming.MaxExtensionNameLength : CustomerNaming.MaxLength)"
+                                           maxlength="@CustomerNaming.MaxLength"
                                            placeholder="@(_sharedExtension ? "e.g. SharePoint Site Connector" : "e.g. CRONUS A/S")"
                                            @ref="_customerInput"
                                            @bind="_customerName" @bind:event="oninput" @bind:after="CheckCustomerNameAsync" />
@@ -560,6 +560,13 @@
     {
         if (_sharedExtension == shared) return;
         _sharedExtension = shared;
+        // A finished preview was laid out for the other kind; Create repository must not act on it.
+        if (_preview is { IsActive: false })
+        {
+            _preview = null;
+            _preparedFor = null;
+            Nav.NavigateTo("/admin/administration/repositories/migrate", replace: true);
+        }
         _nameClash = null;
         await CheckCustomerNameAsync();
     }

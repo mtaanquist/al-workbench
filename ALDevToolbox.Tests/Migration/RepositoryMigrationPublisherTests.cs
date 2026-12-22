@@ -140,6 +140,24 @@ public sealed class RepositoryMigrationPublisherTests : IDisposable
     }
 
     [Fact]
+    public async Task A_customers_repositories_are_never_added_to_a_shared_extension_of_the_same_name()
+    {
+        await ReadyAsync();
+        var id = await SeedSolutionAsync("CRONUS A/S");
+        await using (var seed = _db.NewContext())
+        {
+            await seed.OeProjects.Where(p => p.Id == id).ExecuteUpdateAsync(s => s.SetProperty(p => p.Kind, ProjectKind.SharedExtension));
+        }
+
+        await using var ctx = _db.NewContext();
+        var publisher = NewPublisher(ctx, WritableApi(), _temp.Path);
+        (await publisher.FindSolutionClashAsync("CRONUS A/S", CancellationToken.None))!.OtherKind.Should().BeTrue();
+        var act = () => publisher.CheckAsync("CRONUS A/S", Request(), CancellationToken.None);
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors[RepositoryMigrationService.SolutionField]
+            .Should().Contain("is a shared extension");
+    }
+
+    [Fact]
     public async Task The_migration_commit_is_the_apps_with_the_person_who_ran_it_as_co_author()
     {
         if (!GitAvailable()) return;

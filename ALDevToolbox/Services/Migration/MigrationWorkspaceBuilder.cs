@@ -341,21 +341,40 @@ public sealed class MigrationWorkspaceBuilder
         if (analysis.Extensions.Count != 1)
         {
             var repository = analysis.Extensions.FirstOrDefault()?.RepositoryName ?? sources.FirstOrDefault()?.RepositoryName ?? string.Empty;
+            var oneRepository = analysis.Extensions.Select(e => e.RepositoryName).Distinct(StringComparer.Ordinal).Count() == 1;
             findings.Add(new MigrationFinding(MigrationFindingSeverity.Blocking, repository,
                 analysis.Extensions.Count == 0
                     ? "There is no extension to move. Choose the repository that holds the shared extension."
-                    : $"A shared extension is moved on its own, but these repositories hold {analysis.Extensions.Count} extensions. "
-                      + "Choose only the repository that holds it, or move them as a customer's repositories instead."));
+                    : oneRepository
+                        ? $"{repository} holds {analysis.Extensions.Count} extensions ({string.Join(", ", analysis.Extensions.Select(e => e.Name))}), "
+                          + "and a shared extension moves on its own. Move it as a customer's repositories instead."
+                        : $"A shared extension is moved on its own, but these repositories hold {analysis.Extensions.Count} extensions. "
+                          + "Choose only the repository that holds it, or move them as a customer's repositories instead."));
             return new MigrationWorkspace(target.TemplateName, [], [], [], [], findings, 0);
         }
 
         var extension = analysis.Extensions[0];
         var source = sources.First(s => s.RepositoryName == extension.RepositoryName);
         var from = extension.SourcePath.Length == 0 ? source.Directory : Path.Combine(source.Directory, extension.SourcePath);
-        CopyExtension(from, destination, extension.SourcePath, []);
+        // The extension's folder becomes the repository, so its repository-level files
+        // (pipelines, workspace file, .gitignore) stay behind even when it sat in a subfolder.
+        CopyExtension(from, destination, extension.SourcePath, [], asRepositoryRoot: true);
 
         var leftBehind = new List<MigrationLeftBehind>();
+        if (extension.SourcePath.Length > 0)
+        {
+            foreach (var file in Directory.EnumerateFiles(from, "*", NoLinks).Where(f => IsRepositoryLevel(Path.GetFileName(f), isFolder: false)))
+            {
+                leftBehind.Add(new MigrationLeftBehind(source.RepositoryName, Join(extension.SourcePath, Path.GetFileName(file)), MigrationLeftBehindReason.NotInExtension, 1));
+            }
+            foreach (var dir in Directory.EnumerateDirectories(from, "*", NoLinks).Where(d => IsRepositoryLevel(Path.GetFileName(d), isFolder: true)))
+            {
+                var count = Directory.EnumerateFiles(dir, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true }).Count();
+                if (count > 0) leftBehind.Add(new MigrationLeftBehind(source.RepositoryName, Join(extension.SourcePath, Path.GetFileName(dir)) + "/", MigrationLeftBehindReason.NotInExtension, count));
+            }
+        }
         var rootFiles = new List<string>();
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in template.Directories.Where(IsSharedRootPath))
         {
             Directory.CreateDirectory(Under(destination, dir));
@@ -377,11 +396,14 @@ public sealed class MigrationWorkspaceBuilder
                     File.Delete(existing);
                 }
             }
-            else if (File.Exists(to))
+            else if (Directory.Exists(Path.GetDirectoryName(to))
+                && Directory.EnumerateFiles(Path.GetDirectoryName(to)!, "*", NoLinks)
+                    .Any(f => Path.GetFileName(f).Equals(Path.GetFileName(to), StringComparison.OrdinalIgnoreCase)))
             {
-                continue; // the extension's own copy, inside a folder, wins
+                continue; // the extension's own copy, inside a folder, wins (whatever its case)
             }
             Write(to, content);
+            written.Add(path);
         }
 
         var manifestPath = Path.Combine(destination, AppJsonManifestParser.FileName);
@@ -406,7 +428,8 @@ public sealed class MigrationWorkspaceBuilder
             ct);
         rootFiles.Add(WorkspaceConfigService.FileName);
         rootFiles.Add(AppJsonManifestParser.FileName);
-        leftBehind.AddRange(await RemoveIgnoredAtRootAsync(destination, extension, rootFiles, ct));
+        written.UnionWith(rootFiles);
+        leftBehind.AddRange(await RemoveIgnoredAtRootAsync(destination, extension, written, ct));
 
         var fileCount = Directory.EnumerateFiles(destination, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
             .Count(f => !Path.GetRelativePath(destination, f).Replace('\\', '/').StartsWith(".git/", StringComparison.Ordinal));
@@ -450,7 +473,12 @@ public sealed class MigrationWorkspaceBuilder
             : [];
         return template with
         {
-            ExtensionName = Text(appJson, "name") is { Length: > 0 } name ? name : template.ExtensionName,
+            // Kept only when New Extension would accept it back; otherwise the scaffold's name stands.
+            ExtensionName = Text(appJson, "name") is { Length: > 0 } name
+                && name.Length <= CustomerNaming.MaxExtensionNameLength
+                && System.Text.RegularExpressions.Regex.IsMatch(name, "^[A-Za-z][A-Za-z0-9 ]*$")
+                    ? name
+                    : template.ExtensionName,
             Brief = Text(appJson, "brief"),
             Description = Text(appJson, "description"),
             Publisher = Text(appJson, "publisher") is { Length: > 0 } publisher ? publisher : template.Publisher,
@@ -671,7 +699,8 @@ public sealed class MigrationWorkspaceBuilder
     /// <c>.alpackages</c>, and the folders of extensions nested inside it, which
     /// get folders of their own.
     /// </summary>
-    private static void CopyExtension(string from, string to, string sourcePath, IReadOnlyList<string> nested)
+    /// <param name="asRepositoryRoot">The copy becomes the repository itself, so its top level is filtered like a repository's even when it sat in a subfolder.</param>
+    private static void CopyExtension(string from, string to, string sourcePath, IReadOnlyList<string> nested, bool asRepositoryRoot = false)
     {
         var stack = new Stack<(string From, string To, string Relative)>();
         stack.Push((from, to, sourcePath));
@@ -679,7 +708,7 @@ public sealed class MigrationWorkspaceBuilder
         {
             var (dir, target, relative) = stack.Pop();
             Directory.CreateDirectory(target);
-            var top = relative.Length == 0;
+            var top = asRepositoryRoot ? dir == from : relative.Length == 0;
             foreach (var file in Directory.EnumerateFiles(dir, "*", NoLinks))
             {
                 if (top && IsRepositoryLevel(Path.GetFileName(file), isFolder: false)) continue;
@@ -819,8 +848,9 @@ public sealed class MigrationWorkspaceBuilder
 
     /// <summary>
     /// <see cref="RemoveIgnoredAsync"/> for a shared extension at the repository's
-    /// root (#1875): everything the template's <c>.gitignore</c> ignores goes, except
-    /// the files the template itself wrote at the root.
+    /// root (#1875): everything the template's <c>.gitignore</c> ignores goes. The files
+    /// the template itself wrote are kept at the root and, in a dot-folder, removed
+    /// without being reported, since they never came from the source.
     /// </summary>
     private async Task<IReadOnlyList<MigrationLeftBehind>> RemoveIgnoredAtRootAsync(
         string destination, MigrationExtension extension, IReadOnlyCollection<string> templateRootFiles, CancellationToken ct)
@@ -839,7 +869,9 @@ public sealed class MigrationWorkspaceBuilder
             foreach (var path in listed.StdOut.Split('\0', StringSplitOptions.RemoveEmptyEntries))
             {
                 var trimmed = path.TrimEnd('/');
-                if (trimmed.Length == 0 || templateRootFiles.Contains(trimmed, StringComparer.OrdinalIgnoreCase)) continue;
+                if (trimmed.Length == 0) continue;
+                var fromTemplate = templateRootFiles.Contains(trimmed, StringComparer.OrdinalIgnoreCase);
+                if (fromTemplate && !trimmed.Contains('/')) continue;
                 var full = Under(destination, trimmed);
                 var count = 1;
                 if (Directory.Exists(full))
@@ -855,7 +887,10 @@ public sealed class MigrationWorkspaceBuilder
                 {
                     continue;
                 }
-                result.Add(new MigrationLeftBehind(extension.RepositoryName, Join(extension.SourcePath, path), MigrationLeftBehindReason.IgnoredByGitignore, count));
+                if (!fromTemplate)
+                {
+                    result.Add(new MigrationLeftBehind(extension.RepositoryName, Join(extension.SourcePath, path), MigrationLeftBehindReason.IgnoredByGitignore, count));
+                }
             }
             return result;
         }

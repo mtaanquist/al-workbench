@@ -456,7 +456,11 @@ public sealed class RepositoryMigrationService
                     "ShortName" => ShortNameField,
                     _ => TemplateField,
                 };
-                mapped[target] = mapped.TryGetValue(target, out var before) ? before + " " + message : message;
+                // The workspace's rules speak of a customer; a shared extension's name only names its solution.
+                var said = shared && target == CustomerField
+                    ? $"Enter a name of at most {CustomerNaming.MaxLength} characters, for example SharePoint Site Connector."
+                    : message;
+                mapped[target] = mapped.TryGetValue(target, out var before) ? before + " " + said : said;
             }
             throw new PlanValidationException(mapped);
         }
@@ -469,7 +473,7 @@ public sealed class RepositoryMigrationService
             // either: a shared extension runs on many customers' environments.
             var extensionPlan = new StandaloneExtensionPlan(
                 TemplateKey: template.Key,
-                ExtensionName: customer,
+                ExtensionName: ScaffoldExtensionName(customer),
                 Brief: string.Empty,
                 Description: string.Empty,
                 ApplicationVersion: application,
@@ -486,7 +490,7 @@ public sealed class RepositoryMigrationService
             {
                 throw new PlanValidationException(new Dictionary<string, string>
                 {
-                    [extensionProblems.ContainsKey("ExtensionName") ? CustomerField : TemplateField] = string.Join(" ", extensionProblems.Values),
+                    [TemplateField] = string.Join(" ", extensionProblems.Values),
                 });
             }
             return new MigrationTarget(template.Key, template.Name, customer, AddTemplateExtensions: false, plan)
@@ -500,6 +504,19 @@ public sealed class RepositoryMigrationService
         {
             FolderNames = folderNames,
         };
+    }
+
+    /// <summary>
+    /// A name New Extension accepts, made from the shared extension's: letters, digits and
+    /// spaces, starting with a letter. It only names the template's scaffold, which the
+    /// moved extension replaces, so the Admin is never refused over a dash or a dot (#1875).
+    /// </summary>
+    internal static string ScaffoldExtensionName(string name)
+    {
+        var kept = new string(name.Select(c => char.IsAsciiLetterOrDigit(c) ? c : ' ').ToArray());
+        var cleaned = string.Join(' ', kept.Split(' ', StringSplitOptions.RemoveEmptyEntries)).TrimStart("0123456789 ".ToCharArray());
+        if (cleaned.Length == 0) cleaned = "Shared Extension";
+        return cleaned.Length > CustomerNaming.MaxExtensionNameLength ? cleaned[..CustomerNaming.MaxExtensionNameLength].TrimEnd() : cleaned;
     }
 
     private static readonly System.Text.RegularExpressions.Regex FolderPattern =

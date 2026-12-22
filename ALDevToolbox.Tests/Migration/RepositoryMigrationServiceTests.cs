@@ -618,6 +618,23 @@ public sealed class RepositoryMigrationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shared_extension_name_with_punctuation_is_accepted_and_a_long_one_is_refused_in_its_own_words()
+    {
+        await SeedUserWithTokenAsync();
+
+        await NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r1"], new MigrationTargetInput(MigrationTestServices.TemplateKey, "SharePoint-Connector 2.0", SharedExtension: true));
+        _queue.Reader.TryRead(out var job).Should().BeTrue();
+        job!.Target.CustomerName.Should().Be("SharePoint-Connector 2.0");
+        job.Target.ExtensionPlan!.ExtensionName.Should().Be("SharePoint Connector 2 0", "only the scaffold's name has to suit New Extension");
+
+        var act = () => NewService(_db.NewContext(), new AzureDevOpsClientTests.StubHandler(HttpStatusCode.OK, Listing))
+            .StartPreviewAsync(Project, ["r1"], new MigrationTargetInput(MigrationTestServices.TemplateKey, new string('S', 101), SharedExtension: true));
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors[RepositoryMigrationService.CustomerField]
+            .Should().Contain("at most 100").And.NotContain("customer");
+    }
+
+    [Fact]
     public async Task A_shared_extension_without_a_name_asks_for_the_extensions_name()
     {
         await SeedUserWithTokenAsync();

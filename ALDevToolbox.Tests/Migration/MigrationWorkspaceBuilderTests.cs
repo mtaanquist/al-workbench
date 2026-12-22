@@ -499,6 +499,41 @@ public sealed class MigrationWorkspaceBuilderTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shared_extension_in_a_subfolder_leaves_its_repository_files_behind()
+    {
+        if (!GitAvailable()) return;
+        await MigrationTestServices.SeedTemplateAsync(_db);
+        var repo = _temp.Sub("markdown-editor");
+        WriteApp(Path.Combine(repo, "App"), BaseId, "Markdown Editor");
+        WriteFile(Path.Combine(repo, "App", "src", "Editor.Page.al"), "page 50100 Editor { }");
+        WriteFile(Path.Combine(repo, "App", "azure-pipelines.yml"), "trigger: none");
+        WriteFile(Path.Combine(repo, "App", "editor.code-workspace"), "{}");
+        WriteFile(Path.Combine(repo, "App", ".github", "workflows", "build.yml"), "on: push");
+        var sources = new[] { new ClonedSource("markdown-editor", repo, null) };
+        var analysis = MigrationSourceAnalyzer.Analyze(sources);
+        var destination = Path.Combine(_temp.Path, "out");
+
+        MigrationWorkspace workspace;
+        await using (var ctx = _db.NewContext())
+        {
+            workspace = await MigrationTestServices.NewBuilder(_db, ctx).BuildAsync(
+                MigrationTestServices.SharedTarget(), sources, analysis,
+                new Dictionary<string, string>(), destination, null, CancellationToken.None);
+        }
+
+        workspace.CanMigrate.Should().BeTrue();
+        Files(destination).Should().Contain(["app.json", "src/Editor.Page.al"])
+            .And.NotContain(f => f.EndsWith(".code-workspace") || f.StartsWith(".github/") || f == "azure-pipelines.yml");
+        workspace.LeftBehind.Select(l => l.Path).Should().Contain(["App/azure-pipelines.yml", "App/editor.code-workspace", "App/.github/"]);
+
+        await using (var ctx = _db.NewContext())
+        {
+            var config = await new WorkspaceConfigService(ctx).ParseAsync(File.ReadAllText(Path.Combine(destination, "workspace.aldt.toml")));
+            config.Extension!.IdRangeFrom.Should().Be(50000, "the moved app.json's range is kept");
+        }
+    }
+
+    [Fact]
     public async Task A_shared_extension_move_with_more_than_one_extension_is_blocked()
     {
         if (!GitAvailable()) return;
