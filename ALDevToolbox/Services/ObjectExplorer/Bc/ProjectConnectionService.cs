@@ -312,6 +312,14 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
         RequireOrganizationId();
         var project = await LoadProjectForWriteAsync(projectId, ct);
         await _access.EnsureCanManageAsync(projectId, project.CreatedByUserId, ct);
+        if (project.IsSharedExtension)
+        {
+            // It reaches customers through their own deployments; see .design/shared-extensions.md.
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                ["BcTenantId"] = "A shared extension has no Business Central of its own. Connect the customers' solutions instead.",
+            });
+        }
 
         var errors = new Dictionary<string, string>();
 

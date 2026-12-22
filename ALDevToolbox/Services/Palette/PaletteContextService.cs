@@ -134,7 +134,7 @@ public sealed partial class PaletteContextService
         var project = await _db.OeProjects.AsNoTracking()
             .Where(p => p.Id == projectId && p.DeletedAt == null)
             .Where(ProjectAccess.VisibleProjectPredicate(snapshot))
-            .Select(p => new { p.Id, p.Name, p.CreatedByUserId, p.HostingType })
+            .Select(p => new { p.Id, p.Name, p.CreatedByUserId, p.HostingType, p.Kind })
             .FirstOrDefaultAsync(ct);
         if (project is null) return null;
 
@@ -143,16 +143,16 @@ public sealed partial class PaletteContextService
         var canChangeAccess = await _access.CanDeleteAsync(project.CreatedByUserId, ct);
 
         var root = $"/solutions/{project.Id.ToString(CultureInfo.InvariantCulture)}";
-        var items = new List<PaletteResultItem>
-        {
-            Tab("Customer", root),
-            Tab("General", root + "/general"),
-            Tab("Repositories", root + "/repositories"),
-        };
-        if (OeProject.IsOnPremisesHosting(project.HostingType)) items.Add(Tab("Environments", root + "/environments"));
+        // A shared extension has no Customer, Environments or Business Central tab.
+        var shared = project.Kind == ProjectKind.SharedExtension;
+        var items = new List<PaletteResultItem>();
+        if (!shared) items.Add(Tab("Customer", root));
+        items.Add(Tab("General", root + "/general"));
+        items.Add(Tab("Repositories", root + "/repositories"));
+        if (!shared && OeProject.IsOnPremisesHosting(project.HostingType)) items.Add(Tab("Environments", root + "/environments"));
         if (canManage)
         {
-            if (!OeProject.IsOnPremisesHosting(project.HostingType)) items.Add(Tab("Business Central", root + "/bc"));
+            if (!shared && !OeProject.IsOnPremisesHosting(project.HostingType)) items.Add(Tab("Business Central", root + "/bc"));
             items.Add(Tab("Pipelines", root + "/pipelines"));
             items.Add(Tab("Symbols", root + "/symbols"));
             if (canChangeAccess) items.Add(Tab("Access", root + "/access"));

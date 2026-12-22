@@ -3597,6 +3597,14 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(30)")
                         .HasColumnName("hosting_type");
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("Customer")
+                        .HasColumnName("kind");
+
                     b.Property<string>("KnowledgeNotes")
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)")
