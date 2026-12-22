@@ -571,6 +571,176 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         buildLog.Should().Contain("Not built: CRONUS Base Extension Tests. It depends on Microsoft's test framework");
     }
 
+    // ── Test apps (#1020, #1021) ────────────────────────────────────────
+
+    private const string LibraryAssertId = "dd0be2ea-f733-4d65-bb34-a28f4624fb14";
+
+    // A shipped extension, a test app in a test folder, and one whose folder name gives
+    // nothing away but whose Library Assert dependency does.
+    private static readonly FakeExtension[] WithTests =
+    [
+        new("base-ext", "33333333-0000-0000-0000-000000000003", "CRONUS Base Extension", []),
+        new("Test", "66666666-0000-0000-0000-000000000006", "CRONUS Base Extension Test Helpers",
+            [("33333333-0000-0000-0000-000000000003", "CRONUS Base Extension", "1.0.0.0")]),
+        new("MyApp.Test", "55555555-0000-0000-0000-000000000005", "CRONUS Base Extension Tests",
+            [("33333333-0000-0000-0000-000000000003", "CRONUS Base Extension", "1.0.0.0"),
+             (LibraryAssertId, "Library Assert", "29.0.0.0")]),
+    ];
+
+    private async Task<(int ProjectId, int ReleaseId, int BuildId)> SeedTestAppBuildAsync(bool compileTestApps, string? selection = null)
+    {
+        var (projectId, releaseId, buildId) = await SeedAsync();
+        _tools.Extensions = WithTests;
+        _http.Add("mssymbols", "Microsoft.LibraryAssert.DK.symbols." + LibraryAssertId, LibraryAssertId, "Library Assert", "29.0.1.2", application: "29.0.0");
+        await using var seed = _db.NewContext();
+        var now = DateTime.UtcNow;
+        var pipeline = new OePipeline
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            ProjectId = projectId,
+            Name = "main",
+            AutoVersion = false,
+            ChangedAppsOnly = false,
+            CompileTestApps = compileTestApps,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        seed.OePipelines.Add(pipeline);
+        await seed.SaveChangesAsync();
+        var build = await seed.OeProjectBuilds.SingleAsync(b => b.Id == buildId);
+        build.PipelineId = pipeline.Id;
+        build.Trigger = ProjectBuildTrigger.Manual;
+        build.RequestedAppIdsJson = selection;
+        await seed.SaveChangesAsync();
+        return (projectId, releaseId, buildId);
+    }
+
+    [Fact]
+    public async Task A_pipeline_that_compiles_test_apps_keeps_them_apart_from_what_ships()
+    {
+        var (projectId, releaseId, buildId) = await SeedTestAppBuildAsync(compileTestApps: true);
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        outcome.Results.Where(r => r.IsTest).Select(r => (r.AppName, r.Status)).Should().BeEquivalentTo(new[]
+        {
+            ("CRONUS Base Extension Test Helpers", ProjectBuildResultStatus.Compiled),
+            ("CRONUS Base Extension Tests", ProjectBuildResultStatus.Compiled),
+        });
+        outcome.Uploads.Select(u => u.FileName).Should().ContainSingle()
+            .Which.Should().Contain("CRONUS Base Extension", "only the shipped extension goes to the Object Explorer");
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuildArtifacts.AsNoTracking().Where(a => a.ProjectBuildId == buildId).Select(a => a.AppName).ToListAsync())
+            .Should().Equal("CRONUS Base Extension");
+        (await read.OeProjectBuildTestApps.AsNoTracking().Where(a => a.ProjectBuildId == buildId).Select(a => a.AppName).ToListAsync())
+            .Should().BeEquivalentTo("CRONUS Base Extension Test Helpers", "CRONUS Base Extension Tests");
+    }
+
+    [Fact]
+    public async Task A_test_app_that_fails_to_compile_fails_as_a_test_app_and_ships_nothing()
+    {
+        var (projectId, releaseId, buildId) = await SeedTestAppBuildAsync(compileTestApps: true);
+        _tools.FailingCompiles.Add("CRONUS Base Extension Tests");
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        outcome.Results.Single(r => r.AppName == "CRONUS Base Extension Tests")
+            .Should().Match<BuildAppResult>(r => r.IsTest && r.Status == ProjectBuildResultStatus.Failed);
+        outcome.Results.Single(r => r.AppName == "CRONUS Base Extension").IsTest.Should().BeFalse();
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuildTestApps.AsNoTracking().Where(a => a.ProjectBuildId == buildId).Select(a => a.AppName).ToListAsync())
+            .Should().Equal("CRONUS Base Extension Test Helpers");
+    }
+
+    [Fact]
+    public async Task A_pipeline_that_does_not_compile_test_apps_still_skips_them()
+    {
+        var (projectId, releaseId, buildId) = await SeedTestAppBuildAsync(compileTestApps: false);
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        outcome.Results.Select(r => r.AppName).Should().Equal("CRONUS Base Extension");
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuildTestApps.AsNoTracking().AnyAsync(a => a.ProjectBuildId == buildId)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_selection_keeps_the_test_apps_of_the_extensions_it_kept()
+    {
+        var (projectId, releaseId, _) = await SeedTestAppBuildAsync(compileTestApps: true,
+            selection: "[\"33333333-0000-0000-0000-000000000003\"]");
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        outcome.Results.Where(r => r.IsTest).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task A_test_app_result_is_never_marked_ingested()
+    {
+        var (projectId, releaseId, _) = await SeedTestAppBuildAsync(compileTestApps: true);
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        await using (var ctx = _db.NewContext())
+        {
+            var service = NewService(ctx);
+            await service.PersistResultsAsync(releaseId, outcome.Results);
+            await service.MarkCompiledResultsIngestedAsync(releaseId);
+        }
+
+        await using var read = _db.NewContext();
+        var rows = await read.OeProjectBuildResults.AsNoTracking().Where(r => r.ReleaseId == releaseId)
+            .Select(r => new { r.IsTest, r.Status }).ToListAsync();
+        rows.Where(r => r.IsTest).Should().HaveCount(2).And.OnlyContain(r => r.Status == ProjectBuildResultStatus.Compiled);
+        rows.Where(r => !r.IsTest).Should().ContainSingle().Which.Status.Should().Be(ProjectBuildResultStatus.Ingested);
+    }
+
+    [Fact]
+    public async Task What_only_a_test_app_needs_is_fetched_but_never_becomes_a_vendor_release()
+    {
+        var (projectId, releaseId, _) = await SeedTestAppBuildAsync(compileTestApps: true);
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        outcome.Results.Single(r => r.AppName == "CRONUS Base Extension Tests").Status.Should().Be(ProjectBuildResultStatus.Compiled,
+            "Library Assert came from the feed");
+        await using var read = _db.NewContext();
+        (await read.OeReleases.AsNoTracking().AnyAsync(r => r.Kind == "third_party")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_test_app_never_moves_the_version_the_build_targets()
+    {
+        var (projectId, releaseId, _) = await SeedTestAppBuildAsync(compileTestApps: true);
+        _tools.ApplicationFor["CRONUS Base Extension Tests"] = "30.0.0.0";
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        outcome.BcVersion.Should().Be("29.0");
+    }
+
+    [Fact]
+    public void A_test_app_of_an_extension_the_selection_left_out_is_left_out_too()
+    {
+        static DiscoveredApp App(string id, bool isTest, params string[] deps) => new(
+            "/" + id, new AppJsonManifest(id, id, "CRONUS", "1.0.0.0", "29.0.0.0", null, null,
+                deps.Select(d => new AppJsonDependency(d, d)).ToList()), null!, isTest);
+        var discovered = new[]
+        {
+            App("aaaaaaaa-0000-0000-0000-000000000001", false),
+            App("bbbbbbbb-0000-0000-0000-000000000002", false),
+            App("cccccccc-0000-0000-0000-000000000003", true, "aaaaaaaa-0000-0000-0000-000000000001", LibraryAssertId),
+            App("dddddddd-0000-0000-0000-000000000004", true, "bbbbbbbb-0000-0000-0000-000000000002"),
+            // Built on a test app that is left out, so it goes too.
+            App("eeeeeeee-0000-0000-0000-000000000005", true, "dddddddd-0000-0000-0000-000000000004"),
+        };
+
+        var kept = ProjectBuildService.KeepTestAppsOfSelection(discovered,
+            ProjectBuildService.FilterBySelection(discovered, new HashSet<string> { "aaaaaaaa-0000-0000-0000-000000000001" }));
+
+        kept.Select(d => d.Manifest.Id).Should().Equal("aaaaaaaa-0000-0000-0000-000000000001", "cccccccc-0000-0000-0000-000000000003");
+    }
+
     [Fact]
     public async Task What_a_resolved_PTE_depends_on_is_fetched_from_the_feed()
     {
@@ -1854,6 +2024,9 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         public string AlcPath { get; }
         public IReadOnlyList<FakeExtension> Extensions { get; set; } = [];
 
+        /// <summary>The app.json <c>application</c> per extension name; 29.0.0.0 when absent.</summary>
+        public Dictionary<string, string> ApplicationFor { get; } = new(StringComparer.Ordinal);
+
         /// <summary>The compiler each compile ran: the apphost path, or the <c>alc.dll</c> <c>dotnet</c> was handed.</summary>
         public List<string> CompilersRun { get; } = new();
 
@@ -1926,7 +2099,7 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
                         name = ext.Name,
                         publisher = "CRONUS",
                         version = "1.0.0.0",
-                        application = "29.0.0.0",
+                        application = ApplicationFor.GetValueOrDefault(ext.Name, "29.0.0.0"),
                         dependencies = ext.Dependencies.Select(d => new { id = d.Id, name = d.Name, publisher = "Vendor", version = d.Version }),
                     }));
                 }

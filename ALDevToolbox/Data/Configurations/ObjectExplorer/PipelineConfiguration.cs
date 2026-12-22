@@ -31,6 +31,7 @@ internal sealed class PipelineConfiguration : IEntityTypeConfiguration<OePipelin
         entity.Property(e => e.AutoVersion).HasColumnName("auto_version").IsRequired();
         // No HasDefaultValue(true), for the same reason as AutoVersion above.
         entity.Property(e => e.ChangedAppsOnly).HasColumnName("changed_apps_only").IsRequired();
+        entity.Property(e => e.CompileTestApps).HasColumnName("compile_test_apps").HasDefaultValue(false).IsRequired();
         entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
         entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
         entity.Property(e => e.DisabledAt).HasColumnName("disabled_at");
