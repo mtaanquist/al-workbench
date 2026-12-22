@@ -2761,6 +2761,35 @@ public sealed class DeliveryServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shared_extension_made_private_since_the_build_is_refused_when_the_environment_still_needs_it()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        await SeedSharedDependencyAsync(ctx, seed);
+        await ctx.OeProjects.Where(p => p.Kind == ProjectKind.SharedExtension)
+            .ExecuteUpdateAsync(u => u.SetProperty(p => p.Visibility, ProjectVisibility.Private));
+
+        var act = () => NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["Build"].Should().Contain("CRONUS Profiles");
+    }
+
+    [Fact]
+    public async Task An_app_taken_from_another_customer_is_not_installed_with_this_one()
+    {
+        await using var ctx = _db.NewContext();
+        var seed = await SeedAsync(ctx, appNames: new[] { "CRONUS Sales" });
+        await SeedSharedDependencyAsync(ctx, seed);
+        await ctx.OeProjects.Where(p => p.Kind == ProjectKind.SharedExtension)
+            .ExecuteUpdateAsync(u => u.SetProperty(p => p.Kind, ProjectKind.Customer));
+
+        var deliveryId = await NewService(ctx).ReleaseBuildNowAsync(seed.ReleasePipelineId, seed.BuildId);
+
+        (await ctx.OeProjectDeliveryResults.Where(r => r.ProjectDeliveryId == deliveryId).Select(r => r.AppName).ToListAsync())
+            .Should().Equal("CRONUS Sales");
+    }
+
+    [Fact]
     public async Task A_shared_extension_whose_build_was_removed_fails_the_deployment_with_its_name()
     {
         await using var ctx = _db.NewContext();

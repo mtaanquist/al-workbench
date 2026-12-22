@@ -99,8 +99,10 @@ public sealed class SharedExtensionService
     /// The solutions the caller can see whose newest successful build compiled against
     /// <paramref name="sharedProjectId"/>'s apps, with the version each took.
     /// </summary>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see that solution.</exception>
     public async Task<List<SharedExtensionUse>> ListUsedByAsync(int sharedProjectId, CancellationToken ct = default)
     {
+        await _access.EnsureCanViewAsync(sharedProjectId, ct);
         var snapshot = await _access.GetSnapshotAsync(ct);
         var visible = await _db.OeProjects.AsNoTracking()
             .Where(p => p.DeletedAt == null && p.Id != sharedProjectId)
@@ -129,8 +131,10 @@ public sealed class SharedExtensionService
     /// build compiled against, with the solution each came from. Empty when it has not
     /// built, or used nothing from another solution.
     /// </summary>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution.</exception>
     public async Task<List<SharedExtensionUse>> ListUsesAsync(int projectId, CancellationToken ct = default)
     {
+        await _access.EnsureCanViewAsync(projectId, ct);
         if (!(await NewestBuildsAsync(_db, [projectId], ct)).TryGetValue(projectId, out var buildId)) return [];
         var rows = await _db.OeProjectBuildDependencies.AsNoTracking()
             // Shared extensions only: a build can also take an app from another customer's
@@ -170,7 +174,6 @@ public sealed class SharedExtensionService
     /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution.</exception>
     public async Task<List<SharedExtensionUse>> ListSymbolPackagesAsync(int projectId, CancellationToken ct = default)
     {
-        await _access.EnsureCanViewAsync(projectId, ct);
         return (await ListUsesAsync(projectId, ct)).Where(u => u.SourceArtifactId is not null).ToList();
     }
 
@@ -178,9 +181,14 @@ public sealed class SharedExtensionService
     /// One package from <see cref="ListSymbolPackagesAsync"/>: its file name and bytes, or
     /// null when it is not one of them (so a guessed id reads nothing).
     /// </summary>
-    public async Task<(string FileName, byte[] Content)?> GetSymbolPackageAsync(int projectId, int artifactId, CancellationToken ct = default)
+    /// <remarks>
+    /// Pass <paramref name="packages"/> from an earlier <see cref="ListSymbolPackagesAsync"/>
+    /// of the same request to check against it rather than read the list again.
+    /// </remarks>
+    public async Task<(string FileName, byte[] Content)?> GetSymbolPackageAsync(int projectId, int artifactId, CancellationToken ct = default,
+        IReadOnlyList<SharedExtensionUse>? packages = null)
     {
-        var packages = await ListSymbolPackagesAsync(projectId, ct);
+        packages ??= await ListSymbolPackagesAsync(projectId, ct);
         if (packages.All(p => p.SourceArtifactId != artifactId)) return null;
         var file = await _db.OeProjectBuildArtifacts.AsNoTracking()
             .Where(a => a.Id == artifactId)

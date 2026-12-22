@@ -155,6 +155,13 @@
             @if (_confirmingDelete)
             {
                 <span class="setting__hint">Delete <strong>@SolutionName</strong>?</span>
+                @if (_usedBy is { Count: > 0 })
+                {
+                    <span class="setting__hint">
+                        @(_usedBy.Count == 1 ? "1 solution uses it" : $"{_usedBy.Count} solutions use it"):
+                        @string.Join(", ", _usedBy). Their next builds will fail until they stop depending on it.
+                    </span>
+                }
                 <span class="u-row">
                     <button type="button" class="btn btn--sm btn--danger" @onclick="ConfirmDeleteAsync">Yes, delete</button>
                     <button type="button" class="btn btn--sm" @onclick="() => _confirmingDelete = false">Cancel</button>
@@ -163,7 +170,7 @@
             else
             {
                 <span>
-                    <button type="button" class="btn btn--danger" @onclick="() => _confirmingDelete = true">
+                    <button type="button" class="btn btn--danger" @onclick="AskDeleteAsync">
                         <Icon Name="trash-2" Width="14" Height="14" />
                         <span>Delete @Noun</span>
                     </button>
@@ -227,6 +234,20 @@
     [Parameter] public EventCallback OnDelete { get; set; }
 
     private bool _confirmingDelete;
+
+    /// <summary>
+    /// On a shared extension, reads the names of the solutions that still use it, for the
+    /// delete confirmation to name (#1868). The page supplies it; null elsewhere.
+    /// </summary>
+    [Parameter] public Func<Task<IReadOnlyList<string>>>? LoadUsedBy { get; set; }
+
+    private IReadOnlyList<string>? _usedBy;
+
+    private async Task AskDeleteAsync()
+    {
+        _confirmingDelete = true;
+        if (LoadUsedBy is not null) _usedBy = await LoadUsedBy();
+    }
 
     private Task MarkDirty() => OnDirty.InvokeAsync();
 

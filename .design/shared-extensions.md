@@ -50,7 +50,7 @@ symbols"). That is what the delivery and the repository view read.
 
 A deployment pipeline that deploys builds has "Install the shared extensions it needs"
 (`install_shared_extensions`, on by default; #1871). When a deployment is queued, every app the
-build recorded taking from another solution's build is compared with the environment's app list
+build recorded taking from a shared extension's build is compared with the environment's app list
 as last read. One that is missing, or installed at a lower version than the build compiled
 against, is added ahead of the build's own apps, in the order the build recorded them, and
 marked `is_shared_extension` on its result row with the artifact it came from
@@ -73,6 +73,12 @@ What it deliberately does not do:
 - Approving a prepared deployment works its rows out again, since the environment or the setting
   may have changed since it was prepared.
 - On-premises, the shared extension's objects go through the licence check with the build's own.
+- An app the build took from another customer's solution is not installed: that was never part
+  of delivering this solution.
+- A shared extension that has been deleted or made Private since the build is not installed from
+  here. When the environment still needs it, the deployment is refused, naming it.
+- Deleting a shared extension names the solutions that still use it before it goes; their next
+  builds fail until they stop depending on it.
 
 ## Showing who uses what
 
@@ -94,8 +100,9 @@ Extension shows them as their own group in the dependency picker; New Workspace 
 extensions" section that adds the picked ones to the first extension the template generates.
 Either way only an app.json dependency at that build's version is written. A copy was considered
 and set aside: it would keep the original's app id and clash with it in any environment, and
-copying code into a workspace is what catalogue modules are for. Generation looks each picked app
-up again rather than trusting the version the page showed. The MCP twin is
+copying code into a workspace is what catalogue modules are for. New Workspace's generation looks
+each picked app up again rather than trusting the version the page showed; New Extension writes
+the version the picker showed, which the person can edit there. The MCP twin is
 `list_shared_extensions`, plus `sharedExtensionAppIds` on `generate_workspace`.
 
 ## Download symbols

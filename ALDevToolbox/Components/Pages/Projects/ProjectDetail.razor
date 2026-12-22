@@ -245,6 +245,7 @@
                                           OwnerName="@_header?.OwnerName"
                                           SolutionName="@_header?.Name"
                                           OnDirty="MarkDirty"
+                                          LoadUsedBy="@(IsSharedExtension ? LoadUsedByNamesAsync : null)"
                                           OnDelete="ConfirmDeleteAsync" />
                     @* Creating, the level has a default and a consequence, and the tab
                        that sets it is one somebody may never open. So it is stated here,
@@ -1100,7 +1101,7 @@
                 Id is null ? null : _edit.AutoUpdatePullRequests,
                 // Asked only on create; the Customer tab changes it afterwards.
                 Id is null ? _edit.Hosting : null,
-                Id is null ? _edit.Kind : ProjectKind.Customer);
+                Id is null ? _edit.Kind : _loadedProject?.Kind ?? ProjectKind.Customer);
 
             if (Id is null)
             {
@@ -1196,6 +1197,10 @@
             _repoErrors[row] = new Dictionary<string, string>(ex.Errors);
         }
     }
+
+    /// <summary>The solutions still using this shared extension, for the delete confirmation.</summary>
+    private async Task<IReadOnlyList<string>> LoadUsedByNamesAsync() =>
+        (await SharedExtensions.ListUsedByAsync(Id!.Value, _calls.Token)).Select(u => u.SolutionName).Distinct().ToList();
 
     private async Task ConfirmDeleteAsync()
     {
