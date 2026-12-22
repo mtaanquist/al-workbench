@@ -393,6 +393,20 @@
                                         <small class="field__hint">Once an app is upgraded, its old version is removed from the service tier. Turn this off to leave the old version there, for example when the customer's IT wants to remove it themselves.</small>
                                     </div>
                                 }
+
+                                @* Only a build records the shared extensions it was compiled against (#1871). *@
+                                @if (_artifactSource == ReleaseArtifactSource.Build)
+                                {
+                                    <div class="field">
+                                        <label class="@(_installShared ? "check is-checked" : "check")">
+                                            <input id="rpe-shared" type="checkbox" checked="@_installShared" disabled="@_saving"
+                                                   @onchange="e => _installShared = (bool)(e.Value ?? false)" />
+                                            <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                            <span>Install the shared extensions it needs</span>
+                                        </label>
+                                        <small class="field__hint">When a build uses a shared extension the environment doesn't have yet, or has an older version of, that version is installed first.</small>
+                                    </div>
+                                }
                             </div>
                         </section>
 
@@ -531,6 +545,7 @@
     private bool _forceSyncAck;
     // On-premises: remove each app's previous version once it is upgraded (#1367).
     private bool _unpublishPrevious = true;
+    private bool _installShared = true;
     // The chosen on-premises target as the gateway last reported it; null for an online one.
     private OnPremisesTargetInfo? _onPremises;
     private bool _prepareOnNewBuild;
@@ -832,6 +847,7 @@
             _schemaSyncMode = rp.SchemaSyncMode;
             _forceSyncAck = rp.SchemaSyncMode == BcSyncMode.ForceSync; // already-saved choice is pre-acknowledged
             _unpublishPrevious = rp.UnpublishPrevious;
+            _installShared = rp.InstallSharedExtensions;
             _prepareOnNewBuild = rp.PrepareReleaseOnNewBuild;
             _deployWithoutApproval = rp.DeployWithoutApproval;
             _withoutApprovalBy = rp.DeployWithoutApproval ? rp.DeployWithoutApprovalByUser?.DisplayName : null;
@@ -1034,7 +1050,8 @@
                 _restrictBranch && _artifactSource == ReleaseArtifactSource.Build,
                 string.IsNullOrWhiteSpace(_allowedBranch) ? null : _allowedBranch.Trim(),
                 _deployWithoutApproval && _prepareOnNewBuild && _artifactSource == ReleaseArtifactSource.Build && ChosenEnvironmentIsSandbox,
-                _unpublishPrevious);
+                _unpublishPrevious,
+                _installShared && _artifactSource == ReleaseArtifactSource.Build);
 
             int id;
             if (_editing && Id is { } rid)
