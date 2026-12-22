@@ -435,6 +435,7 @@ public sealed class ProjectBuildService
             var download = artifactLease.Value;
             int? parentReleaseId;
             IReadOnlyList<ResolvedSymbolPackage> fromFeeds = [];
+            var sharedDependencies = new List<ResolvedBuildArtifact>();
             try
             {
                 try
@@ -454,7 +455,7 @@ public sealed class ProjectBuildService
                 // Stored uploads are read first so neither fetches an app the
                 // operator has deliberately supplied.
                 var supplemental = await LoadSupplementalSymbolsAsync(projectId, ct);
-                fromFeeds = await ResolveDependencySymbolsAsync(projectId, discovered, supplemental, symbolsDir, resolved.MajorMinor, country, logs, ct);
+                fromFeeds = await ResolveDependencySymbolsAsync(projectId, discovered, supplemental, symbolsDir, resolved.MajorMinor, country, logs, sharedDependencies, ct);
                 // Operator-supplied symbols (the manual-symbols recovery path) are
                 // written last so they win over a stale committed/artifact/feed/build
                 // copy of the same package — the upload is the deliberate fix.
@@ -629,6 +630,7 @@ public sealed class ProjectBuildService
             if (build is not null)
             {
                 await PersistArtifactsAsync(build, artifacts, ct);
+                await PersistSharedDependenciesAsync(build, sharedDependencies, ct);
             }
 
             // Project labels aren't unique (the release id is their identity), so
@@ -1592,6 +1594,59 @@ public sealed class ProjectBuildService
         await _db.SaveChangesAsync(ct);
     }
 
+    /// <summary>
+    /// Replaces the build's links to the shared extensions it compiled against (clears stale
+    /// rows so a retry doesn't duplicate). An app a stored upload later overwrote in the
+    /// symbols is never among them: the resolver skips anything an upload carries.
+    /// Best-effort, like the logs: the apps compiled whatever happens here, so a failure
+    /// only costs the record, never the build.
+    /// </summary>
+    private async Task PersistSharedDependenciesAsync(OeProjectBuild build, List<ResolvedBuildArtifact> shared, CancellationToken ct)
+    {
+        try
+        {
+            var stale = await _db.OeProjectBuildDependencies.Where(d => d.ProjectBuildId == build.Id).ToListAsync(ct);
+            if (stale.Count > 0) _db.OeProjectBuildDependencies.RemoveRange(stale);
+
+            // The artifact ids were read before compiling. A rerun of the source build in
+            // the meantime replaces its rows under new ids, and inserting the old id would
+            // break the foreign key; the source build and app id still say what was used.
+            var artifactIds = shared.Select(d => d.ArtifactId).ToList();
+            var stillThere = await _db.OeProjectBuildArtifacts.AsNoTracking()
+                .Where(a => artifactIds.Contains(a.Id))
+                .Select(a => a.Id)
+                .ToListAsync(ct);
+
+            var now = _clock.GetUtcNow().UtcDateTime;
+            foreach (var d in shared)
+            {
+                _db.OeProjectBuildDependencies.Add(new OeProjectBuildDependency
+                {
+                    OrganizationId = build.OrganizationId,
+                    ProjectBuildId = build.Id,
+                    AppId = d.AppId,
+                    AppName = Truncate(d.AppName, 250),
+                    AppVersion = Truncate(d.AppVersion, 50),
+                    SourceArtifactId = stillThere.Contains(d.ArtifactId) ? d.ArtifactId : null,
+                    SourceProjectId = d.ProjectId,
+                    SourceBuildId = d.BuildId,
+                    CreatedAt = now,
+                });
+            }
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Recording the shared extensions build {BuildId} compiled against failed; the build is unaffected.", build.Id);
+            // Only these rows are let go: the build itself stays tracked, and later saves
+            // of its status must not retry the failed insert.
+            foreach (var entry in _db.ChangeTracker.Entries<OeProjectBuildDependency>().ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+        }
+    }
+
     /// <summary>Replaces the build's logs with <paramref name="logs"/> (idempotent across the success-path and the failure finally).</summary>
     private async Task PersistLogsAsync(OeProjectBuild build, List<PendingLog> logs, CancellationToken ct)
     {
@@ -2099,11 +2154,12 @@ public sealed class ProjectBuildService
     /// already put it in the symbol dir, when this build compiles it, or when a
     /// stored upload carries it. Never fails the build: an unresolved app fails only
     /// the extensions that need it, at compile time, as a missing dependency always has.
-    /// Returns the packages the feeds supplied, which Part 4 ingests as vendor releases.
+    /// Returns the packages the feeds supplied, which Part 4 ingests as vendor releases,
+    /// and adds to <paramref name="shared"/> the apps taken from another solution's build.
     /// </summary>
     private async Task<IReadOnlyList<ResolvedSymbolPackage>> ResolveDependencySymbolsAsync(
         int projectId, IReadOnlyList<DiscoveredApp> discovered, List<SupplementalSymbol> supplemental, string symbolsDir,
-        string applicationVersion, string country, List<PendingLog> logs, CancellationToken ct)
+        string applicationVersion, string country, List<PendingLog> logs, List<ResolvedBuildArtifact> shared, CancellationToken ct)
     {
         var provided = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var app in discovered) provided.Add(NormalizeAppId(app.Manifest.Id));
@@ -2136,6 +2192,7 @@ public sealed class ProjectBuildService
             foreach (var hit in outcome.Resolved)
             {
                 fromBuilds.Add(hit.AppId);
+                if (hit.ProjectId != projectId) shared.Add(hit);
                 var source = hit.ProjectId == projectId
                     ? $"this solution's build #{hit.BuildId}"
                     : $"solution {hit.ProjectName}'s build #{hit.BuildId}";

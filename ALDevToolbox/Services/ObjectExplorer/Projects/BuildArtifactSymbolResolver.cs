@@ -89,7 +89,7 @@ internal sealed class BuildArtifactSymbolResolver
             var dest = Path.Combine(request.TargetDirectory, fileName);
             if (!File.Exists(dest)) await File.WriteAllBytesAsync(dest, content, ct);
             present[appId] = hit.Version;
-            resolved.Add(new ResolvedBuildArtifact(appId, hit.AppName, hit.AppVersion, hit.ProjectId, hit.ProjectName, hit.BuildId, fileName));
+            resolved.Add(new ResolvedBuildArtifact(hit.ArtifactId, appId, hit.AppName, hit.AppVersion, hit.ProjectId, hit.ProjectName, hit.BuildId, fileName));
             _logger.LogInformation("Resolved symbols for {App} {Version} from build {BuildId} of solution {Project}.",
                 hit.AppName, hit.AppVersion, hit.BuildId, hit.ProjectName);
 
@@ -161,7 +161,7 @@ internal sealed record BuildArtifactSymbolRequest(
     string? ApplicationVersion);
 
 /// <summary>One artifact copied into the package cache, and the build it came from.</summary>
-internal sealed record ResolvedBuildArtifact(string AppId, string AppName, string AppVersion, int ProjectId, string ProjectName, int BuildId, string FileName);
+internal sealed record ResolvedBuildArtifact(int ArtifactId, string AppId, string AppName, string AppVersion, int ProjectId, string ProjectName, int BuildId, string FileName);
 
 /// <summary>
 /// The artifacts copied, and the dependencies of those artifacts that no artifact
