@@ -30,6 +30,22 @@ public class OeProjectDeliveryResult
     /// </summary>
     public string? AppId { get; set; }
 
+    /// <summary>
+    /// For a shared extension the build was compiled against (#1871): the artifact of the
+    /// shared extension's own build that this row installs. Null on the build's own apps,
+    /// which line up with the build's artifacts by position, and once that build is
+    /// removed (the row then cannot be sent again).
+    /// </summary>
+    public int? SharedArtifactId { get; set; }
+    public OeProjectBuildArtifact? SharedArtifact { get; set; }
+
+    /// <summary>
+    /// True when this row installs a shared extension another solution builds, rather
+    /// than one of the build's own apps (#1871). Kept apart from <see cref="SharedArtifactId"/>,
+    /// which can be cleared when that build is removed.
+    /// </summary>
+    public bool IsSharedExtension { get; set; }
+
     /// <summary>The extension's display name (app.json <c>name</c>).</summary>
     public string AppName { get; set; } = string.Empty;
 

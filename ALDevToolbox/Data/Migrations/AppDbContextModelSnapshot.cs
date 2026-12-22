@@ -4528,6 +4528,12 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("finished_at");
 
+                    b.Property<bool>("IsSharedExtension")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_shared_extension");
+
                     b.Property<string>("Message")
                         .HasColumnType("text")
                         .HasColumnName("message");
@@ -4553,6 +4559,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("project_delivery_id");
 
+                    b.Property<int?>("SharedArtifactId")
+                        .HasColumnType("integer")
+                        .HasColumnName("shared_artifact_id");
+
                     b.Property<DateTime?>("StartedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("started_at");
@@ -4570,6 +4580,9 @@ namespace ALDevToolbox.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("OrganizationId");
+
+                    b.HasIndex("SharedArtifactId")
+                        .HasDatabaseName("ix_oe_project_delivery_results_shared_artifact");
 
                     b.HasIndex("ProjectDeliveryId", "Ordering")
                         .HasDatabaseName("ix_oe_project_delivery_results_delivery_order");
@@ -5433,6 +5446,12 @@ namespace ALDevToolbox.Data.Migrations
                     b.Property<int?>("GithubReleaseRepositoryId")
                         .HasColumnType("integer")
                         .HasColumnName("github_release_repository_id");
+
+                    b.Property<bool>("InstallSharedExtensions")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("install_shared_extensions");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -9981,9 +10000,16 @@ namespace ALDevToolbox.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifact", "SharedArtifact")
+                        .WithMany()
+                        .HasForeignKey("SharedArtifactId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Organization");
 
                     b.Navigation("ProjectDelivery");
+
+                    b.Navigation("SharedArtifact");
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectEnvironment", b =>
