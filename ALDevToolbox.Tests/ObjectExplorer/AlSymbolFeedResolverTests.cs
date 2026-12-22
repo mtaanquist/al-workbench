@@ -273,7 +273,13 @@ public sealed class AlSymbolFeedResolverTests : IDisposable
         AlSymbolFeedResolver.RankSearchHits(hits, id, null, "xx")[0].Should().Be($"Microsoft.IntelligentCloudBase.symbols.{id}");
         AlSymbolFeedResolver.RankSearchHits(hits, id, $"Microsoft.IntelligentCloudBase.AT.symbols.{id}", "dk")[0]
             .Should().Be($"Microsoft.IntelligentCloudBase.AT.symbols.{id}", "a package named by a nuspec dependency wins");
-        AlSymbolFeedResolver.RankSearchHits(hits, id, null, "dk").Should().HaveCount(3, "the unrelated hit is dropped");
+        AlSymbolFeedResolver.RankSearchHits(hits, id, null, "dk").Should().Equal(
+            [$"Microsoft.IntelligentCloudBase.DK.symbols.{id}", $"Microsoft.IntelligentCloudBase.symbols.{id}"],
+            "another country's package is never a candidate, and the unrelated hit is dropped");
+        AlSymbolFeedResolver.RankSearchHits(hits, id, null, "xx").Should().Equal($"Microsoft.IntelligentCloudBase.symbols.{id}");
+        AlSymbolFeedResolver.RankSearchHits(
+            [new($"Microsoft.X.AT.symbols.{id}", null), new($"Microsoft.X.BE.symbols.{id}", null)], id, null, "dk")
+            .Should().Equal([$"Microsoft.X.AT.symbols.{id}"], "with only other countries' packages, one stable pick as before");
         AlSymbolFeedResolver.RankSearchHits([new($"ARQUICONSULTSA.ARQEBIIntegrationwithContinia.symbols.{id}", null)], id, null, "dk")
             .Should().Equal($"ARQUICONSULTSA.ARQEBIIntegrationwithContinia.symbols.{id}");
         AlSymbolFeedResolver.RankSearchHits([new("Something.else", null)], id, null, null).Should().BeEmpty();
@@ -299,6 +305,33 @@ public sealed class AlSymbolFeedResolverTests : IDisposable
 
         outcome.Unresolved.Should().BeEmpty();
         outcome.Resolved.Should().ContainSingle().Which.Version.Should().Be("5.70.280.290");
+    }
+
+    [Fact]
+    public async Task An_unusable_package_is_skipped_for_the_next_one_with_the_same_app_id()
+    {
+        const string wmsId = "a5727ce6-368c-49e2-84cb-1a6052f0551c";
+        // Listed under the app id, newest, but the .app inside is a different app.
+        _feeds.Add("appsource", "Someone.Mislabelled.symbols." + wmsId, "dddddddd-0000-0000-0000-000000000004", "Other app", "9.0.0.0");
+        _feeds.Add("appsource", "TaskletFactory.TaskletMobileWMS.symbols." + wmsId, wmsId, "Tasklet Mobile WMS", "5.70.280.290", application: "28.0.0");
+
+        var outcome = await Resolver().ResolveAsync(Request("29.0", new SymbolDependency(wmsId, "Tasklet Mobile WMS", "5.70.0.0")));
+
+        outcome.Unresolved.Should().BeEmpty();
+        outcome.Resolved.Should().ContainSingle().Which.Version.Should().Be("5.70.280.290");
+    }
+
+    [Fact]
+    public async Task When_no_package_fits_the_reason_names_each_package()
+    {
+        const string wmsId = "a5727ce6-368c-49e2-84cb-1a6052f0551c";
+        _feeds.Add("appsource", "TaskletFactory.MobileWMS.symbols." + wmsId, wmsId, "Mobile WMS", "5.51.250.248", application: "25.0.0");
+        _feeds.Add("appsource", "TaskletFactory.TaskletMobileWMS.symbols." + wmsId, wmsId, "Tasklet Mobile WMS", "5.70.280.290", application: "28.0.0");
+
+        var outcome = await Resolver().ResolveAsync(Request("29.0", new SymbolDependency(wmsId, "Tasklet Mobile WMS", "5.80.0.0")));
+
+        var reason = outcome.Unresolved.Should().ContainSingle().Subject.Reason;
+        reason.Should().Contain("TaskletFactory.MobileWMS.symbols.").And.Contain("TaskletFactory.TaskletMobileWMS.symbols.");
     }
 
     [Fact]
