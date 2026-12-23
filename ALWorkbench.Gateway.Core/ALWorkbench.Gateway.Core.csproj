@@ -20,10 +20,10 @@
     <!-- ILogger only. Microsoft first-party, and already a dependency of the
          Microsoft.Extensions.Hosting the Windows host references. Kept in step
          with the app's 10.0.x packages. -->
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
     <!-- Reads gateway.toml (#1373). The app's own TOML library, at the same version,
          so the repository has one TOML reader; no dependencies on net10.0. -->
-    <PackageReference Include="Tomlyn" Version="2.10.1" />
+    <PackageReference Include="Tomlyn" Version="2.11.6" />
   </ItemGroup>
 
   <ItemGroup>
