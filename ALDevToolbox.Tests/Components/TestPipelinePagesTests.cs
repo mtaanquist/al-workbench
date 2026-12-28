@@ -40,6 +40,15 @@ public sealed class TestPipelinePagesTests : IAsyncDisposable
             opts.UseNpgsql(_db.ConnectionString).AddInterceptors(_db.CommandTracker));
         _ctx.Services.AddScoped<ProjectAccess>();
         _ctx.Services.AddScoped<TestPipelineService>();
+        // The runs on the pipeline page. Nothing here reaches nuget.org or a gateway: no run is sent.
+        _ctx.Services.AddScoped<TestRunService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Gateways.GatewayCommandService>();
+        _ctx.Services.AddSingleton(new ALDevToolbox.Services.Gateways.GatewayCommandSignal());
+        _ctx.Services.AddScoped<ALDevToolbox.Services.Gateways.TestLicenceService>();
+        _ctx.Services.AddSingleton(_db.DataProtectionProvider);
+        _ctx.Services.AddHttpClient();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Import.BcArtifactService>();
+        _ctx.Services.AddSingleton<ALDevToolbox.Services.ObjectExplorer.Projects.AlCompilerProvisioner>();
         _ctx.Services.AddScoped<ProjectService>();
         _ctx.Services.AddScoped<ProjectDiscoveryService>();
         _ctx.Services.AddScoped(sp => _db.NewQuotaGuard(sp.GetRequiredService<ALDevToolbox.Data.AppDbContext>()));
@@ -152,12 +161,55 @@ public sealed class TestPipelinePagesTests : IAsyncDisposable
             cut.Markup.Should().Contain("The next minor version");
             cut.Markup.Should().Contain("Every night, on the latest successful build");
             cut.Markup.Should().Contain("No test runs yet");
+            cut.Markup.Should().Contain("Runs wait until one is connected", "the organisation has no test machine yet");
         });
 
         cut.FindAll("button").Single(b => b.TextContent.Trim() == "Archive").Click();
 
         cut.WaitForAssertion(() => cut.Markup.Should().Contain("Archived"));
         (await _db.NewContext().OeTestPipelines.SingleAsync()).DisabledAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_run_page_lists_failed_tests_first_with_their_message_and_the_log()
+    {
+        var (projectId, buildPipelineId) = await SeedAsync();
+        int pipelineId, runId;
+        await using (var ctx = _db.NewContext())
+        {
+            var tp = new OeTestPipeline
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectId = projectId, BuildPipelineId = buildPipelineId, Name = "CRONUS tests",
+                CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+            };
+            ctx.OeTestPipelines.Add(tp);
+            await ctx.SaveChangesAsync();
+            var run = new OeTestRun
+            {
+                OrganizationId = TestDb.DefaultOrgId, TestPipelineId = tp.Id, Status = TestRunStatus.Failed, Trigger = TestRunTrigger.AfterBuild,
+                BcVersion = "29.1.40000.0", QueuedAt = DateTime.UtcNow.AddMinutes(-20), SentAt = DateTime.UtcNow.AddMinutes(-19),
+                FinishedAt = DateTime.UtcNow, Passed = 1, Failed = 1, Log = "Business Central is ready.\nTests finished.",
+            };
+            run.Results.Add(new OeTestRunResult { OrganizationId = TestDb.DefaultOrgId, CodeunitId = 60000, CodeunitName = "CRONUS Tests", Method = "PostsInvoice", Status = "passed", DurationMs = 120 });
+            run.Results.Add(new OeTestRunResult { OrganizationId = TestDb.DefaultOrgId, CodeunitId = 60000, CodeunitName = "CRONUS Tests", Method = "RejectsBlankCustomer", Status = "failed", Message = "Assert.AreEqual failed.", DurationMs = 45 });
+            ctx.OeTestRuns.Add(run);
+            await ctx.SaveChangesAsync();
+            (pipelineId, runId) = (tp.Id, run.Id);
+        }
+
+        var cut = _ctx.Render<TestPipelineRun>(p => p.Add(x => x.PipelineId, pipelineId).Add(x => x.Id, runId));
+
+        cut.WaitForAssertion(() =>
+        {
+            cut.Find("h1").TextContent.Should().Be($"Run {runId}");
+            cut.Markup.Should().Contain("1 passed, 1 failed").And.Contain("29.1.40000.0").And.Contain("Tests finished.");
+            var rows = cut.FindAll("tbody tr");
+            rows[0].TextContent.Should().Contain("RejectsBlankCustomer").And.Contain("Assert.AreEqual failed.");
+            rows[1].TextContent.Should().Contain("PostsInvoice");
+        });
+
+        var detail = _ctx.Render<TestPipelineDetail>(p => p.Add(x => x.Id, pipelineId));
+        detail.WaitForAssertion(() => detail.Markup.Should().Contain($"Run {runId}").And.Contain("1 passed, 1 failed").And.Contain("after a build"));
     }
 
     private async Task<(int ProjectId, int BuildId)> SeedAsync(bool compileTestApps = true)

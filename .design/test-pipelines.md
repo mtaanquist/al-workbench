@@ -106,6 +106,72 @@ machine, may target another version, and wants its own history and schedule.
 - **Results show** on the test pipeline, on the build ("Tests: 212 passed, 3 failed"), beside build
   state on the solution and dashboard, and later as a GitHub check on pull requests.
 
+### The run-tests command, as built
+
+`ALWorkbench.Gateway.Core/TestRuns/`. A gateway is a test host when its `gateway.toml` has a
+`[test_host]` section:
+
+```toml
+[test_host]
+containers = 2          # test containers at once on this machine, 1 to 8 (default 1)
+memory = "8G"           # per container (default 8G)
+# image = "mcr.microsoft.com/businesscentral:ltsc2022"   # the default
+# isolation = "process"                                  # or "hyperv"
+# artifact_cache = 'C:\bcartifacts.cache'               # downloaded artifacts, kept between runs
+```
+
+A file with mistakes drops the section with every other permission, so test runs stop too. The
+section is reported in the policy report (`testHost`), which is how AL Workbench knows the gateway
+takes runs and how many at once. `run-tests` commands run beside the gateway's other commands, each
+waiting for one of the host's containers; everything else stays one at a time.
+
+The command carries the artifact URL (only Microsoft's artifact hosts, `/{type}/{version}/{country}`),
+the build's apps and test apps as files, the licence file when the organisation has one, and the
+version and nuget.org SHA-512 of the development tools package to run `altool` from. One run:
+
+1. Reads each app from its file (id and version must match the command), its dependencies, and the
+   test codeunits (`Subtype = Test`) from each test app's `SymbolReference.json`. No test codeunit
+   fails the run.
+2. Fetches the tools package from nuget.org into the gateway's state folder once per version,
+   checking the hash before unpacking.
+3. Starts `awb-test-<command id>` from the image with the artifact URL, a generated password, the
+   licence and the shared folder, labelled `alworkbench.test-run` and with the command id. The
+   password goes in an env file deleted once Docker has read it; it never leaves the machine.
+4. Waits for "Ready for connections!", streaming the container's log to the run's log.
+5. Inside the container, reads the server instance, version and published apps and lists the test
+   framework apps in the artifact; the gateway works out which of them the test apps need, in
+   dependency order, and publishes, syncs and installs those and then the build's apps.
+6. Runs `altool runtests` from the host against the container's address on the development port,
+   and reads its JSON results.
+7. Removes the container, whatever happened. On start and hourly it removes any labelled container
+   no running command owns.
+
+The result is `GatewayRunTestsResult`: counts, the Business Central version, the step it reached,
+and per method results, cut at 20,000.
+
+### Runs, as built
+
+`oe_test_runs` (one row per run; the row is the queue) and `oe_test_run_results`.
+`TestRunService` starts and lists runs; `TestRunDispatcher` (a polled scheduler, every 30 seconds,
+`DISABLE_TEST_RUNS=1` to stop it) moves them along:
+
+- **Queued** by "Run tests now" (latest successful build with test apps; anyone who may manage the
+  solution), after a build (the build pipeline's latest successful non-preview build with test apps,
+  finished within a day and after the test pipeline was set up, once per build), or nightly (from
+  02:00 UTC, once a day, latest successful build).
+- **Sent** to one of the organisation's own test host gateways that is approved, online and has a
+  container free by its own count, while fewer than "Test containers at once" are out across the
+  site. People's runs go first, then after-build, then nightly, oldest first. Test hosts are per
+  organisation, since a gateway belongs to one; the limit is summed over every organisation's
+  visit.
+- **Ended** when the command ends: passed, failed (a test failed), could not run (the container,
+  publishing or the host failed, or the command expired), or cancelled (only before it is sent).
+  The command's log is copied into the run.
+
+Pages: the test pipeline lists its last 50 runs and has "Run tests now"; `/pipelines/tests/{id}/runs/{runId}`
+shows a run's results, failures first, and its log. Both refresh while a run is open. Not yet:
+results on the build page and the dashboard, cancelling a run already sent.
+
 ### Later
 
 A deployment pipeline that requires passed tests; MCP tools to read runs; the customer's online
@@ -117,5 +183,5 @@ sandbox as a second kind of test host (#1025); running tests without a server.
 2. Hands-on run on the test machine to settle start times, memory and the licence import.
 3. The "Test containers at once" setting, the licence upload, the test pipeline entity and pages
    (none need the machine).
-4. The gateway's test host role and the `run-tests` verb.
+4. The gateway's test host role and the `run-tests` verb (built; waiting for the first run on a real test machine).
 5. Pull request checks, preview-check integration, deploy gate, MCP.
