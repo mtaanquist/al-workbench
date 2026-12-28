@@ -104,16 +104,7 @@ public sealed class RunTestsVerb : ICommandExecutor
         lock (_lock) _active.Add(command.Id);
         try
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(parameters.TimeoutMinutes));
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
-            try
-            {
-                return await RunAsync(context, parameters, host, linked.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
-            {
-                return Failed(GatewayTestRunSteps.RunTests, $"The test run took longer than {parameters.TimeoutMinutes} minutes and was stopped.");
-            }
+            return await RunAsync(context, parameters, host, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -176,15 +167,27 @@ public sealed class RunTestsVerb : ICommandExecutor
             return Failed(GatewayTestRunSteps.Prepare, $"No test container slot came free within {_timings.SlotTimeout.TotalHours:0} hours.");
         }
         var shared = Path.Combine(_workFolder, $"test-{command.Id.ToString(CultureInfo.InvariantCulture)}");
+        // The settings file holds the container's password: a folder of its own, never
+        // mounted into the container, removed with the run and by the start-up clear-out.
+        var secrets = Path.Combine(_workFolder, $"test-{command.Id.ToString(CultureInfo.InvariantCulture)}-env");
         string? container = null;
+        var startTried = false;
         var removed = true;
         var step = GatewayTestRunSteps.StartContainer;
+        // The time limit counts from here: waiting for a slot is not the run's own time.
+        var limit = TimeSpan.FromMinutes(parameters.TimeoutMinutes);
+        var runStarted = _clock.Timestamp();
+        using var deadline = new CancellationTokenSource(limit);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        var outer = ct;
+        ct = linked.Token;
         try
         {
             // The folder the container sees as C:\run\my: the apps, the licence, the scripts.
             if (Directory.Exists(shared)) Directory.Delete(shared, recursive: true);
             Directory.CreateDirectory(Path.Combine(shared, "apps"));
-            foreach (var app in apps) File.Copy(app.Path, Path.Combine(shared, "apps", app.App.File));
+            // Copied under names of our own: the command's file names came from app.json.
+            for (var i = 0; i < apps.Count; i++) File.Copy(apps[i].Path, Path.Combine(shared, "apps", AppCopyName(i)));
             string? licence = null;
             if (parameters.LicenceFile is { } licenceName && byName.TryGetValue(licenceName, out var licenceId) && context.Files.TryGetValue(licenceId, out var licencePath))
             {
@@ -194,7 +197,8 @@ public sealed class RunTestsVerb : ICommandExecutor
             await File.WriteAllTextAsync(Path.Combine(shared, TestContainerScripts.InspectFile), TestContainerScripts.Inspect, ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(Path.Combine(shared, TestContainerScripts.PublishFile), TestContainerScripts.Publish, ct).ConfigureAwait(false);
             var password = NewPassword();
-            var environment = Path.Combine(_workFolder, $"test-{command.Id.ToString(CultureInfo.InvariantCulture)}.env");
+            Directory.CreateDirectory(secrets);
+            var environment = Path.Combine(secrets, "container.env");
             await File.WriteAllLinesAsync(environment, EnvironmentLines(parameters.ArtifactUrl, password, licence), ct).ConfigureAwait(false);
             Directory.CreateDirectory(host.ArtifactCache);
 
@@ -214,6 +218,7 @@ public sealed class RunTestsVerb : ICommandExecutor
             var started = _clock.Timestamp();
             try
             {
+                startTried = true;
                 container = await _containers.StartAsync(spec, ct).ConfigureAwait(false);
             }
             finally
@@ -238,9 +243,9 @@ public sealed class RunTestsVerb : ICommandExecutor
                 return Failed(step, $"The apps depend on {names}, which neither this Business Central version nor the command provides.", facts.Version);
             }
             var list = plan.Publish.Select(a => new { path = a.Path, name = a.Name, publisher = a.Publisher, version = a.Version.ToString() })
-                .Concat(apps.Select(a => new
+                .Concat(apps.Select((a, i) => new
                 {
-                    path = Path.Combine(TestContainerScripts.SharedFolder, "apps", a.App.File).Replace('/', '\\'),
+                    path = TestContainerScripts.SharedFolder + "\\apps\\" + AppCopyName(i),
                     name = a.App.Name,
                     publisher = a.App.Publisher,
                     version = a.App.Version,
@@ -265,7 +270,8 @@ public sealed class RunTestsVerb : ICommandExecutor
             await File.WriteAllTextAsync(groups, JsonSerializer.Serialize(codeunits.Select(c => new { codeunitId = c.Id })), ct).ConfigureAwait(false);
             progress($"Running {codeunits.Count} test codeunit(s).");
             var testsStarted = _clock.Timestamp();
-            var remaining = TimeSpan.FromMinutes(parameters.TimeoutMinutes);
+            var remaining = limit - _clock.Elapsed(runStarted);
+            if (remaining <= TimeSpan.Zero) remaining = TimeSpan.FromSeconds(1);
             var outcome = await _runner.RunAsync(altool, new AlTestServer(address, facts.Instance, DevelopmentPort, UserName, password, "default"), groups, remaining, progress, ct).ConfigureAwait(false);
             var testSeconds = (int)_clock.Elapsed(testsStarted).TotalSeconds;
             var summary = AlTestOutput.Read(outcome.StandardOutput);
@@ -290,6 +296,7 @@ public sealed class RunTestsVerb : ICommandExecutor
             step = GatewayTestRunSteps.Done;
             removed = await RemoveAsync(container, progress).ConfigureAwait(false);
             container = null;
+            startTried = false;
             return GatewayCommandOutcome.Success(new GatewayRunTestsResult
             {
                 BcVersion = facts.Version,
@@ -308,11 +315,18 @@ public sealed class RunTestsVerb : ICommandExecutor
         {
             return Failed(step, ex.Message);
         }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !outer.IsCancellationRequested)
+        {
+            return Failed(step, $"The test run took longer than {parameters.TimeoutMinutes} minutes and was stopped.");
+        }
         finally
         {
+            // A docker run that failed or was cut off may still have made the container: remove it by name.
             if (container is not null) await RemoveAsync(container, progress).ConfigureAwait(false);
+            else if (startTried) await RemoveAsync(ContainerName(command.Id), progress).ConfigureAwait(false);
             lock (_lock) _inContainer--;
             TryDeleteFolder(shared);
+            TryDeleteFolder(secrets);
         }
     }
 
@@ -350,31 +364,36 @@ public sealed class RunTestsVerb : ICommandExecutor
     private async Task<string?> WaitForReadyAsync(string container, Action<string> progress, CancellationToken ct)
     {
         var since = _clock.Timestamp();
-        var shown = 0;
+        var shownOutput = 0;
+        var shownErrors = 0;
         while (true)
         {
             var logs = await _containers.LogsAsync(container, ct).ConfigureAwait(false);
             // The container's own lines go to the command's log as they come.
-            if (logs.Length > shown)
-            {
-                foreach (var line in logs[shown..].Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                {
-                    progress(line.Length > 500 ? line[..500] : line);
-                }
-                shown = logs.Length;
-            }
-            if (logs.Contains(ReadyLine, StringComparison.Ordinal)) return null;
+            Show(logs.Output, ref shownOutput, progress);
+            Show(logs.Errors, ref shownErrors, progress);
+            if (logs.Output.Contains(ReadyLine, StringComparison.Ordinal) || logs.Errors.Contains(ReadyLine, StringComparison.Ordinal)) return null;
             var state = await _containers.StateAsync(container, ct).ConfigureAwait(false);
             if (!state.Running)
             {
-                return $"The container stopped while Business Central was starting (exit code {state.ExitCode}). Its last lines: {Tail(logs, 15)}";
+                return $"The container stopped while Business Central was starting (exit code {state.ExitCode}). Its last lines: {Tail(logs.Output + "\n" + logs.Errors, 15)}";
             }
             if (_clock.Elapsed(since) >= _timings.ReadyTimeout)
             {
-                return $"Business Central did not get ready within {_timings.ReadyTimeout.TotalMinutes:0} minutes. Its last lines: {Tail(logs, 15)}";
+                return $"Business Central did not get ready within {_timings.ReadyTimeout.TotalMinutes:0} minutes. Its last lines: {Tail(logs.Output + "\n" + logs.Errors, 15)}";
             }
             await _clock.Delay(_timings.PollInterval, ct).ConfigureAwait(false);
         }
+    }
+
+    private static void Show(string text, ref int shown, Action<string> progress)
+    {
+        if (text.Length <= shown) return;
+        foreach (var line in text[shown..].Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            progress(line.Length > 500 ? line[..500] : line);
+        }
+        shown = text.Length;
     }
 
     private async Task<(JsonElement? Result, string? Error)> ExecScriptAsync(string container, string script, TimeSpan timeout, CancellationToken ct, Action<string>? progress = null)
@@ -450,11 +469,11 @@ public sealed class RunTestsVerb : ICommandExecutor
     public async Task<int> CleanUpAsync(CancellationToken ct)
     {
         if (_policy.InForce.TestHost is null) return 0;
-        var active = Active;
         var removed = 0;
         foreach (var leftover in await _containers.ListAsync(TestRunLabels.TestRun, ct).ConfigureAwait(false))
         {
-            if (leftover.CommandId is { } id && active.Contains(id)) continue;
+            // Asked per container, after the list: a run that started meanwhile owns its container.
+            if (leftover.CommandId is { } id && Active.Contains(id)) continue;
             if (await _containers.RemoveAsync(leftover.Id, ct).ConfigureAwait(false))
             {
                 removed++;
@@ -481,6 +500,9 @@ public sealed class RunTestsVerb : ICommandExecutor
             await _clock.Delay(TimeSpan.FromHours(1), ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>The name an app is copied under for the container to publish it from.</summary>
+    internal static string AppCopyName(int index) => $"app-{index.ToString(CultureInfo.InvariantCulture)}.app";
 
     public static string ContainerName(long commandId) => $"awb-test-{commandId.ToString(CultureInfo.InvariantCulture)}";
 

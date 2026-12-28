@@ -110,6 +110,8 @@ public sealed class RunTestsVerbTests : IDisposable
     [InlineData("http://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/onprem/29.1.40000.0/dk")]
     [InlineData("https://bcartifacts-x.b02.azurefd.net.example.com/onprem/29.1.40000.0/dk")]
     [InlineData("https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/onprem/latest/dk")]
+    [InlineData("https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/onprem/29.1.40000.0/dk\nlicenseFile=x")]
+    [InlineData("https://bcartifacts-exdbf9fwegejdqak.b02.azurefd.net/onprem/29.1.40000.0/dk?x=1")]
     public void Only_microsofts_artifact_hosts_are_started(string url)
     {
         var command = RunTestsCommand(1, url);
@@ -228,6 +230,9 @@ public sealed class RunTestsVerbTests : IDisposable
         docker.Removed.Should().Equal("container-1");
 
         docker.PublishList!.Select(a => a.GetProperty("name").GetString()).Should().Equal("Library Assert", "CRONUS Core", "CRONUS Core Tests");
+        docker.PublishList!.Skip(1).Select(a => a.GetProperty("path").GetString()).Should().Equal(new[] { @"C:\run\my\apps\app-0.app", @"C:\run\my\apps\app-1.app" },
+            "the apps are copied under names of the gateway's own, never the command's");
+        Path.GetDirectoryName(spec.EnvironmentFile).Should().NotBe(spec.Mounts[0].HostPath, "the file with the password is not in the folder the container sees");
         runner.Groups.Should().Equal(60000, 60010);
         runner.Server!.Address.Should().Be("172.20.0.5");
         runner.Server.Password.Should().StartWith("Aa1!");
@@ -244,6 +249,16 @@ public sealed class RunTestsVerbTests : IDisposable
         outcome.FailureMessage.Should().Contain("stopped while Business Central was starting").And.Contain("licence not valid");
         GatewayRunTestsResult.FromJson(outcome.Result)!.Step.Should().Be(GatewayTestRunSteps.StartContainer);
         docker.Removed.Should().Equal("container-1");
+    }
+
+    [Fact]
+    public async Task A_container_whose_start_failed_is_still_removed_by_its_name()
+    {
+        var docker = new FakeDocker { StartFails = true };
+        var outcome = await Verb(docker, new FakeRunner()).ExecuteAsync(Context(RunTestsCommand(45)), CancellationToken.None);
+
+        outcome.Succeeded.Should().BeFalse();
+        docker.Removed.Should().Equal("awb-test-45");
     }
 
     [Fact]
@@ -497,8 +512,11 @@ public sealed class RunTestsVerbTests : IDisposable
 
         private readonly ConcurrentDictionary<string, string> _shared = new();
 
+        public bool StartFails { get; init; }
+
         public Task<string> StartAsync(ContainerSpec spec, CancellationToken ct)
         {
+            if (StartFails) throw new ContainerException("docker run timed out.");
             StartedQueue.Enqueue(spec);
             lock (EnvironmentLines) EnvironmentLines.AddRange(File.ReadAllLines(spec.EnvironmentFile));
             var id = "container-" + Interlocked.Increment(ref _count);
@@ -509,8 +527,10 @@ public sealed class RunTestsVerbTests : IDisposable
         public Task<ContainerState> StateAsync(string container, CancellationToken ct) =>
             Task.FromResult(new ContainerState(true, !StopsWhileStarting, StopsWhileStarting ? 1 : 0));
 
-        public Task<string> LogsAsync(string container, CancellationToken ct) =>
-            Task.FromResult(StopsWhileStarting ? "Starting...\nlicence not valid\n" : "Starting...\nReady for connections!\n");
+        public Task<ContainerLogs> LogsAsync(string container, CancellationToken ct) =>
+            Task.FromResult(StopsWhileStarting
+                ? new ContainerLogs("Starting...\n", "licence not valid\n")
+                : new ContainerLogs("Starting...\nReady for connections!\n", string.Empty));
 
         public Task<string?> AddressAsync(string container, CancellationToken ct) => Task.FromResult<string?>("172.20.0.5");
 

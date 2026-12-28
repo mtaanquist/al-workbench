@@ -279,17 +279,34 @@ public sealed class TestRunService
         var stillOut = 0;
         foreach (var run in running)
         {
+            try
+            {
+                if (!await SettleOneAsync(run.Id, run.GatewayCommandId, ct)) stillOut++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // One run that cannot be taken in must not hold up the others: it ends as
+                // could-not-run, and the rest of the sweep goes on.
+                _logger.LogError(ex, "Taking in test run {RunId} failed; it is ended as could not run.", run.Id);
+                _db.ChangeTracker.Clear();
+                await ForceErrorAsync(run.Id, "AL Workbench could not read what the test machine reported.", ct);
+            }
+        }
+        return stillOut;
+    }
+
+    /// <summary>Takes in one sent run; false while its command is still going.</summary>
+    private async Task<bool> SettleOneAsync(int runId, long? gatewayCommandId, CancellationToken ct)
+    {
+        var run = new { Id = runId, GatewayCommandId = gatewayCommandId };
+        {
             var progress = run.GatewayCommandId is { } commandId ? await _commands.ReadProgressAsync(commandId, 0, ct) : null;
             if (progress is null)
             {
                 await FinishAsync(run.Id, TestRunStatus.Error, "The test host's record of this run is gone.", null, null, ct);
-                continue;
+                return true;
             }
-            if (!progress.IsFinal)
-            {
-                stillOut++;
-                continue;
-            }
+            if (!progress.IsFinal) return false;
             var result = GatewayRunTestsResult.FromJson(progress.Result);
             if (progress.Status == GatewayCommandStatus.Succeeded && result is not null)
             {
@@ -302,8 +319,19 @@ public sealed class TestRunService
                     : progress.FailureMessage ?? "The test host gave no reason.";
                 await FinishAsync(run.Id, TestRunStatus.Error, message, result, progress.NewLog, ct);
             }
+            return true;
         }
-        return stillOut;
+    }
+
+    private async Task ForceErrorAsync(int runId, string message, CancellationToken ct)
+    {
+        var now = Now;
+        await _db.OeTestRuns
+            .Where(r => r.Id == runId && (r.Status == TestRunStatus.Queued || r.Status == TestRunStatus.Running))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.Status, TestRunStatus.Error)
+                .SetProperty(r => r.FinishedAt, now)
+                .SetProperty(r => r.FailureMessage, message), ct);
     }
 
     /// <summary>
@@ -331,7 +359,19 @@ public sealed class TestRunService
             if (sent >= budget) break;
             var host = hosts.FirstOrDefault(h => h.Free > 0);
             if (host is null) break;
-            if (await SendAsync(run.Id, host.GatewayId, ct))
+            bool wasSent;
+            try
+            {
+                wasSent = await SendAsync(run.Id, host.GatewayId, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // nuget.org or the artifact index unreachable, say: the run waits for the next tick.
+                _logger.LogWarning(ex, "Test run {RunId} could not be sent; tried again on the next sweep.", run.Id);
+                _db.ChangeTracker.Clear();
+                continue;
+            }
+            if (wasSent)
             {
                 host.Free--;
                 sent++;
@@ -456,31 +496,42 @@ public sealed class TestRunService
             return false;
         }
 
+        // The command and the run's move to running commit together: a crash between them
+        // can neither leave a command no run knows of (sent again next tick, so two
+        // containers) nor a run cancelled meanwhile whose command still goes out.
         long commandId;
-        try
+        await using (var transaction = await _db.Database.BeginTransactionAsync(ct))
         {
-            commandId = await _commands.EnqueueAsync(request, ct);
+            try
+            {
+                commandId = await _commands.EnqueueAsync(request, ct);
+            }
+            catch (PlanValidationException ex) when (!ex.Errors.ContainsKey("gateway"))
+            {
+                await transaction.RollbackAsync(ct);
+                _db.ChangeTracker.Clear();
+                await FinishAsync(runId, TestRunStatus.Error, string.Join(" ", ex.Errors.Values), null, null, ct);
+                return false;
+            }
+            var now = Now;
+            var marked = await _db.OeTestRuns
+                .Where(r => r.Id == runId && r.Status == TestRunStatus.Queued)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.Status, TestRunStatus.Running)
+                    .SetProperty(r => r.GatewayId, gatewayId)
+                    .SetProperty(r => r.GatewayCommandId, commandId)
+                    .SetProperty(r => r.ArtifactUrl, artifactUrl)
+                    .SetProperty(r => r.SentAt, now), ct);
+            if (marked == 0)
+            {
+                await transaction.RollbackAsync(ct);
+                _db.ChangeTracker.Clear();
+                return false;
+            }
+            await transaction.CommitAsync(ct);
         }
-        catch (PlanValidationException ex) when (!ex.Errors.ContainsKey("gateway"))
-        {
-            await FinishAsync(runId, TestRunStatus.Error, string.Join(" ", ex.Errors.Values), null, null, ct);
-            return false;
-        }
-
-        var now = Now;
-        var marked = await _db.OeTestRuns
-            .Where(r => r.Id == runId && r.Status == TestRunStatus.Queued)
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(r => r.Status, TestRunStatus.Running)
-                .SetProperty(r => r.GatewayId, gatewayId)
-                .SetProperty(r => r.GatewayCommandId, commandId)
-                .SetProperty(r => r.ArtifactUrl, artifactUrl)
-                .SetProperty(r => r.SentAt, now), ct);
-        if (marked == 0)
-        {
-            await _commands.CancelQueuedAsync(commandId, "The test run was cancelled before the test host took it.", ct);
-            return false;
-        }
+        _db.ChangeTracker.Clear();
+        _commands.Wake(gatewayId);
         _logger.LogInformation("Sent test run {RunId} to gateway {GatewayId} as command {CommandId} on {ArtifactUrl}.", runId, gatewayId, commandId, artifactUrl);
         return true;
     }
@@ -519,7 +570,7 @@ public sealed class TestRunService
         run.Status = status;
         run.FinishedAt = Now;
         run.FailureMessage = failure is null ? null : Cut(failure, 4000);
-        run.Log = log;
+        run.Log = log is null ? null : Cut(log, GatewayCommandService.MaxLogLength + 100);
         if (result is not null)
         {
             run.BcVersion = result.BcVersion is null ? null : Cut(result.BcVersion, 50);
@@ -568,7 +619,12 @@ public sealed class TestRunService
 
     private static DateTime Max(DateTime a, DateTime b) => a > b ? a : b;
 
-    private static string Cut(string value, int length) => value.Length <= length ? value : value[..length];
+    /// <summary>Cut to <paramref name="length"/>, without the NUL characters Postgres refuses in text.</summary>
+    private static string Cut(string? value, int length)
+    {
+        var clean = (value ?? string.Empty).Replace("\0", string.Empty, StringComparison.Ordinal);
+        return clean.Length <= length ? clean : clean[..length];
+    }
 
     /// <summary>A reason of the run's own that it cannot be sent; it ends as could-not-run with this message.</summary>
     private sealed class TestRunRefusal(string message) : Exception(message);

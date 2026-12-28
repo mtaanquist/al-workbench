@@ -183,7 +183,10 @@ public static class GatewayRunTestsLimits
 
     /// <summary>An https URL on one of Microsoft's artifact hosts whose path names a <c>bcartifacts</c> or <c>bcinsider</c> store.</summary>
     public static bool IsArtifactUrl(string? url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        // Only plain URL characters: the URL goes into the container's settings file one per line.
+        url is not null && url.Length <= 500 && url.All(c => c > ' ' && c < 127)
+        && Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Query.Length == 0 && uri.Fragment.Length == 0
         && uri.Scheme == Uri.UriSchemeHttps
         && string.IsNullOrEmpty(uri.UserInfo)
         && (uri.Host.StartsWith("bcartifacts", StringComparison.OrdinalIgnoreCase) || uri.Host.StartsWith("bcinsider", StringComparison.OrdinalIgnoreCase))

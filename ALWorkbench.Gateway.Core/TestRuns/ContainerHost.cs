@@ -21,6 +21,12 @@ public sealed record ContainerSpec(
     IReadOnlyList<ContainerMount> Mounts);
 
 /// <summary>A container's state as Docker reports it.</summary>
+/// <summary>
+/// A container's log so far, its two streams apart: each grows on its own, so a reader
+/// that shows what is new keeps an offset into each.
+/// </summary>
+public sealed record ContainerLogs(string Output, string Errors);
+
 public sealed record ContainerState(bool Exists, bool Running, int ExitCode);
 
 /// <summary>A container that carries the test run label, for the clean-up.</summary>
@@ -38,7 +44,7 @@ public interface IContainerHost
     Task<ContainerState> StateAsync(string container, CancellationToken ct);
 
     /// <summary>Everything the container has written to its output so far.</summary>
-    Task<string> LogsAsync(string container, CancellationToken ct);
+    Task<ContainerLogs> LogsAsync(string container, CancellationToken ct);
 
     /// <summary>The container's address on Docker's network, which this computer can reach.</summary>
     Task<string?> AddressAsync(string container, CancellationToken ct);
@@ -112,10 +118,10 @@ public sealed class DockerContainerHost : IContainerHost
         return new ContainerState(true, running, exit);
     }
 
-    public async Task<string> LogsAsync(string container, CancellationToken ct)
+    public async Task<ContainerLogs> LogsAsync(string container, CancellationToken ct)
     {
         var outcome = await RunAsync(["logs", container], QuickTimeout, ct).ConfigureAwait(false);
-        return outcome.StandardOutput + outcome.StandardError;
+        return new ContainerLogs(outcome.StandardOutput, outcome.StandardError);
     }
 
     public async Task<string?> AddressAsync(string container, CancellationToken ct)
