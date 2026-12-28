@@ -142,7 +142,8 @@ public sealed class RunTestsVerb : ICommandExecutor
                 {
                     return Failed(GatewayTestRunSteps.Prepare, $"{app.File} is not the app the command says it is ({app.Name} {app.Version}).");
                 }
-                apps.Add((app, path, TestAppReader.Dependencies(path), app.IsTest ? TestAppReader.TestCodeunits(path) : []));
+                // Name and publisher come from the file: Business Central syncs and installs by them.
+                apps.Add((app with { Name = info.Name, Publisher = info.Publisher }, path, TestAppReader.Dependencies(path), app.IsTest ? TestAppReader.TestCodeunits(path) : []));
             }
             catch (AppFileException ex)
             {

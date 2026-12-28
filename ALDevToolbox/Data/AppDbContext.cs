@@ -238,6 +238,8 @@ public class AppDbContext : DbContext
     public DbSet<OePipeline> OePipelines => Set<OePipeline>();
     public DbSet<OeReleasePipeline> OeReleasePipelines => Set<OeReleasePipeline>();
     public DbSet<OeTestPipeline> OeTestPipelines => Set<OeTestPipeline>();
+    public DbSet<OeTestRun> OeTestRuns => Set<OeTestRun>();
+    public DbSet<OeTestRunResult> OeTestRunResults => Set<OeTestRunResult>();
     public DbSet<OeProjectDelivery> OeProjectDeliveries => Set<OeProjectDelivery>();
     public DbSet<OeProjectDeliveryResult> OeProjectDeliveryResults => Set<OeProjectDeliveryResult>();
     public DbSet<OeProjectLicense> OeProjectLicenses => Set<OeProjectLicense>();
@@ -386,6 +388,8 @@ public class AppDbContext : DbContext
         ScopeToOrganization<OePipeline>(modelBuilder);
         ScopeToOrganization<OeReleasePipeline>(modelBuilder);
         ScopeToOrganization<OeTestPipeline>(modelBuilder);
+        ScopeToOrganization<OeTestRun>(modelBuilder);
+        ScopeToOrganization<OeTestRunResult>(modelBuilder);
         ScopeToOrganization<OeProjectDelivery>(modelBuilder);
         ScopeToOrganization<OeProjectDeliveryResult>(modelBuilder);
         ScopeToOrganization<OeProjectLicense>(modelBuilder);

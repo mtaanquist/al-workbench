@@ -88,6 +88,7 @@ public static class ObjectExplorerRegistration
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Delivery.PipelineService>();
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Delivery.ReleasePipelineService>();
         services.AddScoped<ALDevToolbox.Services.Testing.TestPipelineService>();
+        services.AddScoped<ALDevToolbox.Services.Testing.TestRunService>();
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.ProjectAccess>();
         // Business Central SaaS delivery: connection config + the API seams. The token
         // cache is a singleton (shared in-memory bearer cache, like the compiler gate);

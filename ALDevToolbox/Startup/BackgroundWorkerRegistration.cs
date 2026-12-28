@@ -40,6 +40,9 @@ public static class BackgroundWorkerRegistration
         // Sends service tier restarts booked for later when they come due, and tells the
         // person who booked one when it did not go through (#1788).
         services.AddHostedService<ALDevToolbox.Services.Gateways.ServiceTierBookingWorker>();
+        // Sends queued test runs to the test hosts while a test container is free, queues
+        // the after-build and nightly runs, and takes in results. See .design/test-pipelines.md.
+        services.AddHostedService<ALDevToolbox.Services.Testing.TestRunDispatcher>();
         // Follows on-premises deployments once their run has handed them to a gateway
         // command: copies its progress into the deployment and finishes it when the
         // command ends. See .design/on-prem-gateway.md.

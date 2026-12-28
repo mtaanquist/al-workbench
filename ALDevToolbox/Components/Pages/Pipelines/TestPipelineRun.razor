@@ -1,0 +1,270 @@
+@page "/pipelines/tests/{PipelineId:int}/runs/{Id:int}"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ALDevToolbox.Services.Testing.TestRunService TestRuns
+@inject ILogger<TestPipelineRun> Log
+@using ALDevToolbox.Services.Testing
+@using ALDevToolbox.Domain.Entities.ObjectExplorer
+@using ALDevToolbox.Domain.ValueObjects
+@using ALWorkbench.Gateway.Contracts
+
+@*
+    One test run (v14, .design/test-pipelines.md): how it ended, each test method's
+    result with failures first, and the test machine's log. While it waits or runs
+    the page reads it again every 10 seconds.
+
+    Named user: a BC consultant finding out which test failed after a build, and why.
+*@
+
+<PageTitle>Run @Id · @(_run?.TestPipelineName ?? "Test pipeline") · AL Workbench</PageTitle>
+
+<DetailPage IsLoading="@_loading" IsNotFound="@(_run is null || _run.TestPipelineId != PipelineId)" Title="@($"Run {Id}")"
+            Trail="@Trail">
+    <NotFound>
+        <EmptyState Icon="flask-conical" Title="This test run doesn't exist" Heading="true">
+            <Text>It may have been removed, or it belongs to a solution you don't have access to.</Text>
+            <Action>
+                <a class="btn" href="/pipelines/tests"><Icon Name="arrow-left" Width="16" Height="16" /><span>All test pipelines</span></a>
+            </Action>
+        </EmptyState>
+    </NotFound>
+    <TitleRow>
+        <StatusPill Tone="@RowStateIcon.PillTone(RowState(_run!.Status))"><span>@TestRunStatus.Label(_run.Status)</span></StatusPill>
+    </TitleRow>
+    <SubtitleContent>
+        <span>
+            <a href="@($"/pipelines/tests/{PipelineId}")">@_run!.TestPipelineName</a> in
+            <a href="@($"/solutions/{_run.ProjectId}")">@_run.ProjectName</a>,
+            @TestRunTrigger.Label(_run.Trigger).ToLowerInvariant()@(_run.StartedBy is { } by ? $" by {by}" : "").
+        </span>
+    </SubtitleContent>
+    <Actions>
+        @if (_canCancel && _run!.Status == TestRunStatus.Queued)
+        {
+            <button type="button" class="btn btn--sm" @onclick="CancelAsync" disabled="@_busy">
+                <Icon Name="x" Width="14" Height="14" /><span>Cancel run</span>
+            </button>
+        }
+    </Actions>
+    <Meta>
+        <span class="meta-item">
+            <span class="meta-item__label">Results</span>
+            <span class="meta-item__value">@_run!.Passed passed, @_run.Failed failed@(_run.Skipped > 0 ? $", {_run.Skipped} skipped" : "")</span>
+        </span>
+        <span class="meta-item">
+            <span class="meta-item__label">Business Central</span>
+            <span class="meta-item__value">@(_run.BcVersion ?? TestPipelineVersion.Describe(_run.BcTarget))</span>
+        </span>
+        @if (_run.GatewayName is { } host)
+        {
+            <span class="meta-item">
+                <span class="meta-item__label">Test machine</span>
+                <span class="meta-item__value">@host</span>
+            </span>
+        }
+        <span class="meta-item">
+            <span class="meta-item__label">Queued</span>
+            <span class="meta-item__value"><Timestamp Value="_run.QueuedAt" Relative="true" /></span>
+        </span>
+        @if (_run.FinishedAt is { } finished)
+        {
+            <span class="meta-item">
+                <span class="meta-item__label">Finished</span>
+                <span class="meta-item__value"><Timestamp Value="finished" Relative="true" /></span>
+            </span>
+        }
+    </Meta>
+    <ChildContent>
+        @if (_error is not null)
+        {
+            <Alert Tone="AlertTone.Danger"><span>@_error</span></Alert>
+        }
+        @if (_run!.FailureMessage is { } failure)
+        {
+            <Alert Tone="AlertTone.Danger"><span>@failure</span></Alert>
+        }
+        @if (_run.ResultsCut)
+        {
+            <Alert Tone="AlertTone.Info"><span>Only the first results are listed. The counts above cover every test.</span></Alert>
+        }
+        <section class="card">
+            <div class="card__head"><h2 class="card__title">Tests</h2></div>
+            <div class="card__body">
+                @if (_run.Results.Count == 0)
+                {
+                    <EmptyState Icon="flask-conical" Title="@NoResultsTitle" Quiet="true">
+                        <Text><span>@NoResultsText</span></Text>
+                    </EmptyState>
+                }
+                else
+                {
+                    <table class="data-table data-table--edge">
+                        <thead>
+                            <tr>
+                                <th class="data-table__col-state"><span class="u-sr">Result</span></th>
+                                <th>Test</th>
+                                <th>Codeunit</th>
+                                <th class="data-table__num">Time</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var r in _run.Results)
+                            {
+                                <tr class="@RowStateIcon.RowClass(ResultState(r.Status))">
+                                    <td class="data-table__col-state"><RowStateIcon State="@ResultState(r.Status)" /></td>
+                                    <td>
+                                        @r.Method
+                                        @if (r.Message is { Length: > 0 } message)
+                                        {
+                                            <pre class="tr-message">@message</pre>
+                                        }
+                                    </td>
+                                    <td>@r.CodeunitId@(r.CodeunitName is { } name ? $" {name}" : "")</td>
+                                    <td class="data-table__num">@Duration(r.DurationMs)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+        </section>
+        @if (_run.Log is { Length: > 0 } log)
+        {
+            <section class="card">
+                <div class="card__head"><h2 class="card__title">Log</h2></div>
+                <div class="card__body">
+                    <pre class="tr-log">@log</pre>
+                </div>
+            </section>
+        }
+    </ChildContent>
+</DetailPage>
+
+@code {
+    [Parameter] public int PipelineId { get; set; }
+    [Parameter] public int Id { get; set; }
+
+    private TestRunDetail? _run;
+    private bool _loading = true;
+    private bool _canCancel;
+    private bool _busy;
+    private string? _error;
+    private Timer? _refresh;
+
+    private IReadOnlyList<Crumb> Trail =>
+    [
+        new("Test pipelines", "/pipelines/tests"),
+        new(_run?.TestPipelineName ?? "Test pipeline", $"/pipelines/tests/{PipelineId}"),
+        new($"Run {Id}"),
+    ];
+
+    private string NoResultsTitle => _run!.Status switch
+    {
+        TestRunStatus.Queued => "Waiting for a test container",
+        TestRunStatus.Running => "Running",
+        _ => "No test results",
+    };
+
+    private string NoResultsText => _run!.Status switch
+    {
+        TestRunStatus.Queued => "The run starts when a test container is free.",
+        TestRunStatus.Running => "Starting Business Central and publishing the apps takes several minutes. Results show here when the tests finish.",
+        TestRunStatus.Cancelled => "The run was cancelled before it started.",
+        _ => "The run ended before any test ran. The message above says why.",
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _loading = true;
+        try
+        {
+            await LoadAsync();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _run = await TestRuns.GetAsync(Id);
+            _canCancel = _run is not null && await TestRuns.CanStartAsync(_run.TestPipelineId);
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            _run = null;
+        }
+        ScheduleRefresh();
+    }
+
+    private async Task CancelAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            if (!await TestRuns.CancelAsync(Id)) _error = "The run has already started, so it can't be cancelled.";
+            await LoadAsync();
+        }
+        catch (Exception ex) when (ex is ProjectAccessDeniedException or UnauthorizedAccessException)
+        {
+            _error = ex.Message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogError(ex, "Cancelling test run {RunId} failed.", Id);
+            _error = "Couldn't cancel the run. Try again.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string RowState(string status) => status switch
+    {
+        TestRunStatus.Passed => "succeeded",
+        TestRunStatus.Error => "failed",
+        _ => status,
+    };
+
+    private static string ResultState(string status) => status switch
+    {
+        GatewayTestStatuses.Passed => "succeeded",
+        GatewayTestStatuses.Failed => "failed",
+        _ => "cancelled",
+    };
+
+    private static string Duration(long ms) => ms >= 1000 ? $"{ms / 1000.0:0.0} s" : $"{ms} ms";
+
+    private void ScheduleRefresh()
+    {
+        if (_run is null || TestRunStatus.IsFinal(_run.Status))
+        {
+            _refresh?.Dispose();
+            _refresh = null;
+            return;
+        }
+        _refresh ??= new Timer(_ => _ = InvokeAsync(RefreshAsync), null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_busy) return;
+        try
+        {
+            await LoadAsync();
+            StateHasChanged();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogWarning(ex, "Refreshing test run {RunId} failed.", Id);
+        }
+    }
+
+    public void Dispose() => _refresh?.Dispose();
+}

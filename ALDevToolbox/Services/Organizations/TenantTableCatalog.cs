@@ -107,6 +107,10 @@ internal static class TenantTableCatalog
         "oe_project_build_test_apps",
         "oe_project_build_logs",
         "oe_project_build_diagnostics",
+        // Test runs (v14) after the builds and test pipelines they name. A run's gateway
+        // command is history that is not restored; the restore leaves that link empty.
+        "oe_test_runs",
+        "oe_test_run_results",
         "oe_project_deliveries",
         "oe_project_delivery_results",
         "oe_project_licenses",
