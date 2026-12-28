@@ -649,6 +649,22 @@ public sealed class AlCompilerProvisioner
         }
     }
 
+    /// <summary>
+    /// The development tools package a test host fetches to run tests with (it carries
+    /// <c>altool</c>), and the SHA-512 nuget.org publishes for it, which the gateway checks
+    /// before unpacking. The version is the compiler builds use for the same line, so a
+    /// test run and the build it tests use one package; the newest stable one when that is
+    /// a pinned path with no version. See <c>.design/test-pipelines.md</c>.
+    /// </summary>
+    public async Task<(string Version, string Sha512)> ResolveTestToolAsync(bool prerelease, CancellationToken ct = default)
+    {
+        var version = (await ResolveAsync(prerelease, ct).ConfigureAwait(false))?.Version;
+        if (!IsSafeVersion(version)) version = PickNewest(await FetchVersionsAsync(ct).ConfigureAwait(false), _versionPin);
+        if (!IsSafeVersion(version)) throw new InvalidOperationException("No AL development tools version could be found on nuget.org.");
+        var hash = await FetchPublishedHashAsync(_httpFactory.CreateClient(), version!, ct).ConfigureAwait(false);
+        return (version!, hash);
+    }
+
     private const string RegistrationBase = "https://api.nuget.org/v3/registration5-gz-semver2/" + PackageId + "/";
 
     /// <summary>The base64 SHA-512 from the version's catalog entry. Throws <see cref="AlCompilerPackageException"/> when the entry names no SHA-512.</summary>

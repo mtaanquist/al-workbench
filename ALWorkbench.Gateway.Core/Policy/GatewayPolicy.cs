@@ -113,6 +113,27 @@ public sealed record PolicyDatabase(
     };
 }
 
+/// <summary>
+/// The <c>[test_host]</c> section: this machine runs tests for AL Workbench in fresh
+/// Business Central containers (<c>.design/test-pipelines.md</c>). It names no service tier
+/// and touches none.
+/// </summary>
+/// <param name="Containers">The most test containers run at once.</param>
+/// <param name="Image">The Business Central image each container starts from.</param>
+/// <param name="Memory">The memory each container may use, as Docker reads it.</param>
+/// <param name="Isolation"><c>process</c> or <c>hyperv</c>, Docker's isolation for Windows containers.</param>
+/// <param name="ArtifactCache">The folder Business Central artifacts are kept in between runs.</param>
+public sealed record PolicyTestHost(int Containers, string Image, string Memory, string Isolation, string ArtifactCache)
+{
+    public const int MaxContainers = 8;
+    public const string DefaultImage = "mcr.microsoft.com/businesscentral:ltsc2022";
+    public const string DefaultMemory = "8G";
+    public const string DefaultIsolation = "process";
+    public const string DefaultArtifactCache = @"C:\bcartifacts.cache";
+
+    public GatewayPolicyTestHost ToReport() => new() { Containers = Containers, Image = Image, Memory = Memory };
+}
+
 /// <summary>How the gateway reaches another machine.</summary>
 public sealed record PolicyMachine(string Name, MachineMethod Method)
 {
@@ -143,6 +164,9 @@ public sealed class GatewayPolicy
 
     public IReadOnlyList<PolicyMachine> Machines { get; }
 
+    /// <summary>The <c>[test_host]</c> section; null when the file has none.</summary>
+    public PolicyTestHost? TestHost { get; init; }
+
     public EffectiveInstance? Find(TierRef tier) => Instances.FirstOrDefault(i => i.Tier.Equals(tier));
 
     /// <summary>The database whose publishing tier or restart group includes <paramref name="tier"/>; a tier belongs to at most one.</summary>
@@ -161,6 +185,7 @@ public sealed class GatewayPolicy
     /// The same tiers, allowed to read and nothing else. What stays in force while
     /// the file has mistakes: the last good file still says which tiers may be read,
     /// but the change that broke it may have been meant to take a permission away.
+    /// Test runs stop too, for the same reason.
     /// </summary>
     public GatewayPolicy ReadOnly() => new(
         Instances.Select(i => i with
@@ -177,5 +202,6 @@ public sealed class GatewayPolicy
         Instances = Instances.Select(i => i.ToReport()).ToList(),
         Databases = Databases.Select(d => d.ToReport()).ToList(),
         Machines = Machines.Select(m => m.ToReport()).ToList(),
+        TestHost = TestHost?.ToReport(),
     };
 }

@@ -205,3 +205,31 @@ licence_target = "NavDatabase"
 [[machine]]
 name = "CRONUS-BC02"
 method = "service-manager"
+
+
+# ---------------------------------------------------------------------------
+# Running tests (a test host)
+# ---------------------------------------------------------------------------
+#
+# Uncomment [test_host] on a machine that runs tests for AL Workbench's test
+# pipelines. Each test run starts a fresh Business Central container, publishes the
+# build's apps and test apps in it, runs the tests and removes the container. It
+# touches none of the service tiers above, and a test host needs no [[instance]].
+#
+# The machine needs Docker running Windows containers and the ASP.NET Core 10
+# runtime (the AL test runner needs it). Every setting below is optional.
+#
+#   containers      How many test runs at once, from 1 to 8 (default 1). Each
+#                   container needs about the memory below.
+#   image           The Business Central image (default
+#                   "mcr.microsoft.com/businesscentral:ltsc2022"). Use the ltsc
+#                   tag that matches this machine's Windows version.
+#   memory          The most memory one container may use (default "8G").
+#   isolation       "process" (default, faster, needs the image to match this
+#                   machine's Windows build) or "hyperv".
+#   artifact_cache  Where Business Central versions are kept between runs
+#                   (default "C:\bcartifacts.cache"). Plan on a few GB per version.
+
+# [test_host]
+# containers = 2
+# memory = "8G"

@@ -41,11 +41,23 @@ public static partial class GatewayPolicyParser
     private static readonly string[] MachineKeys = ["name", "method"];
     private static readonly string[] DefaultsKeys = ["allow", "change_hours"];
     private static readonly string[] TierKeys = ["machine", "instance"];
+    private static readonly string[] TestHostKeys = ["containers", "image", "memory", "isolation", "artifact_cache"];
 
     // No [ or ] (PowerShell reads them as a pattern, which could pick another file than
     // the one checked) and no : after the drive (an alternate data stream).
     [GeneratedRegex(@"^[A-Za-z]:\\[^""<>|?*\[\]:]+\.ps1$")]
     private static partial Regex LocalScriptPath();
+
+    // A Docker image reference: registry, path, tag and digest characters only, so it
+    // can never be read as an option by docker.
+    [GeneratedRegex(@"^[a-z0-9][a-z0-9._/:@-]*$")]
+    private static partial Regex ImageReference();
+
+    [GeneratedRegex(@"^[1-9][0-9]{0,3}[MG]$")]
+    private static partial Regex MemorySize();
+
+    [GeneratedRegex(@"^[A-Za-z]:\\[^""<>|?*\[\]:]*$")]
+    private static partial Regex LocalFolderPath();
 
     /// <summary>
     /// Reads the file's text. <paramref name="localMachine"/> is this computer's name:
@@ -66,6 +78,8 @@ public static partial class GatewayPolicyParser
         private readonly List<RawInstance> _instances = [];
         private readonly List<RawDatabase> _databases = [];
         private readonly List<(int Line, PolicyMachine Machine)> _machines = [];
+        private PolicyTestHost? _testHost;
+        private bool _testHostSeen;
 
         public Reader(string localMachine) => _localMachine = localMachine;
 
@@ -127,6 +141,9 @@ public static partial class GatewayPolicyParser
                 case ["machine"] when isArray:
                     ReadMachine(table);
                     return;
+                case ["test_host"] when !isArray:
+                    ReadTestHost(table);
+                    return;
                 case ["instance" or "database" or "machine"]:
                     Error(table, $"Write [[{name}]] with double brackets: each one is its own [[{name}]] section.");
                     return;
@@ -140,7 +157,7 @@ public static partial class GatewayPolicyParser
                     }
                     return;
                 default:
-                    Error(table, $"[{(isArray ? "[" : "")}{name}{(isArray ? "]" : "")}] is not a section this file knows. The sections are [[instance]], [[database]], [[machine]] and [defaults.production], [defaults.test] and [defaults.development].");
+                    Error(table, $"[{(isArray ? "[" : "")}{name}{(isArray ? "]" : "")}] is not a section this file knows. The sections are [[instance]], [[database]], [[machine]], [test_host] and [defaults.production], [defaults.test] and [defaults.development].");
                     return;
             }
         }
@@ -220,6 +237,99 @@ public static partial class GatewayPolicyParser
                 ReadWord(values, "licence_target", PolicyWords.LicenceTargets),
                 ReadScript(values, "before"),
                 ReadScript(values, "after")));
+        }
+
+        /// <summary>
+        /// <c>[test_host]</c>: this machine runs test containers for AL Workbench. Every
+        /// setting has a default, so the bare section header is enough.
+        /// </summary>
+        private void ReadTestHost(TableSyntaxBase table)
+        {
+            const string section = "[test_host]";
+            if (_testHostSeen)
+            {
+                Error(table, $"{section} appears twice. Keep one.");
+                return;
+            }
+            _testHostSeen = true;
+            var values = Settings(table, TestHostKeys, section);
+            var ok = true;
+
+            var containers = 1;
+            if (values.TryGetValue("containers", out var containersValue))
+            {
+                if (containersValue.Value is IntegerValueSyntax { Value: var count } && count >= 1 && count <= PolicyTestHost.MaxContainers)
+                {
+                    containers = (int)count;
+                }
+                else
+                {
+                    Error(containersValue, $"containers must be a whole number from 1 to {PolicyTestHost.MaxContainers}, without quotes.");
+                    ok = false;
+                }
+            }
+
+            var image = PolicyTestHost.DefaultImage;
+            if (values.TryGetValue("image", out var imageValue))
+            {
+                var text = Text(imageValue.Value, "image");
+                if (text is null || !ImageReference().IsMatch(text))
+                {
+                    if (text is not null) Error(imageValue, $"image must be a Docker image name, for example \"{PolicyTestHost.DefaultImage}\".");
+                    ok = false;
+                }
+                else
+                {
+                    image = text;
+                }
+            }
+
+            var memory = PolicyTestHost.DefaultMemory;
+            if (values.TryGetValue("memory", out var memoryValue))
+            {
+                var text = Text(memoryValue.Value, "memory")?.ToUpperInvariant();
+                if (text is null || !MemorySize().IsMatch(text))
+                {
+                    if (text is not null) Error(memoryValue, "memory must be a size such as \"8G\" or \"12G\".");
+                    ok = false;
+                }
+                else
+                {
+                    memory = text;
+                }
+            }
+
+            var isolation = PolicyTestHost.DefaultIsolation;
+            if (values.TryGetValue("isolation", out var isolationValue))
+            {
+                var text = Text(isolationValue.Value, "isolation");
+                if (text is not ("process" or "hyperv"))
+                {
+                    if (text is not null) Error(isolationValue, "isolation must be \"process\" or \"hyperv\".");
+                    ok = false;
+                }
+                else
+                {
+                    isolation = text;
+                }
+            }
+
+            var cache = PolicyTestHost.DefaultArtifactCache;
+            if (values.TryGetValue("artifact_cache", out var cacheValue))
+            {
+                var text = Text(cacheValue.Value, "artifact_cache");
+                if (text is null || !LocalFolderPath().IsMatch(text))
+                {
+                    if (text is not null) Error(cacheValue, "artifact_cache must be a folder on this computer, for example \"C:\\bcartifacts.cache\".");
+                    ok = false;
+                }
+                else
+                {
+                    cache = text.TrimEnd('\\');
+                }
+            }
+
+            if (ok) _testHost = new PolicyTestHost(containers, image, memory, isolation, cache);
         }
 
         private void ReadMachine(TableSyntaxBase table)
@@ -331,7 +441,7 @@ public static partial class GatewayPolicyParser
                 if (ok) databases.Add(database);
             }
 
-            return new GatewayPolicy(instances, databases, machines);
+            return new GatewayPolicy(instances, databases, machines) { TestHost = _testHost };
         }
 
         // ------------------------------------------------------------ values

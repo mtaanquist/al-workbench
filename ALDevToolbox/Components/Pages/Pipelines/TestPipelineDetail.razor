@@ -1,7 +1,9 @@
 @page "/pipelines/tests/{Id:int}"
 @attribute [Microsoft.AspNetCore.Authorization.Authorize]
 @rendermode InteractiveServer
+@implements IDisposable
 @inject ALDevToolbox.Services.Testing.TestPipelineService TestPipelines
+@inject ALDevToolbox.Services.Testing.TestRunService TestRuns
 @inject ILogger<TestPipelineDetail> Log
 @using ALDevToolbox.Services.Testing
 @using ALDevToolbox.Domain.Entities.ObjectExplorer
@@ -9,8 +11,8 @@
 
 @*
     One test pipeline (v14, .design/test-pipelines.md): what it tests, on which
-    version and when, and its runs. Runs arrive with the test host; until then the
-    runs section says so, and the pipeline keeps its settings.
+    version and when, and its runs, newest first. While a run waits or runs the page
+    reads the list again every 15 seconds.
 
     Named user: a BC consultant checking whether the customer's tests passed, or
     pausing the pipeline while a build pipeline is reworked.
@@ -53,6 +55,9 @@
         {
             @if (_tp!.ArchivedAt is null)
             {
+                <button type="button" class="btn btn--sm" @onclick="StartRunAsync" disabled="@_busy">
+                    <Icon Name="circle-play" Width="14" Height="14" /><span>Run tests now</span>
+                </button>
                 <a class="btn btn--sm" href="@($"/pipelines/tests/{Id}/edit")"><Icon Name="pencil" Width="14" Height="14" /><span>Edit</span></a>
                 <button type="button" class="btn btn--sm" @onclick="ToggleDisabledAsync" disabled="@_busy"
                         title="@(_tp.DisabledAt is null ? "Stop starting test runs. The pipeline stays listed and can be enabled again." : "Start test runs again.")">
@@ -104,9 +109,74 @@
         <section class="card">
             <div class="card__head"><h2 class="card__title">Test runs</h2></div>
             <div class="card__body">
-                <EmptyState Icon="flask-conical" Title="No test runs yet" Quiet="true">
-                    <Text>Tests start running once your AL Workbench administrator connects a test machine. This pipeline's settings are saved until then.</Text>
-                </EmptyState>
+                @if (_runs.Count == 0)
+                {
+                    <EmptyState Icon="flask-conical" Title="No test runs yet" Quiet="true">
+                        <Text>
+                            @if (!_hasTestHost)
+                            {
+                                <span>Tests run on a test machine your AL Workbench administrator connects. Runs wait until one is connected.</span>
+                            }
+                            else
+                            {
+                                <span>@NoRunsText</span>
+                            }
+                        </Text>
+                        <Action>
+                            @if (_canManage && _tp!.ArchivedAt is null)
+                            {
+                                <button type="button" class="btn" @onclick="StartRunAsync" disabled="@_busy">
+                                    <Icon Name="circle-play" Width="16" Height="16" /><span>Run tests now</span>
+                                </button>
+                            }
+                        </Action>
+                    </EmptyState>
+                }
+                else
+                {
+                    @if (!_hasTestHost && _runs.Any(r => r.Status == TestRunStatus.Queued))
+                    {
+                        <Alert Tone="AlertTone.Info"><span>Runs are waiting for a test machine. Your AL Workbench administrator connects one.</span></Alert>
+                    }
+                    <table class="data-table data-table--edge">
+                        <thead>
+                            <tr>
+                                <th class="data-table__col-state"><span class="u-sr">State</span></th>
+                                <th>Run</th>
+                                <th>Results</th>
+                                <th>Build</th>
+                                <th>Started</th>
+                                <th class="data-table__num">Duration</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var r in _runs)
+                            {
+                                <tr class="@RowStateIcon.RowClass(RowState(r.Status))">
+                                    <td class="data-table__col-state"><RowStateIcon State="@RowState(r.Status)" /></td>
+                                    <td><a href="@($"/pipelines/tests/{Id}/runs/{r.Id}")">Run @r.Id</a> <span class="u-muted">@TestRunStatus.Label(r.Status)</span></td>
+                                    <td>@ResultsText(r)</td>
+                                    <td>
+                                        @if (r.BuildId is { } buildId)
+                                        {
+                                            <a href="@($"/pipelines/{_tp!.BuildPipelineId}?build={buildId}")">Build @buildId</a>
+                                            @if (r.BcVersion is { Length: > 0 } bc)
+                                            {
+                                                <span class="u-muted"> on BC @bc</span>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <span class="u-muted">Build removed</span>
+                                        }
+                                    </td>
+                                    <td><Timestamp Value="@r.QueuedAt" Relative="true" /> <span class="u-muted">@StartedText(r)</span></td>
+                                    <td class="data-table__num">@Duration(r)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
             </div>
         </section>
     </ChildContent>
@@ -116,6 +186,9 @@
     [Parameter] public int Id { get; set; }
 
     private OeTestPipeline? _tp;
+    private List<TestRunRow> _runs = [];
+    private bool _hasTestHost;
+    private Timer? _refresh;
     private bool _loading = true;
     private bool _canManage;
     private bool _busy;
@@ -142,12 +215,84 @@
         {
             _tp = await TestPipelines.GetAsync(Id);
             _canManage = _tp is not null && await TestPipelines.CanManageAsync(Id);
+            _runs = _tp is null ? [] : await TestRuns.ListAsync(Id);
+            _hasTestHost = _tp is not null && await TestRuns.HasTestHostAsync();
+            ScheduleRefresh();
         }
         catch (ProjectAccessDeniedException)
         {
             _tp = null;
         }
     }
+
+    private string NoRunsText => _tp!.RunsWhen switch
+    {
+        TestPipelineTrigger.AfterBuild => "A run starts after the next successful build.",
+        TestPipelineTrigger.Nightly => "A run starts tonight on the latest successful build.",
+        _ => "Start a run to test the latest successful build.",
+    };
+
+    private Task StartRunAsync() => ActAsync(() => TestRuns.StartAsync(Id));
+
+    /// <summary>The shared row states: a passed run reads as succeeded, one that could not run as failed.</summary>
+    private static string RowState(string status) => status switch
+    {
+        TestRunStatus.Passed => "succeeded",
+        TestRunStatus.Error => "failed",
+        _ => status,
+    };
+
+    private static string ResultsText(TestRunRow r) => r.Status switch
+    {
+        TestRunStatus.Queued => "Waiting for a test container",
+        TestRunStatus.Running => "Running",
+        TestRunStatus.Cancelled => "Cancelled",
+        TestRunStatus.Error => "Could not run",
+        _ => r.Skipped > 0 ? $"{r.Passed} passed, {r.Failed} failed, {r.Skipped} skipped" : $"{r.Passed} passed, {r.Failed} failed",
+    };
+
+    private static string StartedText(TestRunRow r) => r.Trigger switch
+    {
+        TestRunTrigger.Manual => r.StartedBy is { } by ? $"by {by}" : "by hand",
+        TestRunTrigger.AfterBuild => "after a build",
+        _ => "nightly",
+    };
+
+    private static string Duration(TestRunRow r)
+    {
+        if (r.SentAt is not { } sent || r.FinishedAt is not { } finished) return "-";
+        var span = finished - sent;
+        return span.TotalMinutes >= 1 ? $"{(int)span.TotalMinutes} min" : $"{Math.Max(0, (int)span.TotalSeconds)} s";
+    }
+
+    private void ScheduleRefresh()
+    {
+        var open = _runs.Any(r => !TestRunStatus.IsFinal(r.Status));
+        if (!open)
+        {
+            _refresh?.Dispose();
+            _refresh = null;
+            return;
+        }
+        _refresh ??= new Timer(_ => _ = InvokeAsync(RefreshRunsAsync), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
+    }
+
+    private async Task RefreshRunsAsync()
+    {
+        if (_busy || _tp is null) return;
+        try
+        {
+            _runs = await TestRuns.ListAsync(Id);
+            ScheduleRefresh();
+            StateHasChanged();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogWarning(ex, "Refreshing the runs of test pipeline {TestPipelineId} failed.", Id);
+        }
+    }
+
+    public void Dispose() => _refresh?.Dispose();
 
     private Task ToggleDisabledAsync() => ActAsync(() => TestPipelines.SetDisabledAsync(Id, _tp!.DisabledAt is null));
 
@@ -166,7 +311,7 @@
         {
             _error = string.Join(" ", ex.Errors.Values);
         }
-        catch (ProjectAccessDeniedException ex)
+        catch (Exception ex) when (ex is ProjectAccessDeniedException or UnauthorizedAccessException)
         {
             _error = ex.Message;
         }

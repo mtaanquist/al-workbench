@@ -1,0 +1,9 @@
+.tr-log { max-height: 480px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0; }
+
+.tr-message {
+    margin: var(--space-1) 0 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+}

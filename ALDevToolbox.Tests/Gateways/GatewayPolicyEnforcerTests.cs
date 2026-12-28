@@ -234,7 +234,8 @@ public sealed class GatewayPolicyEnforcerTests
     [Fact]
     public void Each_verb_runs_with_its_permission()
     {
-        foreach (var verb in Enum.GetValues<GatewayVerb>())
+        // A test run names no tier and needs [test_host] instead; RunTestsVerbTests covers it.
+        foreach (var verb in Enum.GetValues<GatewayVerb>().Where(v => v != GatewayVerb.RunTests))
         {
             Check(Command(verb, "CRONUS-BC01", "BC140", more: WithApps(("CRONUS Partner", null))))
                 .Should().Be(PolicyDecision.Allow, verb.ToString());

@@ -191,6 +191,7 @@ As built (#1361), in `Services/Gateways/GatewayCommandService.cs`:
 | `restart-group` | Stop and start the tiers of one database (local service control or remote, below) | #1368, #1371 |
 | `restart-instance`, `stop-instance`, `start-instance` | One tier | #1371 |
 | `import-licence` | `Import-NAVServerLicense`, then the restart group | #1369 |
+| `run-tests` | Docker and `al runtests`, no service tier: a fresh Business Central container per run (`test-pipelines.md`) | v14 test pipelines |
 
 **Files.** A command that needs files (an `.app`, a licence) names them by file id with their
 SHA-256. The gateway downloads them from `GET /gateway/commands/{id}/files/{fileId}`, which checks
@@ -451,6 +452,7 @@ came with it. What each verb needs:
 | `import-licence` | Sent to the `publish_on` tier of a database with a `licence_target`: `licence` there (and the tenant for `Tenant`), `restart` on every tier of the group |
 | `restart-group` | `service_control` on every tier of the group |
 | `restart-instance`, `stop-instance`, `start-instance` | `service_control` on the tier |
+| `run-tests` | A `[test_host]` section, and no tier named. It touches no service tier, so the tier permissions, change hours and production rules do not apply |
 
 Then, for every change: refused when any tier it touches is `production` and an AI assistant asked
 ("AI assistants cannot change on-premises production"), and refused outside any touched tier's
