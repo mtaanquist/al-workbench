@@ -439,6 +439,25 @@ public sealed class GatewayRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Test_runs_run_beside_each_other_and_beside_other_commands()
+    {
+        var started = 0;
+        var bothStarted = new TaskCompletionSource();
+        _executor.Run = async (context, ct) =>
+        {
+            if (context.Command.Verb == GatewayVerb.RunTests && Interlocked.Increment(ref started) == 2) bothStarted.TrySetResult();
+            if (context.Command.Verb == GatewayVerb.RunTests) await bothStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            return GatewayCommandOutcome.Success();
+        };
+        Serve([Command(21) with { Verb = GatewayVerb.RunTests }, Command(22) with { Verb = GatewayVerb.RunTests }, Command(23)]);
+
+        await RunAsync();
+
+        Results().Select(r => (r.Id, r.Result.Succeeded)).Should().BeEquivalentTo([(21L, true), (22L, true), (23L, true)],
+            "a long test run must not hold up the next test run or a quick command");
+    }
+
+    [Fact]
     public async Task The_default_executor_fails_every_command_as_not_supported_yet()
     {
         var runner = new GatewayRunner(_workbench.Client(), _settings, _keys, _runOnce, new NotSupportedCommandExecutor(), _policy, _clock, _log,

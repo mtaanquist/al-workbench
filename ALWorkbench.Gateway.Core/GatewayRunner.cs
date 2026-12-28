@@ -82,6 +82,13 @@ public sealed class GatewayRunner
 
     private readonly Lock _lock = new();
     private readonly HashSet<long> _running = [];
+
+    /// <summary>
+    /// Test runs in progress. They run beside the loop's one command, because a run keeps a
+    /// container busy for many minutes and touches no service tier; how many run at once is
+    /// the test host's own limit, which the verb enforces, and AL Workbench sends no more.
+    /// </summary>
+    private readonly List<Task> _sideCommands = [];
     private readonly List<long> _interrupted = [];
     private bool? _approved;
     private string _fingerprint = string.Empty;
@@ -189,6 +196,7 @@ public sealed class GatewayRunner
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
+                ReapSideCommands();
                 try
                 {
                     if (UntilHeartbeat() <= TimeSpan.Zero)
@@ -249,7 +257,11 @@ public sealed class GatewayRunner
                     var command = await client.NextCommandAsync(ct).ConfigureAwait(false);
                     var receivedAt = _clock.Timestamp();
                     Reached(backoff);
-                    if (command is not null)
+                    if (command is not null && command.Verb == GatewayVerb.RunTests)
+                    {
+                        _sideCommands.Add(HandleCommandAsync(client, command, receivedAt, commandStop.Token));
+                    }
+                    else if (command is not null)
                     {
                         running = HandleCommandAsync(client, command, receivedAt, commandStop.Token);
                     }
@@ -293,6 +305,22 @@ public sealed class GatewayRunner
         finally
         {
             await commandStop.CancelAsync().ConfigureAwait(false);
+            foreach (var side in _sideCommands)
+            {
+                try
+                {
+                    await side.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected while stopping.
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "A command ended with an unexpected error in the gateway.");
+                }
+            }
+            _sideCommands.Clear();
             if (running is not null)
             {
                 // A command cut short stays "started, not finished" in the run-once
@@ -310,6 +338,23 @@ public sealed class GatewayRunner
                 {
                     _logger.LogError(ex, "A command ended with an unexpected error in the gateway.");
                 }
+            }
+        }
+    }
+
+    /// <summary>Forgets test runs that have ended, logging any that ended with an error the run itself did not catch.</summary>
+    private void ReapSideCommands()
+    {
+        for (var i = _sideCommands.Count - 1; i >= 0; i--)
+        {
+            var side = _sideCommands[i];
+            if (!side.IsCompleted) continue;
+            _sideCommands.RemoveAt(i);
+            if (side.Exception is { } ex)
+            {
+                // As for the loop's own command: it stays "started, not finished" and AL
+                // Workbench fails it once heartbeats stop listing it.
+                _logger.LogError(ex.GetBaseException(), "A command ended with an unexpected error in the gateway.");
             }
         }
     }
@@ -510,7 +555,7 @@ public sealed class GatewayRunner
             _runOnce.MarkFinished(command.Id);
             // Whatever the verb did, the tiers may look different now: read them
             // again before the next poll. A refresh has just read them.
-            if (command.Verb != GatewayVerb.RefreshInventory) RequestInventory();
+            if (command.Verb is not (GatewayVerb.RefreshInventory or GatewayVerb.RunTests)) RequestInventory();
         }
         finally
         {

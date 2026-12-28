@@ -122,6 +122,40 @@ public static class AppFile
         return info with { HasSignature = hasSignature, PackageId = info.PackageId == Guid.Empty ? packageId : info.PackageId };
     }
 
+    /// <summary>
+    /// Opens the package of an unencrypted, non-Ready2Run <c>.app</c> and hands its ZIP to
+    /// <paramref name="read"/>. For readers that need more of the package than the
+    /// manifest's identity (a test run's dependencies and test codeunits).
+    /// </summary>
+    internal static T ReadPackage<T>(Stream stream, Func<ZipArchive, T> read)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(read);
+        var header = new byte[HeaderLength];
+        stream.Position = 0;
+        if (stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) < HeaderLength
+            || !header.AsSpan(0, 4).SequenceEqual(Magic) || !header.AsSpan(36, 4).SequenceEqual(Magic))
+        {
+            throw new AppFileException("It is not a Business Central .app file: it does not start with the NAVX header.");
+        }
+        var headerLength = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4, 4));
+        var contentLength = BinaryPrimitives.ReadInt64LittleEndian(header.AsSpan(28, 8));
+        if (headerLength < HeaderLength || headerLength > 4096 || contentLength <= 0 || contentLength > stream.Length - headerLength)
+        {
+            throw new AppFileException("It is not a Business Central .app file the gateway can read: its header does not match its length. The file may be damaged.");
+        }
+        try
+        {
+            using var package = new WindowStream(stream, headerLength, contentLength);
+            using var archive = new ZipArchive(package, ZipArchiveMode.Read, leaveOpen: true);
+            return read(archive);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new AppFileException($"Its package could not be opened: {ex.Message}");
+        }
+    }
+
     private static AppFileInfo ReadManifest(ZipArchive archive, bool nested)
     {
         var manifest = Entry(archive, "NavxManifest.xml");

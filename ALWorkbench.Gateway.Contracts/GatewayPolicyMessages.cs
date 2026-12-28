@@ -63,6 +63,29 @@ public sealed record GatewayPolicyReport
     /// </summary>
     [JsonPropertyName("timeZone")]
     public string? TimeZone { get; init; }
+
+    /// <summary>
+    /// The file's <c>[test_host]</c> section: this gateway runs tests in Business Central
+    /// containers. Null when the file has none, and from an older gateway.
+    /// </summary>
+    [JsonPropertyName("testHost")]
+    public GatewayPolicyTestHost? TestHost { get; init; }
+}
+
+/// <summary>A gateway's <c>[test_host]</c> section as it reports it.</summary>
+public sealed record GatewayPolicyTestHost
+{
+    /// <summary>The most test containers the gateway runs at once.</summary>
+    [JsonPropertyName("containers")]
+    public int Containers { get; init; } = 1;
+
+    /// <summary>The Business Central image each container starts from.</summary>
+    [JsonPropertyName("image")]
+    public string Image { get; init; } = string.Empty;
+
+    /// <summary>The memory each container may use, as Docker reads it, e.g. <c>8G</c>.</summary>
+    [JsonPropertyName("memory")]
+    public string Memory { get; init; } = string.Empty;
 }
 
 /// <summary>The values of <see cref="GatewayPolicyReport.State"/>.</summary>

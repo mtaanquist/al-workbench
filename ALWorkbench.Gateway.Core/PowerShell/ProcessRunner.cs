@@ -12,6 +12,15 @@ public sealed record ProcessSpec(string FileName, IReadOnlyList<string> Argument
 {
     /// <summary>Called with each line of standard output as it arrives, for live progress.</summary>
     public Action<string>? OnOutputLine { get; init; }
+
+    /// <summary>
+    /// Environment variables set for the child on top of the gateway's own, for values that
+    /// must not appear on its command line (a password).
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Environment { get; init; }
+
+    /// <summary>The child's working folder; null keeps the gateway's.</summary>
+    public string? WorkingDirectory { get; init; }
 }
 
 /// <summary>How a child process ended.</summary>
@@ -84,6 +93,8 @@ public sealed class SystemProcessRunner : IProcessRunner
             StandardInputEncoding = new UTF8Encoding(false),
         };
         foreach (var argument in spec.Arguments) start.ArgumentList.Add(argument);
+        foreach (var (name, value) in spec.Environment ?? new Dictionary<string, string>()) start.Environment[name] = value;
+        if (spec.WorkingDirectory is not null) start.WorkingDirectory = spec.WorkingDirectory;
 
         using var process = new Process { StartInfo = start };
         process.Start();

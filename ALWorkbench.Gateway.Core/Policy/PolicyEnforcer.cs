@@ -214,6 +214,7 @@ public sealed record PolicyRequest(
 /// <item><c>restart-group</c>: <c>service_control</c> on every tier of the group.</item>
 /// <item><c>restart-instance</c>, <c>stop-instance</c>, <c>start-instance</c>:
 /// <c>service_control</c> on the tier.</item>
+/// <item><c>run-tests</c>: a <c>[test_host]</c> section, and no tier named.</item>
 /// </list>
 /// <para>Every change is then refused when any tier it touches is production and an AI
 /// assistant asked for it, or when it is outside a touched tier's <c>change_hours</c>.</para>
@@ -238,6 +239,19 @@ public static class PolicyEnforcer
             var read = policy.Find(request.Target);
             if (read is null) return NotListed(request.Target);
             return Need(read, PolicyPermission.Inventory) ?? PolicyDecision.Allow;
+        }
+
+        if (request.Verb == GatewayVerb.RunTests)
+        {
+            // A test run touches no service tier: it starts its own container and removes
+            // it. The file only has to make this machine a test host.
+            if (request.Target is not null)
+            {
+                return PolicyDecision.Refuse("A test run is not for a service tier, but the command names one, so the gateway does not run it.");
+            }
+            return policy.TestHost is null
+                ? PolicyDecision.Refuse($"Not allowed by {Settings}: this gateway is not a test host. Add a [test_host] section to gateway.toml to let it run tests.")
+                : PolicyDecision.Allow;
         }
 
         if (request.Target is null)

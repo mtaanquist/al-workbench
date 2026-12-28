@@ -7,6 +7,7 @@ using ALWorkbench.Gateway.Core.Policy;
 using ALWorkbench.Gateway.Core.PowerShell;
 using ALWorkbench.Gateway.Core.PublishInstall;
 using ALWorkbench.Gateway.Core.RestartGroup;
+using ALWorkbench.Gateway.Core.TestRuns;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -73,6 +74,17 @@ internal sealed class GatewayWorker : BackgroundService
         // to start them, so a stop or crash in between is put right on the next start.
         var restarts = new RestartGroupRunner(powerShell, Environment.MachineName, ledger: runOnce);
         var scripts = new CustomerScripts(powerShell, fileAccess);
+        // Test runs (#1027): each in a fresh Business Central container, only when
+        // gateway.toml has a [test_host] section.
+        var processes = new SystemProcessRunner(new JobObjectContainment());
+        var testRuns = new RunTestsVerb(
+            policy,
+            new DockerContainerHost(processes),
+            new NuGetAlToolSource(http, Path.Combine(_folder.StateFolder, "altool")),
+            new DotnetAlTestRunner(processes),
+            clock,
+            _logger,
+            _folder.WorkFolder);
         var verbs = new VerbExecutors(new Dictionary<ALWorkbench.Gateway.Contracts.GatewayVerb, ICommandExecutor>
         {
             [ALWorkbench.Gateway.Contracts.GatewayVerb.PublishInstall] = new PublishInstallVerb(policy, powerShell, locator, Environment.MachineName, restarts, scripts),
@@ -82,6 +94,7 @@ internal sealed class GatewayWorker : BackgroundService
             [ALWorkbench.Gateway.Contracts.GatewayVerb.RestartInstance] = new ServiceTierVerb(policy, restarts),
             [ALWorkbench.Gateway.Contracts.GatewayVerb.StopInstance] = new ServiceTierVerb(policy, restarts),
             [ALWorkbench.Gateway.Contracts.GatewayVerb.StartInstance] = new ServiceTierVerb(policy, restarts),
+            [ALWorkbench.Gateway.Contracts.GatewayVerb.RunTests] = testRuns,
         });
         var runner = new GatewayRunner(
             http,
@@ -95,7 +108,26 @@ internal sealed class GatewayWorker : BackgroundService
             new GatewayRunnerOptions(_folder.WorkFolder, Environment.MachineName, GatewayHttp.ProgramVersion),
             inventory: new GatewayInventory(new PowerShellInventoryReader(powerShell, locator, Environment.MachineName)),
             recovery: new StoppedTierRecovery(restarts, runOnce, _logger));
-        return await runner.RunAsync(stoppingToken).ConfigureAwait(false);
+        // Test containers left by a run that a restart or a crash cut off: removed now
+        // and every hour, on a test host only.
+        using var cleanUpStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var cleanUp = testRuns.RunCleanUpAsync(cleanUpStop.Token);
+        try
+        {
+            return await runner.RunAsync(stoppingToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await cleanUpStop.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await cleanUp.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Stopping.
+            }
+        }
     }
 
     /// <summary>
