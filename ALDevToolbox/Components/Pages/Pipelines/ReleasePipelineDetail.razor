@@ -696,6 +696,10 @@
                                                             <span class="rp-app__line">
                                                                 <span class="rp-app__name" title="@(a.OperationId is { } op ? $"Business Central operation {op}" : null)">@a.AppName</span>
                                                                 <span class="rp-app__ver u-num">@AppVersionText(a)</span>
+                                                                @if (a.IsSharedExtension)
+                                                                {
+                                                                    <StatusPill Tone="muted"><span>Shared extension</span></StatusPill>
+                                                                }
                                                             </span>
                                                             @if (message is not null)
                                                             {

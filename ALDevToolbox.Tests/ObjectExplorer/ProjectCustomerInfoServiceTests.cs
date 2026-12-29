@@ -127,6 +127,24 @@ public sealed class ProjectCustomerInfoServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_shared_extension_cannot_be_given_a_hosting()
+    {
+        var id = await SeedAsync(name: "SharePoint Site Connector");
+        await using (var seed = _db.NewContext())
+        {
+            await seed.OeProjects.Where(p => p.Id == id)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Kind, ProjectKind.SharedExtension));
+        }
+
+        await using var ctx = _db.NewContext();
+        var act = () => Svc(ctx).SaveBasicsAsync(id, Input(ProjectHostingType.CustomerHardware));
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("HostingType");
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).HostingType
+            .Should().BeNull("on-premises would let it link service tiers and gain environments");
+    }
+
+    [Fact]
     public async Task A_solution_business_central_online_reports_environments_for_cannot_be_on_premises()
     {
         var id = await SeedAsync(tenantId: Guid.NewGuid(), withEnvironment: true);

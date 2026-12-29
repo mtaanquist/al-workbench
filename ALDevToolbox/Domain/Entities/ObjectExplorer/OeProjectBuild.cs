@@ -203,6 +203,9 @@ public class OeProjectBuild
     public ICollection<OeProjectBuildCommit> Changelog { get; set; } = new List<OeProjectBuildCommit>();
     public ICollection<OeProjectBuildArtifact> Artifacts { get; set; } = new List<OeProjectBuildArtifact>();
     public ICollection<OeProjectBuildTestApp> TestApps { get; set; } = new List<OeProjectBuildTestApp>();
+
+    /// <summary>Shared extensions from other solutions this build compiled against (<see cref="OeProjectBuildDependency"/>).</summary>
+    public ICollection<OeProjectBuildDependency> Dependencies { get; set; } = new List<OeProjectBuildDependency>();
     public ICollection<OeProjectBuildLog> Logs { get; set; } = new List<OeProjectBuildLog>();
     public ICollection<OeProjectBuildDiagnostic> Diagnostics { get; set; } = new List<OeProjectBuildDiagnostic>();
 

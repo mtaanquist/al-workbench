@@ -283,7 +283,9 @@ public sealed class RunTestsVerbTests : IDisposable
         var first = verb.ExecuteAsync(Context(RunTestsCommand(50)), CancellationToken.None);
         var secondContext = Context(RunTestsCommand(51));
         var second = verb.ExecuteAsync(secondContext, CancellationToken.None);
-        await WaitUntil(() => secondContext.Lines.Any(l => l.Contains("Waiting for a free test container", StringComparison.Ordinal)));
+        // Wait for both: the waiting line can come before the first run has reached docker run.
+        await WaitUntil(() => secondContext.Lines.Any(l => l.Contains("Waiting for a free test container", StringComparison.Ordinal))
+            && docker.Started.Count > 0);
 
         docker.Started.Should().ContainSingle("the second run waits while the first holds the only container");
         release.SetResult();

@@ -25,6 +25,8 @@ internal sealed class ProjectDeliveryResultConfiguration : IEntityTypeConfigurat
         entity.Property(e => e.FinishedAt).HasColumnName("finished_at");
         entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
         entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
+        entity.Property(e => e.SharedArtifactId).HasColumnName("shared_artifact_id");
+        entity.Property(e => e.IsSharedExtension).HasColumnName("is_shared_extension").IsRequired().HasDefaultValue(false);
 
         entity.HasOne(e => e.Organization)
             .WithMany()
@@ -36,6 +38,15 @@ internal sealed class ProjectDeliveryResultConfiguration : IEntityTypeConfigurat
             .WithMany(d => d.Results)
             .HasForeignKey(e => e.ProjectDeliveryId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        // A shared extension's build can be removed while a delivery still lists it;
+        // the row keeps its name and version and only loses what it would send.
+        entity.HasOne(e => e.SharedArtifact)
+            .WithMany()
+            .HasForeignKey(e => e.SharedArtifactId)
+            .OnDelete(DeleteBehavior.SetNull);
+        entity.HasIndex(e => e.SharedArtifactId)
+            .HasDatabaseName("ix_oe_project_delivery_results_shared_artifact");
 
         entity.HasIndex(e => new { e.ProjectDeliveryId, e.Ordering })
             .HasDatabaseName("ix_oe_project_delivery_results_delivery_order");

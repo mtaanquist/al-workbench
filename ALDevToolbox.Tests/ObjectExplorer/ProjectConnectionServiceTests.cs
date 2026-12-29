@@ -378,6 +378,23 @@ public sealed class ProjectConnectionServiceTests : IDisposable
     private BcConnectionInput ValidConnection(string secret = "s3cr3t") =>
         new(Guid.NewGuid(), "11111111-2222-3333-4444-555555555555", secret, DateTime.UtcNow.AddYears(1), "Europe/Copenhagen");
 
+    [Fact]
+    public async Task A_shared_extension_cannot_be_connected_to_Business_Central()
+    {
+        var id = await SeedProjectAsync("SharePoint Site Connector");
+        await using (var seed = _db.NewContext())
+        {
+            await seed.OeProjects.Where(p => p.Id == id)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Kind, ProjectKind.SharedExtension));
+        }
+
+        await using var ctx = _db.NewContext();
+        var act = () => Svc(ctx, TokenOk()).SaveConnectionAsync(id, ValidConnection());
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("BcTenantId");
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).BcTenantId.Should().BeNull();
+    }
+
     // ── Secret handling ───────────────────────────────────────────────────
 
     [Fact]

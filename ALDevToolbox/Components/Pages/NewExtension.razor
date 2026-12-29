@@ -6,6 +6,7 @@
 @inject ApplicationVersionService Versions
 @inject WorkspaceConfigService Configs
 @inject OrganizationConfigService OrgConfig
+@inject ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService SharedExtensions
 @inject ILogger<NewExtension> Logger
 @inject GenerationService Gen
 @inject GitHubRepositoryService GitHubRepos
@@ -1003,6 +1004,9 @@
         await FolderTree.HydrateModuleExtensionFolderTreeAsync(modules, pathsOnly: true);
         var applicationVersions = await Versions.GetActiveAsync(includeDeprecated: false);
         var orgConfig = await OrgConfig.GetCurrentAsync();
+        // Shared extensions are offered beside the catalogue, as dependencies only (#1872).
+        var withShared = ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionApp.WithCatalogue(
+            catalog, await SharedExtensions.ListAvailableAsync());
         // Prefer the per-org default template; fall back to the first row so
         // a fresh organisation without a default still gets a sensible
         // initial selection.
@@ -1011,7 +1015,7 @@
         // No await past this point: everything below runs before the renderer
         // gets another look at the component.
         _templates = templates;
-        _catalog = catalog;
+        _catalog = withShared;
         _modules = modules;
         _applicationVersions = applicationVersions;
         _orgConfig = orgConfig;

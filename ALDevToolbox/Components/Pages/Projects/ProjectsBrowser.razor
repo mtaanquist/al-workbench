@@ -219,7 +219,8 @@
     protected override async Task OnInitializedAsync()
     {
         _search = Http.HttpContext?.Request.Query["q"].ToString().Trim() ?? string.Empty;
-        var all = await Artifacts.ListProjectsAsync();
+        // Shared extensions are listed on Repositories, not among the customers (#1870).
+        var all = (await Artifacts.ListProjectsAsync()).Where(r => r.Kind == ProjectKind.Customer).ToList();
         _totalCount = all.Count;
         // One read for both the total and the rows: the search narrows in memory (#1263).
         _rows = string.IsNullOrEmpty(_search) ? all : all.Where(r => ArtifactService.MatchesSearch(r, _search)).ToList();

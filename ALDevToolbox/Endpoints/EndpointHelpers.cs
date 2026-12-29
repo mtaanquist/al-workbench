@@ -447,6 +447,7 @@ internal static class EndpointHelpers
             "IdRangeTo" => "Last object ID",
             "TemplateKey" => "Template",
             "SelectedModuleKeys" => "Modules",
+            "SharedExtensionAppIds" => "Shared extensions",
             "Dependencies" => "Dependencies",
             "TenantId" => "Tenant ID",
             _ => key,

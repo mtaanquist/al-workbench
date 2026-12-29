@@ -296,7 +296,7 @@ public static partial class LicenceRangeCheck
             .ToListAsync(ct);
         if (environments.Count == 0) return [];
 
-        var objects = new BuildObjects(db, buildId, build.ReleaseId);
+        var objects = new BuildObjects(db, buildId, build.ReleaseId, []);
         var checks = new List<LicenceCheck>();
         foreach (var id in environments)
         {
@@ -310,13 +310,18 @@ public static partial class LicenceRangeCheck
     /// The build's objects against one environment's licence, for a deployment to it.
     /// Null when the environment is not on-premises (online is never checked) or not there.
     /// </summary>
-    public static async Task<LicenceCheck?> ForDeploymentAsync(AppDbContext db, int environmentId, int buildId, DateTime now, CancellationToken ct)
+    /// <remarks>
+    /// <paramref name="sharedArtifactIds"/> are the shared extensions the deployment installs
+    /// ahead of the build's apps (#1871): their objects are checked too, read from their files.
+    /// </remarks>
+    public static async Task<LicenceCheck?> ForDeploymentAsync(AppDbContext db, int environmentId, int buildId, DateTime now, CancellationToken ct,
+        IReadOnlyList<int>? sharedArtifactIds = null)
     {
         var releaseId = await db.OeProjectBuilds.AsNoTracking()
             .Where(b => b.Id == buildId)
             .Select(b => b.ReleaseId)
             .FirstOrDefaultAsync(ct);
-        return await CheckAsync(db, environmentId, new BuildObjects(db, buildId, releaseId), now, ct);
+        return await CheckAsync(db, environmentId, new BuildObjects(db, buildId, releaseId, sharedArtifactIds ?? []), now, ct);
     }
 
     private static async Task<LicenceCheck?> CheckAsync(
@@ -410,13 +415,15 @@ public static partial class LicenceRangeCheck
         private readonly AppDbContext _db;
         private readonly int _buildId;
         private readonly int? _releaseId;
+        private readonly IReadOnlyList<int> _sharedArtifactIds;
         private ObjectsRead? _read;
 
-        public BuildObjects(AppDbContext db, int buildId, int? releaseId)
+        public BuildObjects(AppDbContext db, int buildId, int? releaseId, IReadOnlyList<int> sharedArtifactIds)
         {
             _db = db;
             _buildId = buildId;
             _releaseId = releaseId;
+            _sharedArtifactIds = sharedArtifactIds;
         }
 
         public async Task<ObjectsRead> GetAsync(bool withEnums, CancellationToken ct)
@@ -429,6 +436,14 @@ public static partial class LicenceRangeCheck
 
         private async Task<ObjectsRead> ReadAsync(bool withEnums, CancellationToken ct)
         {
+            var own = await ReadOwnAsync(withEnums, ct);
+            if (own.Problem is not null || _sharedArtifactIds.Count == 0) return own;
+            var shared = await ReadFilesAsync(_sharedArtifactIds, withEnums, ct);
+            return shared.Problem is not null ? shared : own with { Objects = [.. own.Objects, .. shared.Objects] };
+        }
+
+        private async Task<ObjectsRead> ReadOwnAsync(bool withEnums, CancellationToken ct)
+        {
             var kinds = withEnums ? KindsOrder : FullKinds;
             if (_releaseId is { } release
                 && await _db.OeModules.AsNoTracking().AnyAsync(m => m.ReleaseId == release, ct))
@@ -440,14 +455,25 @@ public static partial class LicenceRangeCheck
                 return new ObjectsRead(indexed, null, withEnums);
             }
 
-            var files = await _db.OeProjectBuildArtifacts.AsNoTracking()
+            var ids = await _db.OeProjectBuildArtifacts.AsNoTracking()
                 .Where(a => a.ProjectBuildId == _buildId)
+                .OrderBy(a => a.Id)
+                .Select(a => a.Id)
+                .ToListAsync(ct);
+            if (ids.Count == 0)
+                return new ObjectsRead([], "This build has no app files to compare with the licence.", withEnums);
+            return await ReadFilesAsync(ids, withEnums, ct);
+        }
+
+        /// <summary>The objects in the given app files, read one file at a time.</summary>
+        private async Task<ObjectsRead> ReadFilesAsync(IReadOnlyList<int> artifactIds, bool withEnums, CancellationToken ct)
+        {
+            var kinds = withEnums ? KindsOrder : FullKinds;
+            var files = await _db.OeProjectBuildArtifacts.AsNoTracking()
+                .Where(a => artifactIds.Contains(a.Id))
                 .OrderBy(a => a.Id)
                 .Select(a => new { a.Id, a.FileName })
                 .ToListAsync(ct);
-            if (files.Count == 0)
-                return new ObjectsRead([], "This build has no app files to compare with the licence.", withEnums);
-
             var objects = new List<LicensedObject>();
             foreach (var file in files)
             {

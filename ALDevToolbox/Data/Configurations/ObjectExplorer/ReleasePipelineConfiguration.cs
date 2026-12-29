@@ -34,6 +34,7 @@ internal sealed class ReleasePipelineConfiguration : IEntityTypeConfiguration<Oe
         // No HasDefaultValue: a bool defaulting to true in the model would never write false.
         // The migration gives existing rows true, the entity's own default does the rest.
         entity.Property(e => e.UnpublishPrevious).HasColumnName("unpublish_previous").IsRequired();
+        entity.Property(e => e.InstallSharedExtensions).HasColumnName("install_shared_extensions").IsRequired().HasDefaultValue(true);
         entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
         entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
         entity.Property(e => e.DisabledAt).HasColumnName("disabled_at");

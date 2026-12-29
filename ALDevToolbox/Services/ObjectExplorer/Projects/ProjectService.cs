@@ -124,6 +124,8 @@ public sealed class ProjectService
         var query = _db.OeProjects
             .AsNoTracking()
             .Where(p => p.DeletedAt == null)
+            // Picking a solution here picks a customer; a shared extension is not one (#1870).
+            .Where(p => p.Kind == ProjectKind.Customer)
             .Where(ProjectAccess.VisibleProjectPredicate(snapshot));
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -216,6 +218,17 @@ public sealed class ProjectService
         {
             throw Validation("HostingType", "Choose who hosts the solution.");
         }
+        if (!Enum.IsDefined(input.Kind))
+        {
+            throw Validation("Kind", "Choose whether this is a customer or a shared extension.");
+        }
+        var shared = input.Kind == ProjectKind.SharedExtension;
+        // Other solutions' builds only take a dependency from a Public or Read-only
+        // solution, so a Private shared extension would be one nobody could use.
+        if (shared && access?.Visibility == ProjectVisibility.Private)
+        {
+            throw Validation("Visibility", SharedExtensionPrivateMessage);
+        }
 
         var (name, shortName, country, repos, slug) = await ValidateAsync(input, existingId: null, orgId, ct);
         await EnsureRepositoriesUnclaimedAsync(repos, projectId: null, existing: null, ct);
@@ -240,7 +253,9 @@ public sealed class ProjectService
             // Microsoft's cloud is what an unset value already means, and the form offers it
             // as the default: stored as unset, so the Customer tab still shows its first-run
             // state instead of a hosting nobody typed in.
-            HostingType = input.HostingType == ProjectHostingType.MicrosoftCloud ? null : input.HostingType,
+            // A shared extension has no Business Central of its own to host.
+            HostingType = shared || input.HostingType == ProjectHostingType.MicrosoftCloud ? null : input.HostingType,
+            Kind = input.Kind,
             // The creator owns the project: they (or an org Admin) manage repos,
             // settings, builds, and deletion. See .design/artifacts.md.
             CreatedByUserId = _orgContext.CurrentUserId,
@@ -978,13 +993,17 @@ public sealed class ProjectService
         // before the locks below, so a refused caller never queues behind a writer.
         var ownerId = await _db.OeProjects.AsNoTracking()
             .Where(p => p.Id == projectId && p.DeletedAt == null)
-            .Select(p => new { p.CreatedByUserId })
+            .Select(p => new { p.CreatedByUserId, p.Kind })
             .FirstOrDefaultAsync(ct)
             ?? throw Validation("Visibility", "This solution no longer exists.");
         if (!await _access.CanDeleteAsync(ownerId.CreatedByUserId, ct))
         {
             throw new ProjectAccessDeniedException(
                 "Only the solution's owner or an organisation admin can change who may see it.");
+        }
+        if (ownerId.Kind == ProjectKind.SharedExtension && visibility == ProjectVisibility.Private)
+        {
+            throw Validation("Visibility", SharedExtensionPrivateMessage);
         }
 
         // A team delete checks "is it the only team" and then deletes; without a lock it
@@ -1043,6 +1062,9 @@ public sealed class ProjectService
         _logger.LogInformation("Set project {ProjectId} visibility to {Visibility} with {TeamCount} team(s).",
             projectId, visibility, wanted.Count);
     }
+
+    private const string SharedExtensionPrivateMessage =
+        "A shared extension can't be private: other solutions could not build against it. Choose public or read-only.";
 
     /// <summary>
     /// The invariant, in one place so creating a solution and re-levelling one cannot
@@ -1552,7 +1574,8 @@ public sealed record ProjectInput(
     IReadOnlyList<ProjectRepositoryInput> Repositories,
     string? Slug = null,
     bool? AutoUpdatePullRequests = null,
-    ProjectHostingType? HostingType = null);
+    ProjectHostingType? HostingType = null,
+    ProjectKind Kind = ProjectKind.Customer);
 
 /// <summary>
 /// One solution as the generator's Solution picker sees it: what it searches on

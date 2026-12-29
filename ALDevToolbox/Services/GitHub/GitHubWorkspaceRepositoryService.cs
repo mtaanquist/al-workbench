@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
+using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.Tools;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.Generation;
@@ -370,7 +371,7 @@ public sealed class GitHubWorkspaceRepositoryService
     /// </summary>
     internal async Task<GitHubWorkspaceRepository> CreateAndFillAsync(
         RepositoryCreationGate gate, ProjectPlan plan, bool isPrivate, int? solutionId, bool addPipelines,
-        RepositoryFill fill, CancellationToken ct)
+        RepositoryFill fill, CancellationToken ct, ProjectKind kind = ProjectKind.Customer)
     {
         var token = await _github.GetInstallationTokenAsync(gate.InstallationId, ct);
         var created = await _github.CreateOrganizationRepositoryAsync(
@@ -401,7 +402,7 @@ public sealed class GitHubWorkspaceRepositoryService
         // ordering exists to avoid. Skipped entirely when the organisation does
         // not use Solutions.
         var solution = gate.SolutionsEnabled
-            ? await RegisterSolutionAsync(plan, repository, solutionId, ct)
+            ? await RegisterSolutionAsync(plan, repository, solutionId, kind, ct)
             : default((int? Id, string? Name, bool Created, string? Warning));
         var pipelines = addPipelines && solution.Id is { } registeredOn && headSha is not null
             ? await CreateBuildPipelinesAsync(
@@ -580,7 +581,7 @@ public sealed class GitHubWorkspaceRepositoryService
     /// row a person typing the repository in by hand would have produced.</para>
     /// </summary>
     private async Task<(int? Id, string? Name, bool Created, string? Warning)> RegisterSolutionAsync(
-        ProjectPlan plan, GitHubRepositorySummary repository, int? solutionId, CancellationToken ct)
+        ProjectPlan plan, GitHubRepositorySummary repository, int? solutionId, ProjectKind kind, CancellationToken ct)
     {
         var row = new ProjectRepositoryInput(
             RepositoryProvider.GitHub, repository.CloneUrl, repository.Name);
@@ -598,7 +599,8 @@ public sealed class GitHubWorkspaceRepositoryService
                 name,
                 string.IsNullOrWhiteSpace(plan.ShortName) ? null : plan.ShortName!.Trim(),
                 await DefaultCountryAsync(ct),
-                [row]), ct);
+                [row],
+                Kind: kind), ct);
             return (created, name, true, null);
         }
         catch (Exception ex)

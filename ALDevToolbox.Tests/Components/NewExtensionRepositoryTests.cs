@@ -61,6 +61,8 @@ public sealed class NewExtensionRepositoryTests : IDisposable
         _ctx.Services.AddScoped<TemplateService>();
         _ctx.Services.AddScoped<ApplicationVersionService>();
         _ctx.Services.AddScoped<OrganizationConfigService>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.ProjectAccess>();
+        _ctx.Services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionService>();
         _ctx.Services.AddScoped<WorkspaceConfigService>();
         _ctx.Services.AddSingleton<ALDevToolbox.Services.Generation.MustacheRenderer>();
         _ctx.Services.AddScoped<ALDevToolbox.Services.Generation.WorkspaceZipBuilder>();

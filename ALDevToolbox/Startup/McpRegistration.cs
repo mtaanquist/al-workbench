@@ -26,6 +26,7 @@ public static class McpRegistration
         // is read by a later browser request - so one instance for the process.
         services.AddSingleton<ALDevToolbox.Services.Mcp.GeneratedDownloadStore>();
         services.AddScoped<ALDevToolbox.Services.Mcp.Tools.WorkspaceTools>();
+        services.AddScoped<ALDevToolbox.Services.Mcp.Tools.SharedExtensionTools>();
         services.AddScoped<ALDevToolbox.Services.Mcp.Tools.CookbookTools>();
         services.AddScoped<ALDevToolbox.Services.Mcp.Tools.ObjectExplorerTools>();
         services.AddScoped<ALDevToolbox.Services.Mcp.Tools.ArtifactsTools>();

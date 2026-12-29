@@ -71,6 +71,26 @@ public sealed class ReleasePipelineServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_new_pipeline_installs_shared_extensions_unless_turned_off()
+    {
+        await using var ctx = _db.NewContext();
+        var projectId = await SeedProjectAsync(ctx);
+        var buildId = await SeedBuildPipelineAsync(ctx, projectId);
+        var envId = await SeedEnvironmentAsync(ctx, projectId, type: "Sandbox");
+        var svc = NewService(ctx);
+
+        var on = await svc.CreateReleasePipelineAsync(
+            new ReleasePipelineInput(projectId, "Rel on", buildId, envId, BcDeploymentSchedule.Immediate, BcSyncMode.Add));
+        var off = await svc.CreateReleasePipelineAsync(
+            new ReleasePipelineInput(projectId, "Rel off", buildId, envId, BcDeploymentSchedule.Immediate, BcSyncMode.Add,
+                InstallSharedExtensions: false));
+
+        await using var read = _db.NewContext();
+        (await read.OeReleasePipelines.SingleAsync(r => r.Id == on)).InstallSharedExtensions.Should().BeTrue();
+        (await read.OeReleasePipelines.SingleAsync(r => r.Id == off)).InstallSharedExtensions.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task A_new_pipeline_starts_disabled()
     {
         await using var ctx = _db.NewContext();

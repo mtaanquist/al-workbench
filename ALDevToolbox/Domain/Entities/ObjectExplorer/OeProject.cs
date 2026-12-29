@@ -89,6 +89,15 @@ public class OeProject
     public ProjectVisibility Visibility { get; set; } = ProjectVisibility.Public;
 
     /// <summary>
+    /// A customer's solution or a shared extension. Chosen when the solution is created
+    /// and not changed afterwards. See <see cref="ProjectKind"/>.
+    /// </summary>
+    public ProjectKind Kind { get; set; } = ProjectKind.Customer;
+
+    /// <summary>True for a shared extension, which has no customer, Business Central or deployments.</summary>
+    public bool IsSharedExtension => Kind == ProjectKind.SharedExtension;
+
+    /// <summary>
     /// The teams granted access to this project. Empty exactly when
     /// <see cref="Visibility"/> is <see cref="ProjectVisibility.Public"/>.
     /// </summary>

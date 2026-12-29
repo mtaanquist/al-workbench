@@ -68,3 +68,8 @@
         flex-direction: column;
     }
 }
+
+/* Shared extensions sit under the repositories as their own group (#1870); the
+   create action for them is the page's New shared extension. */
+.repos-shared { margin-top: var(--space-6); display: grid; gap: var(--space-3); }
+.repos-shared__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }

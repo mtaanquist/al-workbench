@@ -38,8 +38,8 @@
   <ItemGroup>
     <!-- Microsoft first-party, approved in #1362. Kept in step with the app's
          10.0.x packages. -->
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.12" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
