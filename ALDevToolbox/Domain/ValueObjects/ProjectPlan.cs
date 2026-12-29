@@ -50,7 +50,13 @@ public record ProjectPlan(
     /// Whether a test app is generated beside each extension (#1889). Off unless
     /// the person asks. See <c>.design/generation-engine.md</c>, "Test apps".
     /// </summary>
-    bool CreateTestApps = false
+    bool CreateTestApps = false,
+    /// <summary>
+    /// App ids of shared extensions to depend on (#1872), from the apps their newest builds
+    /// offer. Generation looks each one up and adds it to the workspace's base extension's
+    /// app.json; the code is never copied in. Null or empty for none.
+    /// </summary>
+    IReadOnlyList<string>? SharedExtensionAppIds = null
 )
 {
     /// <summary>

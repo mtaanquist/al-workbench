@@ -68,7 +68,8 @@ public sealed record MigrationPreview(
     MigrationOutcome? Outcome = null,
     string? Stage = null,
     Guid? MigratedBy = null,
-    IReadOnlyList<MigrationCompanion>? Companions = null)
+    IReadOnlyList<MigrationCompanion>? Companions = null,
+    bool SharedExtension = false)
 {
     /// <summary>
     /// The chosen repositories with no extension, each of which can get a
@@ -183,7 +184,8 @@ public sealed class RepositoryMigrationQueue : JobQueue<MigrationPreviewJob>
                 ShortName: job.Target.Plan.ShortName,
                 AddTemplateExtensions: job.Target.AddTemplateExtensions,
                 FolderNames: job.Target.FolderNames,
-                Create: job.Create);
+                Create: job.Create,
+                SharedExtension: job.Target.IsSharedExtension);
             _previews[job.Id] = preview;
             if (!TryWrite(job))
             {

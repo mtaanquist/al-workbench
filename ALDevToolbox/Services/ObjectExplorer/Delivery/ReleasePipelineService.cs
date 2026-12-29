@@ -128,6 +128,7 @@ public sealed class ReleasePipelineService
                 BuildPipelineDisabled = r.BuildPipeline != null && r.BuildPipeline.DisabledAt != null,
                 TargetIsOnPremises = r.ProjectEnvironment.Kind == OeEnvironmentKind.OnPremises,
                 UnpublishPrevious = r.UnpublishPrevious,
+                InstallSharedExtensions = r.InstallSharedExtensions,
                 Archived = r.ArchivedAt != null,
             })
             .ToListAsync(ct);
@@ -374,6 +375,7 @@ public sealed class ReleasePipelineService
             RestrictBranch = v.RestrictBranch,
             AllowedBranch = v.AllowedBranch,
             UnpublishPrevious = v.UnpublishPrevious,
+            InstallSharedExtensions = v.InstallSharedExtensions,
             // A new pipeline starts disabled (#1852), so nothing deploys through it while
             // it is being set up; someone enables it on its page once it is right.
             DisabledAt = now,
@@ -418,6 +420,7 @@ public sealed class ReleasePipelineService
         pipeline.RestrictBranch = v.RestrictBranch;
         pipeline.AllowedBranch = v.AllowedBranch;
         pipeline.UnpublishPrevious = v.UnpublishPrevious;
+        pipeline.InstallSharedExtensions = v.InstallSharedExtensions;
         pipeline.UpdatedAt = DateTime.UtcNow;
         await SaveTranslatingNameClashAsync(ct);
         _logger.LogInformation("Updated deployment pipeline {ReleasePipelineId} ({Name}).", pipeline.Id, v.Name);
@@ -908,7 +911,9 @@ public sealed class ReleasePipelineService
         // GitHub releases has no build to follow, so the setting means nothing there.
         return new ValidatedReleasePipeline(
             name!, custom is not null, deploymentSchedule, schemaSyncMode, artifactSource, buildPipelineId, releaseRepositoryId,
-            prepare, deployWithoutApproval, restrictBranch, allowedBranch, input.UnpublishPrevious);
+            prepare, deployWithoutApproval, restrictBranch, allowedBranch, input.UnpublishPrevious,
+            // Only a build carries a record of the shared extensions it was compiled against.
+            input.InstallSharedExtensions && artifactSource == ReleaseArtifactSource.Build);
     }
 
     /// <summary>
@@ -936,7 +941,8 @@ public sealed class ReleasePipelineService
         bool DeployWithoutApproval,
         bool RestrictBranch,
         string? AllowedBranch,
-        bool UnpublishPrevious);
+        bool UnpublishPrevious,
+        bool InstallSharedExtensions);
 
     /// <summary>
     /// Gates a deployment-pipeline-keyed read on its project's visibility. One that
@@ -1058,7 +1064,13 @@ public sealed record ReleasePipelineInput(
     /// On-premises: remove each app's previous version from the service tier once it is
     /// upgraded (#1367). On by default; ignored (and kept as sent) for an online target.
     /// </summary>
-    bool UnpublishPrevious = true);
+    bool UnpublishPrevious = true,
+    /// <summary>
+    /// Install the shared extensions the build was compiled against first, when the
+    /// environment lacks them or has an older version (#1871). On by default; ignored
+    /// for a pipeline that installs GitHub releases.
+    /// </summary>
+    bool InstallSharedExtensions = true);
 
 /// <summary>
 /// List-row projection of a deployment pipeline with its source and target resolved for display.
@@ -1139,6 +1151,9 @@ public sealed record ReleasePipelineRow(
 
     /// <summary>On-premises: each app's previous version is removed from the service tier once it is upgraded.</summary>
     public bool UnpublishPrevious { get; init; } = true;
+
+    /// <summary>Shared extensions the build was compiled against are installed first when the environment lacks them (#1871).</summary>
+    public bool InstallSharedExtensions { get; init; } = true;
 
     // ── The delivery summary: filled by ListReleasePipelineOverviewAsync only ──
     //

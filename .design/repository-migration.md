@@ -307,3 +307,31 @@ extensions'. So it moves into a plain repository of its own that sorts next to t
   Earlier migrations lists them under the main repository.
 - **Left out:** GitHub topics or custom properties to group a customer's repositories. The shared
   name prefix groups them on the organisation's page.
+
+## One shared extension (#1875)
+
+An extension several customers depend on (a connector, a profile app) moves on its own rather
+than into a customer's workspace (Mads, 2026-12-22). Step 3 asks "What are you moving?": a
+customer's repositories, or one shared extension. See `shared-extensions.md` for what a shared
+extension is.
+
+- **Layout.** As New Extension lays one out (`generation-engine.md`, "Standalone extension
+  generation"), not as New Workspace: the extension sits at the repository's root, beside the
+  template's root files (`.gitignore`, README, the ruleset under `.assets/`) and
+  `workspace.aldt.toml` of kind `extension`, written from the moved `app.json` so New Extension can
+  reopen it. No `.code-workspace` file and none of the template's scaffold: only root files and
+  dot-folders of the generated extension are used. At the root the template's files win, as for a
+  workspace; inside folders the extension's own (`src`, `.vscode`) win. `app.json` is rebuilt on
+  the template's like any moved extension, with no production version to follow, since a shared
+  extension runs on many customers' environments.
+- **Exactly one extension.** A preview that finds none, or more than one, blocks with a finding
+  saying so. Companion repositories are still offered as usual.
+- **Step 3** asks for the shared extension's name, which names the solution; the extension keeps
+  its own name in `app.json`. The short name, folder names and "template's own extensions" do not
+  apply and are hidden. A shared extension's folder can't be renamed on the preview.
+- **Solution.** A new shared extension solution, Public, as every solution "Create repository"
+  makes. A solution of the same name is joined only when it is also a shared extension without a
+  GitHub repository; a customer's solution of that name refuses the run, and a customer migration
+  likewise never joins a shared extension.
+- **History.** The run's row keeps `shared_extension`, so Migrate again refills the choice, and
+  Earlier migrations marks it.

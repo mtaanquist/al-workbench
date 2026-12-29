@@ -106,6 +106,7 @@ When you add a new file, match the folder. Resist creating top-level folders —
 - `auth-and-audit.md` — how the password gate and audit interceptor work.
 - `teams-and-visibility.md` — teams, their managers, and the per-project visibility model they grant.
 - `saas-delivery.md` — publishing a build to a Business Central SaaS environment: the BC connection, deployment pipelines (the `OeReleasePipeline` entity), deployments (`OeProjectDelivery`), and the two update windows.
+- `shared-extensions.md` — shared extensions: the solution kind for an extension other solutions depend on, what it has and refuses, and how customers' builds and deployments use it.
 - `on-prem-gateway.md` — the on-premises gateway: the Windows service that lets AL Workbench manage on-premises service tiers (connection, registration, commands, the local policy file, on-premises environments and deployments, licences).
 - `test-pipelines.md` — test apps and running them: how test apps are recognised, compiled and kept from shipping, the `al runtests` runner on a gateway test host, the licence upload, "Test containers at once", and the test pipeline (v14).
 - `environment-updates.md` — the Upgrades fleet page: the team-scoped grant, the mirrored next platform update, the two date writes, and the actions-and-history table behind them.
@@ -131,6 +132,7 @@ subsystem, start here rather than in `domain-model.md`:
 | Object Explorer: releases, modules, objects, symbols (`oe_*`)          | `object-explorer.md`                                        |
 | Projects, repos, pipeline builds (`oe_project_*`)                      | `object-explorer-project-builds.md`                         |
 | Deployments and deployment pipelines                                   | `saas-delivery.md`                                          |
+| Shared extensions (`oe_projects.kind`, `oe_project_build_dependencies`) | `shared-extensions.md`                                     |
 | BC environments, upgrade actions, the fleet page                       | `environment-updates.md`                                    |
 | On-premises gateways, their commands and inventory (`gateway*`)       | `on-prem-gateway.md`                                        |
 | Test apps, test pipelines and test runs                                | `test-pipelines.md`                                         |

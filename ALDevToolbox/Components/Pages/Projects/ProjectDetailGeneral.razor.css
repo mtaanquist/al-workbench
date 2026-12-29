@@ -21,3 +21,9 @@
 .pd-danger { overflow: hidden; }
 .pd-danger ::deep .setting { grid-template-columns: minmax(0, 1fr) auto; border-bottom: 0; }
 @container (max-width: 720px) { .pd-danger ::deep .setting { grid-template-columns: minmax(0, 1fr); } }
+
+/* The kind choice on create is one-of-two, so its tick is round like the Access
+   tab's levels; the fieldset drops the browser's border and sits above the grid. */
+.pd-kind { border: 0; padding: 0; margin: 0 0 var(--space-4); grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.pd-kind legend { margin-bottom: var(--space-2); }
+.pd-kind .module-card__check { border-radius: var(--r-pill); }

@@ -6,6 +6,7 @@ using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
+using Microsoft.EntityFrameworkCore;
 
 namespace ALDevToolbox.Tests.Endpoints;
 
@@ -59,6 +60,46 @@ public sealed class ArtifactEndpointTests : IClassFixture<SharedEndpointHost>
         entries["CRONUS_Core_1.0.0.0.app"].Should().Equal(1, 2, 3);
         entries["CRONUS_Sales_1.0.0.0.app"].Should().HaveCount(200_000);
         entries["CRONUS_Sales_1.0.0.0.app"][250].Should().Be(250);
+    }
+
+    [Fact]
+    public async Task Download_symbols_zips_the_shared_extensions_a_solution_builds_on_and_hides_a_private_one()
+    {
+        // #1873: the shared extension's package, at the version the customer's build used.
+        await SeedUsersAsync();
+        var shared = await SeedBuildAsync(ProjectVisibility.Public, ("CRONUS_Profiles_1.2.0.0.app", new byte[] { 7, 8, 9 }));
+        var visible = await SeedBuildAsync(ProjectVisibility.Public, ("CRONUS_Sales_1.0.0.0.app", new byte[] { 1 }));
+        var hidden = await SeedBuildAsync(ProjectVisibility.Private, ("CRONUS_Sales_1.0.0.0.app", new byte[] { 1 }));
+        int visibleProject, hiddenProject;
+        await using (var ctx = _db.NewContext())
+        {
+            var sharedProject = await ctx.OeProjectBuilds.Where(b => b.Id == shared.BuildId).Select(b => b.ProjectId).SingleAsync();
+            await ctx.OeProjects.Where(p => p.Id == sharedProject).ExecuteUpdateAsync(u => u.SetProperty(p => p.Kind, ProjectKind.SharedExtension));
+            visibleProject = await ctx.OeProjectBuilds.Where(b => b.Id == visible.BuildId).Select(b => b.ProjectId).SingleAsync();
+            hiddenProject = await ctx.OeProjectBuilds.Where(b => b.Id == hidden.BuildId).Select(b => b.ProjectId).SingleAsync();
+            foreach (var buildId in new[] { visible.BuildId, hidden.BuildId })
+            {
+                ctx.OeProjectBuildDependencies.Add(new OeProjectBuildDependency
+                {
+                    OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = buildId, AppId = Guid.NewGuid().ToString(),
+                    AppName = "CRONUS Profiles", AppVersion = "1.2.0.0", SourceArtifactId = shared.ArtifactIds[0],
+                    SourceProjectId = sharedProject, SourceBuildId = shared.BuildId, CreatedAt = DateTime.UtcNow,
+                });
+            }
+            await ctx.SaveChangesAsync();
+        }
+        using var client = await SignInAsync();
+
+        using var response = await client.GetAsync($"/solutions/{visibleProject}/shared-symbols");
+        using var refused = await client.GetAsync($"/solutions/{hiddenProject}/shared-symbols");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var bytes = await response.Content.ReadAsByteArrayAsync();
+        using var archive = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+        var entry = archive.Entries.Should().ContainSingle().Subject;
+        entry.FullName.Should().Be("CRONUS_Profiles_1.2.0.0.app");
+        ReadEntry(entry).Should().Equal(7, 8, 9);
+        refused.StatusCode.Should().Be(HttpStatusCode.NotFound, "a private solution the caller is not on looks like none");
     }
 
     [Fact]

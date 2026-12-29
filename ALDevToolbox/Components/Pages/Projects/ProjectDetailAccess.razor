@@ -27,9 +27,16 @@
 *@
 
 <div class="form-sec__head">
-    <h2 class="card__title">Who can see and change this solution</h2>
+    <h2 class="card__title">Who can see and change this @Noun</h2>
 </div>
-<p class="form-sec__cap">Customer work is often under an NDA. Limit this solution to the people working on that account.</p>
+@if (AllowPrivate)
+{
+    <p class="form-sec__cap">Customer work is often under an NDA. Limit this solution to the people working on that account.</p>
+}
+else
+{
+    <p class="form-sec__cap">Other solutions build against a shared extension, so everyone in your organisation can see it. You can still limit who changes it.</p>
+}
 @* Tab-local confirmation, the same place and shape the Business
    Central tab puts its own. The page-level alert above the tab
    row belongs to Save solution. *@
@@ -43,8 +50,8 @@
             @* The radios are visually hidden, so the group needs a name a screen
                reader can hear before three long labels. *@
             <fieldset class="check-list pd-choice">
-                <legend class="u-sr">Who can see and change this solution</legend>
-                @foreach (var choice in VisibilityChoices)
+                <legend class="u-sr">Who can see and change this @Noun</legend>
+                @foreach (var choice in VisibilityChoices.Where(c => AllowPrivate || c.Value != ProjectVisibility.Private))
                 {
                     @* Neither of the restricted levels can be saved without a
                        team, so with none in the org they are shown unavailable
@@ -56,7 +63,7 @@
                                @onchange="() => PickVisibility(choice.Value)"
                                disabled="@(needsTeam || _savingAccess)" />
                         <span class="module-card__title">@choice.Label</span>
-                        <span class="module-card__text">@choice.Caption</span>
+                        <span class="module-card__text">@(AllowPrivate ? choice.Caption : choice.SharedCaption)</span>
                         @if (needsTeam)
                         {
                             <span class="module-card__text pd-choice__blocked">Create a team first - see below.</span>
@@ -105,15 +112,15 @@ else
                             @if (Creating)
                             {
                                 <span class="empty-state__text">
-                                    A team is the group of people who can change a solution that
-                                    isn't public. Create this solution as public for now, then set
+                                    A team is the group of people who can change a @Noun that
+                                    isn't public. Create this @Noun as public for now, then set
                                     up a team and come back to restrict it.
                                 </span>
                             }
                             else
                             {
                                 <span class="empty-state__text">
-                                    A team is the group of people who can change a solution when it
+                                    A team is the group of people who can change a @Noun when it
                                     isn't public. <a href="/admin/administration/teams">Create one</a>,
                                     then come back here.
                                 </span>
@@ -121,7 +128,7 @@ else
                         </Authorized>
                         <NotAuthorized>
                             <span class="empty-state__text">
-                                A team is the group of people who can change a solution when it isn't
+                                A team is the group of people who can change a @Noun when it isn't
                                 public. Teams are set up by an admin - you can see your teams and
                                 their managers on the <a href="/teams">Teams page</a>.
                             </span>
@@ -131,7 +138,7 @@ else
             }
             else
             {
-                <p class="form-sec__cap">Pick at least one team. Everyone in those teams can change this solution. You and your organisation's admins always can.</p>
+                <p class="form-sec__cap">Pick at least one team. Everyone in those teams can change this @Noun. You and your organisation's admins always can.</p>
                 <div class="check-list">
                     @foreach (var team in AllTeams)
                     {
@@ -158,7 +165,7 @@ else
    owns its actions, and this page keeps one primary at a time. *@
 @if (Creating)
 {
-    <p class="form-sec__cap">Create solution saves this along with the name and repositories.</p>
+    <p class="form-sec__cap">@(AllowPrivate ? "Create solution" : "Create shared extension") saves this along with the name and repositories.</p>
 }
 @if (AllTeams.Count > 0 && !Creating)
 {
@@ -186,6 +193,15 @@ else
     /// way - the level is the same question whenever it is asked.
     /// </summary>
     [Parameter] public int? Id { get; set; }
+
+    /// <summary>
+    /// False for a shared extension: other solutions only build against a Public or
+    /// Read-only one, so Private is not offered (the service refuses it too).
+    /// </summary>
+    [Parameter] public bool AllowPrivate { get; set; } = true;
+
+    /// <summary>What the copy calls the thing being protected: a shared extension is never Private, so the flag says which.</summary>
+    private string Noun => AllowPrivate ? "solution" : "shared extension";
 
     /// <summary>
     /// Raised on every pick while creating, so the page holds the answer until the
@@ -245,14 +261,18 @@ else
     /// "anyone", which is the thing somebody putting a customer here needs to
     /// notice, so it says so in as many words.
     /// </summary>
-    private static readonly (ProjectVisibility Value, string Label, string Caption)[] VisibilityChoices =
+    private static readonly (ProjectVisibility Value, string Label, string Caption, string SharedCaption)[] VisibilityChoices =
     {
         (ProjectVisibility.Public, "Public",
-            "Anyone in your organisation can change it, including its Business Central connection. They can also see it and download its builds. Only you and the admins can delete it."),
+            "Anyone in your organisation can change it, including its Business Central connection. They can also see it and download its builds. Only you and the admins can delete it.",
+            // A shared extension has no Business Central connection to change.
+            "Anyone in your organisation can change it, see it and download its builds. Only you and the admins can delete it."),
         (ProjectVisibility.ReadOnly, "View-only for everyone else",
+            "Anyone can see it and download builds. Only the teams you pick below, you, and the admins can change it or run builds.",
             "Anyone can see it and download builds. Only the teams you pick below, you, and the admins can change it or run builds."),
         (ProjectVisibility.Private, "Private",
-            "Only the teams you pick below, you, and the admins can see or change it. Everyone else sees just the name in the solution list."),
+            "Only the teams you pick below, you, and the admins can see or change it. Everyone else sees just the name in the solution list.",
+            string.Empty),
     };
 
     /// <summary>

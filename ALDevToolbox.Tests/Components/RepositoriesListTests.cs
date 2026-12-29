@@ -71,6 +71,7 @@ public sealed class RepositoriesListTests : IDisposable
         _ctx.Services.AddSingleton(new ProjectDiscoveryQueue());
         _ctx.Services.AddScoped<ProjectDiscoveryService>();
         _ctx.Services.AddScoped<ProjectService>();
+        _ctx.Services.AddScoped<ArtifactService>();
         _ctx.Services.AddScoped(sp => _db.NewQuotaGuard(sp.GetRequiredService<ALDevToolbox.Data.AppDbContext>()));
         _db.AddRepositoryReadProbe(_ctx.Services);
         _db.AddStorageServices(_ctx.Services);
@@ -115,6 +116,27 @@ public sealed class RepositoriesListTests : IDisposable
         cut.WaitForAssertion(() => cut.Markup.Should().Contain("No repositories yet"), WaitTimeout);
         cut.FindAll("a[href='/solutions']").Should().Contain(a => a.TextContent.Contains("Go to solutions"));
         await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Shared_extensions_are_listed_here_even_before_they_have_a_repository()
+    {
+        _db.AddGitHubServices(_ctx.Services, new FakeGitHubApi());
+        await using (var seed = _db.NewContext())
+        {
+            seed.OeProjects.Add(new OeProject
+            {
+                OrganizationId = TestDb.DefaultOrgId, Name = "SharePoint Site Connector", Kind = ProjectKind.SharedExtension,
+                Visibility = ProjectVisibility.Public, DefaultArtifactCountry = "w1", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var cut = _ctx.Render<RepositoriesList>();
+
+        cut.WaitForAssertion(() => cut.Find(".repos-shared").TextContent
+            .Should().Contain("SharePoint Site Connector").And.Contain("None yet").And.Contain("No builds yet"), WaitTimeout);
+        cut.Markup.Should().Contain("No repositories yet", "the shared extension has no repository for the table");
     }
 
     [Fact]

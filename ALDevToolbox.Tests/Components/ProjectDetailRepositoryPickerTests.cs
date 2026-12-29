@@ -67,6 +67,7 @@ public sealed class ProjectDetailRepositoryPickerTests : IAsyncDisposable
             opts.UseNpgsql(_db.ConnectionString).AddInterceptors(_db.CommandTracker));
         _ctx.Services.AddScoped<ProjectAccess>();
         _ctx.Services.AddScoped<ArtifactService>();
+        _ctx.Services.AddScoped<SharedExtensionService>();
         _ctx.Services.AddScoped<ProjectService>();
         _ctx.Services.AddScoped(sp => _db.NewQuotaGuard(sp.GetRequiredService<ALDevToolbox.Data.AppDbContext>()));
         _db.AddRepositoryReadProbe(_ctx.Services);

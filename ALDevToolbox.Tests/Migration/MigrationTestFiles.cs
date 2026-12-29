@@ -111,4 +111,15 @@ internal static class MigrationTestServices
         {
             TenantId = Guid.NewGuid().ToString(),
         });
+
+    /// <summary>A target that moves one shared extension, "SharePoint Site Connector", on the test template (#1875).</summary>
+    public static MigrationTarget SharedTarget() => new(
+        TemplateKey,
+        "Test Runtime",
+        "SharePoint Site Connector",
+        false,
+        PlanBuilder.WorkspacePlan(workspaceName: "SharePoint Site Connector", includeExamples: false) with { ShortName = string.Empty })
+    {
+        ExtensionPlan = PlanBuilder.ExtensionPlan(extensionName: "SharePoint Site Connector", publisher: "CRONUS", idFrom: 50000, idTo: 50099),
+    };
 }

@@ -31,7 +31,9 @@ public sealed record ProjectPlanInput(
     [property: Description("Optional short form of the customer's name used in extension names, e.g. JM. Leave out to use the full name.")]
     string? ShortName = null,
     [property: Description("True to generate a test app beside each extension, depending on that extension and on Microsoft's test libraries. Off when left out.")]
-    bool CreateTestApps = false)
+    bool CreateTestApps = false,
+    [property: Description("App ids of shared extensions the workspace's first extension should depend on, from list_shared_extensions. They are added to app.json at the version of their newest build, never copied in. Leave out for none.")]
+    IReadOnlyList<string>? SharedExtensionAppIds = null)
 {
     public ProjectPlan ToDomain() => new(
         TemplateKey,
@@ -47,7 +49,8 @@ public sealed record ProjectPlanInput(
         IncludeExamples,
         SelectedExtensionPaths ?? Array.Empty<string>(),
         SelectedModuleKeys ?? Array.Empty<string>(),
-        CreateTestApps: CreateTestApps);
+        CreateTestApps: CreateTestApps,
+        SharedExtensionAppIds: SharedExtensionAppIds);
 
     /// <summary>
     /// <see cref="ToDomain"/>, with a left-out <see cref="SelectedModuleKeys"/>

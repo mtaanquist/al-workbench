@@ -157,6 +157,15 @@ public sealed class ProjectCustomerInfoService
         // managing the solution. It is the same set now - managing a Public solution is
         // everyone in the organisation - so one check covers the page and the field.
         await EnsureCanEditAsync(project, ct);
+        if (project.IsSharedExtension)
+        {
+            // No customer and no Business Central: an on-premises hosting would let it link
+            // service tiers and so gain environments. See .design/shared-extensions.md.
+            throw new PlanValidationException(new Dictionary<string, string>
+            {
+                ["HostingType"] = "A shared extension has no customer or Business Central of its own.",
+            });
+        }
 
         var onPremises = input.HostingType is not (null or ProjectHostingType.MicrosoftCloud);
         Guid? tenantId = null;

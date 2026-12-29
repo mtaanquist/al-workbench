@@ -7,6 +7,7 @@
 @using ALDevToolbox.Domain.Entities.ObjectExplorer
 @using ALDevToolbox.Domain.ValueObjects
 @using ALDevToolbox.Services.GitHub
+@using ALDevToolbox.Services.ObjectExplorer.Projects
 @using ALDevToolbox.Services.Organizations
 @using Microsoft.Extensions.DependencyInjection
 
@@ -27,6 +28,10 @@
     page's Check again call GitHub.
 
     See .design/github-integration-phase2.md, "The Repositories list".
+
+    Shared extensions are listed here too, below the table, rather than among the
+    customers on Solutions (#1870): to the people using this tool they are code several
+    customers depend on, not a customer. See .design/shared-extensions.md.
 *@
 
 <PageTitle>Repositories · AL Workbench</PageTitle>
@@ -38,12 +43,18 @@
 }
 
 <ListPage Title="Repositories" Sticky="true"
-          Subtitle="Every repository on the solutions you can see, and whether it has caught up with what the customer runs and your workspace setup."
+          Subtitle="Every repository on the solutions you can see, and whether it has caught up with what the customer runs and your workspace setup. Shared extensions are listed below."
           IsLoading="@(_rows is null)"
           IsEmpty="@(_loadFailed || _rows is { Count: 0 })"
           HasNoMatches="@(shown.Count == 0)"
           Trail='@([new("Home", "/"), new("Solutions", "/solutions"), new("Repositories")])'>
     <Actions>
+        @* An extension many customers use lives in its own repository and is built as
+           a shared extension, not as one customer's solution (#1870). *@
+        <a class="btn" href="/solutions/new?kind=shared">
+            <Icon Name="plus" Width="15" Height="15" />
+            <span>New shared extension</span>
+        </a>
         @if (_canUseGitHub && _rows is { Count: > 0 })
         {
             <button type="button" class="btn" disabled="@(_busy || behind.Count == 0)" @onclick="() => OpenAsync(behind)"
@@ -138,14 +149,20 @@
                 <EmptyState Icon="folder-git-2" Title="No repositories yet">
                     <Text>
                         Repositories appear here once a solution has one. Open a solution and add
-                        its repositories on the Repositories tab.
+                        its repositories on the Repositories tab. An extension you maintain for several
+                        customers is added as a shared extension instead.
                     </Text>
                     <Action>
                         <a class="btn" href="/solutions">Go to solutions</a>
+                        <a class="btn" href="/solutions/new?kind=shared">New shared extension</a>
                     </Action>
                 </EmptyState>
             }
         </div>
+        @if (!_loadFailed && _shared.Count > 0)
+        {
+            @SharedSection
+        }
     </Empty>
     <Search>
         <input class="input" type="search" placeholder="Repository or solution"
@@ -235,6 +252,10 @@
                             {
                                 <span class="sol-list__short" title="Short name">@shortName</span>
                             }
+                            @if (_sharedIds.Contains(row.SolutionId))
+                            {
+                                <StatusPill Tone="muted"><span>Shared extension</span></StatusPill>
+                            }
                         </td>
                         <td class="repos__build-col">
                             @if (row.LastBuild is { } build)
@@ -300,6 +321,7 @@
             </tbody>
         </table>
         </div>
+        @SharedSection
     </ChildContent>
     <Footer>
         <div class="pager">
@@ -379,6 +401,64 @@
 
     private readonly Dictionary<int, RowResult> _results = new();
 
+    // The shared extensions this person can see (#1870), and their solution ids for the table's pill.
+    private List<ProjectArtifactsRow> _shared = [];
+    private HashSet<int> _sharedIds = [];
+
+    /// <summary>
+    /// Every shared extension, with or without a repository yet: a new one has none, and
+    /// this is where it is found again. Always shown, so the kind can be found before the first exists.
+    /// </summary>
+    private RenderFragment SharedSection => @<section class="repos-shared" aria-labelledby="repos-shared-title">
+        <div class="repos-shared__head">
+            <h2 class="card__title" id="repos-shared-title">Shared extensions</h2>
+        </div>
+        @if (_shared.Count == 0)
+        {
+            <p class="u-muted">None yet. An extension several customers depend on, such as a connector you maintain, is added with New shared extension.</p>
+        }
+        else
+        {
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Shared extension</th>
+                        <th scope="col">Repository</th>
+                        <th scope="col">Latest build</th>
+                        <th scope="col">Visibility</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var p in _shared)
+                    {
+                        <tr @key="p.Id">
+                            <td><a href="@p.Href"><strong>@p.Name</strong></a></td>
+                            <td>@(p.RepoNames.Count == 0 ? "None yet" : string.Join(", ", p.RepoNames))</td>
+                            <td>
+                                @if (p.Latest is { } latest)
+                                {
+                                    <span>@SharedBuildState(latest.Status)@(latest.BcVersion is { } bc ? $" on BC {bc}" : "")</span>
+                                }
+                                else
+                                {
+                                    <span class="u-muted">No builds yet</span>
+                                }
+                            </td>
+                            <td>@ProjectDetail.LevelName(p.Visibility)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </section>;
+
+    private static string SharedBuildState(string status) => status switch
+    {
+        ProjectBuildStatus.Ready => "Built",
+        ProjectBuildStatus.Failed => "Failed",
+        _ => "Building",
+    };
+
     protected override async Task OnInitializedAsync()
     {
         await LoadAsync();
@@ -393,6 +473,10 @@
             var services = scope.ServiceProvider;
             var list = services.GetRequiredService<RepositoryListService>();
             _rows = await list.GetAsync();
+            _shared = (await services.GetRequiredService<ArtifactService>().ListProjectsAsync())
+                .Where(p => p.Kind == ProjectKind.SharedExtension)
+                .ToList();
+            _sharedIds = _shared.Select(p => p.Id).ToHashSet();
             _filesChanged = await list.WorkspaceFilesChangedSinceCheckAsync();
             _canUseGitHub = await CanUseGitHubAsync(services);
         }

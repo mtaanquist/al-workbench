@@ -50,6 +50,9 @@ public class RepositoryMigration
     /// <summary>Whether the template's own extensions were asked for; refilled by "Migrate again".</summary>
     public bool AddTemplateExtensions { get; set; }
 
+    /// <summary>Whether one extension moved on its own as a shared extension (#1875); refilled by "Migrate again".</summary>
+    public bool SharedExtension { get; set; }
+
     /// <summary>"owner/name" of the GitHub repository, once it was created.</summary>
     public string? RepositoryFullName { get; set; }
 

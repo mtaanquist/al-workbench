@@ -57,7 +57,12 @@
                     {
                         <tr>
                             <td class="u-nowrap">
-                                @if (_editing == ext.Source)
+                                @if (Preview.SharedExtension)
+                                {
+                                    @* A shared extension is the repository itself, so it has no folder to rename (#1875). *@
+                                    <span class="u-muted">The repository's root</span>
+                                }
+                                else if (_editing == ext.Source)
                                 {
                                     <input @ref="_folderInput" class="input mig__folder-input" value="@_draft"
                                            @oninput="e => _draft = e.Value?.ToString() ?? string.Empty"
@@ -153,7 +158,7 @@
                 var (changes, blanks) = Split(report.Changes);
                 <details class="mig__changes">
                     <summary>
-                        <span class="u-nowrap"><Icon Name="folder" Width="14" Height="14" /> @report.Folder</span>
+                        <span class="u-nowrap"><Icon Name="folder" Width="14" Height="14" /> @(report.Folder.Length == 0 ? "The repository's root" : report.Folder)</span>
                         <span class="u-muted">· @Summary(changes, blanks.Count)</span>
                     </summary>
                     @if (blanks.Count > 0)

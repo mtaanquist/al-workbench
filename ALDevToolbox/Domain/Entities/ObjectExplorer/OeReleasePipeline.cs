@@ -146,6 +146,14 @@ public class OeReleasePipeline
     /// </summary>
     public bool UnpublishPrevious { get; set; } = true;
 
+    /// <summary>
+    /// Install the shared extensions a build was compiled against (#1871) before the
+    /// build's own apps, when the environment doesn't have them or has an older version.
+    /// On by default. Never moves a shared extension past the version the build needs;
+    /// see <c>.design/shared-extensions.md</c>, "Delivering shared extensions".
+    /// </summary>
+    public bool InstallSharedExtensions { get; set; } = true;
+
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 
