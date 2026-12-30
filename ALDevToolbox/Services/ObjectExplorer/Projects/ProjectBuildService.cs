@@ -1868,6 +1868,8 @@ public sealed class ProjectBuildService
                     if (!checkedOut) continue;
                 }
 
+                if (!await PullGitLfsFilesAsync(gitPath, dest, repo, pat, logs, results, ct)) continue;
+
                 var (sha, date) = await CaptureCommitAsync(gitPath, dest, ct);
                 // git checked out exactly this commit a moment ago, so when it can't name
                 // HEAD now, the commit it was asked for is the answer (#1453).
@@ -2061,6 +2063,69 @@ public sealed class ProjectBuildService
         logs.Add(new PendingLog(repo.Id, repo.DisplayName, $"Could not check out {commitSha}: {detail}".Trim()));
         _logger.LogWarning("Build: could not check out {CommitSha} in {Repo}.", commitSha, repo.DisplayName);
         return false;
+    }
+
+    /// <summary>
+    /// Downloads the files a repository keeps in Git LFS into its checkout, returning
+    /// whether the build can go on with it. A repository with no LFS rule in any
+    /// <c>.gitattributes</c> is left alone, so git-lfs is only ever needed for one that uses it.
+    ///
+    /// <para>The clone leaves every LFS file as a small pointer (see <see cref="GitAuthEnv"/>),
+    /// and a pointer compiled in place of a symbol, a layout or an image breaks the build or,
+    /// worse, the extension. So a failed download fails the repository with git's reason,
+    /// rather than letting it build on pointers.</para>
+    ///
+    /// <para>Microsoft's own symbols are not downloaded: the build takes them from the
+    /// Business Central artifact and Microsoft's symbol feeds anyway, they are the bulk of a
+    /// committed <c>.alpackages</c>, and every download counts against the repository owner's
+    /// LFS bandwidth. <see cref="CopyCommittedSymbols"/> skips the pointers left behind.</para>
+    /// </summary>
+    private async Task<bool> PullGitLfsFilesAsync(
+        string gitPath, string cloneDir, OeProjectRepository repo, string pat,
+        List<PendingLog> logs, List<BuildAppResult> results, CancellationToken ct)
+    {
+        if (!UsesGitLfs(cloneDir)) return true;
+
+        var outcome = await _processRunner.RunAsync(new ProcessRunRequest(
+            gitPath, ["-C", cloneDir, "lfs", "pull", "--exclude", LfsSkippedSymbols],
+            cloneDir, GitLfsPullEnv(repo.Provider, pat, repo.Url), BuildCloneTimeout()), ct);
+        if (outcome.Succeeded)
+        {
+            logs.Add(new PendingLog(repo.Id, repo.DisplayName,
+                "Downloaded the files this repository keeps in Git LFS, except Microsoft's symbols, which the build brings itself."));
+            return true;
+        }
+
+        var detail = Sanitize(string.IsNullOrWhiteSpace(outcome.StdErr) ? outcome.StdOut : outcome.StdErr, pat).Trim();
+        results.Add(new BuildAppResult(repo.DisplayName, string.Empty, ProjectBuildResultStatus.Failed,
+            $"Could not download the files this repository keeps in Git LFS: {Regex.Replace(detail, @"\s+", " ")}".Trim(),
+            RepoUrl: repo.Url));
+        logs.Add(new PendingLog(repo.Id, repo.DisplayName, $"git lfs pull failed (exit {outcome.ExitCode}): {detail}".Trim()));
+        _logger.LogWarning("Build: Git LFS download in {Repo} exited {Exit}.", repo.DisplayName, outcome.ExitCode);
+        return false;
+    }
+
+    /// <summary>The LFS files a build never downloads: Microsoft's symbols (see <see cref="PullGitLfsFilesAsync"/>).</summary>
+    private const string LfsSkippedSymbols = "Microsoft_*.app";
+
+    /// <summary>Whether any <c>.gitattributes</c> in the checkout sends files to Git LFS.</summary>
+    internal static bool UsesGitLfs(string cloneDir) =>
+        Directory.EnumerateFiles(cloneDir, ".gitattributes", NoLinksRecursive)
+            .Any(f => File.ReadLines(f).Any(l => l.Contains("filter=lfs", StringComparison.Ordinal)));
+
+    /// <summary>
+    /// Whether a file is a Git LFS pointer rather than the content it stands for. A
+    /// pointer is a few lines of text under a kilobyte that begins with the spec line.
+    /// </summary>
+    internal static bool IsGitLfsPointer(string path)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Length > 1024) return false;
+        var prefix = "version https://git-lfs.github.com/spec/v1"u8;
+        Span<byte> head = stackalloc byte[prefix.Length];
+        using var stream = info.OpenRead();
+        return stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false) == head.Length
+            && head.SequenceEqual(prefix);
     }
 
     /// <summary>
@@ -2313,7 +2378,7 @@ public sealed class ProjectBuildService
         return outcome.Unresolved;
     }
 
-    /// <summary>Copies any third-party symbols the repos committed under <c>.alpackages/</c> into the symbol dir, never through a symbolic link.</summary>
+    /// <summary>Copies any third-party symbols the repos committed under <c>.alpackages/</c> into the symbol dir, never through a symbolic link, and never a Git LFS pointer.</summary>
     internal static void CopyCommittedSymbols(IReadOnlyList<string> cloneDirs, string symbolsDir)
     {
         foreach (var cloneDir in cloneDirs)
@@ -2322,6 +2387,9 @@ public sealed class ProjectBuildService
             {
                 foreach (var app in Directory.EnumerateFiles(pkgDir, "*.app", NoLinks))
                 {
+                    // A Git LFS pointer left in place of a symbol the build does not
+                    // download (see PullGitLfsFilesAsync) is not a package.
+                    if (IsGitLfsPointer(app)) continue;
                     var dest = Path.Combine(symbolsDir, Path.GetFileName(app));
                     if (!File.Exists(dest)) File.Copy(app, dest);
                 }
@@ -3085,7 +3153,56 @@ public sealed class ProjectBuildService
         ["GIT_CONFIG_VALUE_5"] = "false",
         ["GIT_CONFIG_KEY_6"] = "gc.auto",
         ["GIT_CONFIG_VALUE_6"] = "0",
+        // Where git-lfs is configured on the host, a clone or checkout would download
+        // Git LFS files with the header above sent to every host, the LFS storage
+        // host included. They are left as pointers here instead; a build downloads
+        // them afterwards with the header pinned to the repository's own host
+        // (GitLfsPullEnv).
+        ["GIT_LFS_SKIP_SMUDGE"] = "1",
     };
+
+    /// <summary>
+    /// The environment for <c>git lfs pull</c> in a build's clone: <see cref="GitAuthEnv"/>,
+    /// with the credential header scoped to the repository's own scheme and host and
+    /// the LFS server pinned to the one git-lfs would derive from the clone URL.
+    ///
+    /// <para>Both matter because the transfer leaves that host. GitHub's LFS API answers
+    /// with download links on a storage host that carry their own authorisation, and an
+    /// unscoped header would ride along to it as a second one. And a repository's
+    /// <c>.lfsconfig</c> may name any LFS server: the pinned URL wins over it, so the
+    /// token never goes to a server the repository chose.</para>
+    /// </summary>
+    internal static Dictionary<string, string> GitLfsPullEnv(RepositoryProvider provider, string pat, string repoUrl)
+    {
+        var env = GitAuthEnv(provider, pat);
+        var uri = new Uri(repoUrl);
+        env["GIT_CONFIG_KEY_0"] = $"http.{uri.Scheme}://{uri.Authority}/.extraHeader";
+        var count = int.Parse(env["GIT_CONFIG_COUNT"], System.Globalization.CultureInfo.InvariantCulture);
+        void Add(string key, string value)
+        {
+            env[$"GIT_CONFIG_KEY_{count}"] = key;
+            env[$"GIT_CONFIG_VALUE_{count}"] = value;
+            count++;
+        }
+        Add("lfs.url", GitLfsUrl(repoUrl));
+        // Without the filter configured, git lfs pull downloads the files, says
+        // "Git LFS is not installed for this repository", leaves the pointers in
+        // place and exits 0. The image does not run git lfs install, so it is set here.
+        Add("filter.lfs.process", "git-lfs filter-process");
+        Add("filter.lfs.smudge", "git-lfs smudge -- %f");
+        Add("filter.lfs.clean", "git-lfs clean -- %f");
+        Add("filter.lfs.required", "true");
+        env["GIT_CONFIG_COUNT"] = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return env;
+    }
+
+    /// <summary>The LFS server git-lfs derives from a clone URL when nothing overrides it: <c>&lt;url&gt;.git/info/lfs</c>.</summary>
+    internal static string GitLfsUrl(string repoUrl)
+    {
+        var url = repoUrl.TrimEnd('/');
+        if (!url.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) url += ".git";
+        return url + "/info/lfs";
+    }
 
     /// <summary>
     /// Parses the build's stored selection (a JSON array of app-id strings) into a

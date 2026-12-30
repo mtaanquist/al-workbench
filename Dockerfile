@@ -42,14 +42,16 @@ WORKDIR /app
 # curl is needed for the HEALTHCHECK below; the slim aspnet image no longer
 # ships it. git is needed by the customer-build pipeline to clone customer
 # repositories before compiling (the AL compiler itself is provisioned at
-# runtime into a volume, not baked here — see AlCompilerProvisioner).
+# runtime into a volume, not baked here — see AlCompilerProvisioner). git-lfs
+# lets a build download the symbols a repository keeps in Git LFS; the build
+# configures the filter per call, so there is no git lfs install here.
 # postgresql-client-18 supplies pg_dump / pg_restore, which the M18
 # BackupService shells out to. pg_dump refuses to dump a server newer than
 # itself, so the client major must match the compose db image (postgres:18).
 # Debian's default postgresql-client is older than 18, so we install from the
 # PGDG apt repo to keep client and server in lockstep.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates gnupg git \
+    && apt-get install -y --no-install-recommends curl ca-certificates gnupg git git-lfs \
     && install -d /usr/share/postgresql-common/pgdg \
     && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 60 \
         https://www.postgresql.org/media/keys/ACCC4CF8.asc \
