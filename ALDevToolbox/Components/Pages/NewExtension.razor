@@ -286,8 +286,10 @@
         </section>
     </Form>
     <Preview>
-        <div class="card">
-            <div class="card__head">
+        @* Collapsed by default: the form is what people come for, and the
+           tree is there for those who want to check it before generating. *@
+        <details class="card card--collapsible">
+            <summary class="card__head">
                 <div>
                     <h4 class="card__title">Preview</h4>
                     <p class="card__sub">@FolderName</p>
@@ -300,9 +302,8 @@
                     <Switch Name="IncludeExamples" Label="Include example files"
                             Checked="IncludeExamples" Disabled="JoinsExistingSolution"
                             CheckedChanged="v => _includeExamples = v" />
-                    <StatusPill Tone="live">Live</StatusPill>
                 </div>
-            </div>
+            </summary>
             @* Switch drives component state, so it posts nothing of its
                own - this carries the value into the form post. *@
             <input type="hidden" name="IncludeExamples" value="@(IncludeExamples ? "true" : "false")" />
@@ -316,23 +317,12 @@
                 </div>
             }
             <FolderTreePreview Root="BuildPreview()" />
-        </div>
+        </details>
     </Preview>
-    <Stats>
-        <div class="stat-card">
-            <span class="stat-card__label">Extensions</span>
-            <span class="stat-card__value">1</span>
-        </div>
-        <div class="stat-card stat-card--accent">
-            <span class="stat-card__label">Dependencies</span>
-            <span class="stat-card__value">@_dependencies.Count</span>
-        </div>
-    </Stats>
-    <PrimaryLabel><Icon Name="download" Width="15" Height="15" /> Download ZIP</PrimaryLabel>
-    <AsideCards>
-        @* Under Generate, not over it: both are optional, and above the preview they
-           pushed the page's one primary action below the fold at laptop height. The
-           sheet has the preview first. *@
+    <Delivery>
+        @* Above Download ZIP: adding to the solution's repository is the route most
+           people want. The preview above it starts collapsed, so the ZIP stays near
+           the top. *@
         @* The GitHub half of this page (issue #623). One picked
            repository does two things - fills this form in from the
            solution's saved settings, and becomes the place the new
@@ -438,7 +428,19 @@
                 </div>
             }
         </div>
-
+    </Delivery>
+    <Stats>
+        <div class="stat-card">
+            <span class="stat-card__label">Extensions</span>
+            <span class="stat-card__value">1</span>
+        </div>
+        <div class="stat-card stat-card--accent">
+            <span class="stat-card__label">Dependencies</span>
+            <span class="stat-card__value">@_dependencies.Count</span>
+        </div>
+    </Stats>
+    <PrimaryLabel><Icon Name="download" Width="15" Height="15" /> Download ZIP</PrimaryLabel>
+    <AsideCards>
         <div class="card">
             <div class="card__head">
                 <div>

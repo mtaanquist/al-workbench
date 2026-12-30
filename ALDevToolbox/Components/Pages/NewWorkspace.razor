@@ -446,8 +446,10 @@
         }
     </Form>
     <Preview>
-        <div class="card">
-            <div class="card__head">
+        @* Collapsed by default: the form is what people come for, and the
+           tree is there for those who want to check it before generating. *@
+        <details class="card card--collapsible">
+            <summary class="card__head">
                 <div>
                     <h4 class="card__title">Preview</h4>
                     <p class="card__sub">@PreviewRootName</p>
@@ -459,31 +461,19 @@
                 <div class="preview__head-tools">
                     <Switch Name="IncludeExamples" Label="Include example files"
                             @bind-Checked="_includeExamples" />
-                    <StatusPill Tone="live">Live</StatusPill>
                 </div>
-            </div>
+            </summary>
             @* Switch drives component state, so it posts nothing of its
                own - this carries the value into the form post. *@
             <input type="hidden" name="IncludeExamples" value="@(_includeExamples ? "true" : "false")" />
             <FolderTreePreview Root="BuildPreview()" />
-        </div>
+        </details>
     </Preview>
-    <Stats>
-        <div class="stat-card">
-            <span class="stat-card__label">Extensions</span>
-            <span class="stat-card__value">@CountExtensions()</span>
-        </div>
-        <div class="stat-card stat-card--accent">
-            <span class="stat-card__label">Dependencies</span>
-            <span class="stat-card__value">@CountDependencies()</span>
-        </div>
-    </Stats>
-    <PrimaryLabel><Icon Name="download" Width="15" Height="15" /> Download ZIP</PrimaryLabel>
-    <AsideCards>
-        @* The second way to take delivery (issue #622). Deliberately
-           not a second primary button: the ZIP is still the default,
-           and this one says what it is about to do before it is
-           pressed, because it creates something in the customer's
+    <Delivery>
+        @* The second way to take delivery (issue #622), above the ZIP
+           because it is the one most people want. Still not a second
+           primary button, and it says what it is about to do before it
+           is pressed, because it creates something in the customer's
            GitHub organisation that cannot be un-created from here. *@
         <div class="card">
             <div class="card__head">
@@ -755,7 +745,19 @@
                 }
             </div>
         </div>
-
+    </Delivery>
+    <Stats>
+        <div class="stat-card">
+            <span class="stat-card__label">Extensions</span>
+            <span class="stat-card__value">@CountExtensions()</span>
+        </div>
+        <div class="stat-card stat-card--accent">
+            <span class="stat-card__label">Dependencies</span>
+            <span class="stat-card__value">@CountDependencies()</span>
+        </div>
+    </Stats>
+    <PrimaryLabel><Icon Name="download" Width="15" Height="15" /> Download ZIP</PrimaryLabel>
+    <AsideCards>
         @* What this customer already has. A second workspace for the
            same customer is a fine thing to want - it just should not
            happen by accident. *@

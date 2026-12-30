@@ -296,12 +296,14 @@ h2 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
     text-decoration: line-through;
 }
 
-/* ---------- Live preview card head (New Workspace / New Extension) ---------- */
+/* ---------- Preview card head (New Workspace / New Extension) ---------- */
 
-/* The example-files switch sits beside the Live badge in the preview card
-   head, so the option is next to the tree it changes. Both pages use it. */
+/* The example-files switch sits in the preview card's head, so the option is
+   next to the tree it changes, and stays reachable while the card is folded.
+   The auto margin keeps it beside the fold chevron rather than mid-row. */
 
 .preview__head-tools {
+    margin-left: auto;
     display: flex;
     align-items: center;
     gap: var(--space-3);
