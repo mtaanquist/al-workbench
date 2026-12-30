@@ -161,6 +161,25 @@ public sealed class NewExtensionTests : IDisposable
     }
 
     [Fact]
+    public async Task Without_github_set_up_the_github_card_is_left_out()
+    {
+        await using (var seed = _db.NewContext())
+        {
+            seed.RuntimeTemplates.Add(TemplateBuilder.Default(key: "runtime-15"));
+            await seed.SaveChangesAsync();
+        }
+
+        var cut = _ctx.Render<NewExtension>();
+
+        cut.WaitForAssertion(() =>
+        {
+            cut.Find(".gen__go").Should().NotBeNull();
+            cut.Markup.Should().NotContain("Start from your solution on GitHub",
+                "nobody on this page can act on it, and it would sit above Download ZIP");
+        });
+    }
+
+    [Fact]
     public async Task Publisher_input_is_absent_so_org_defaults_drive_the_value()
     {
         // The Publisher input was removed from the form: there's exactly one
