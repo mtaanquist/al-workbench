@@ -311,6 +311,11 @@
                                         <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
                                                 @onclick="() => CheckAsync(row)">Check again</button>
                                     }
+                                    @if (_canRename && _canUseGitHub && row.FullName is not null)
+                                    {
+                                        <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
+                                                @onclick="() => RenameAsync(row)">Rename repository</button>
+                                    }
                                     <a class="menu__item" role="menuitem" href="@row.HtmlUrl" target="_blank" rel="noopener">Open repository</a>
                                     <a class="menu__item" role="menuitem" href="@row.SolutionHref">Open solution</a>
                                 </RowActions>
@@ -359,8 +364,31 @@
     <p class="field__hint">@OfferHint()</p>
 </ConfirmDialog>
 
+@* Renames on GitHub and here in one step. Also how a rename already made on GitHub
+   is caught up with: the old name still leads to the repository there. *@
+<ConfirmDialog @ref="_renameDialog" Title="Rename repository" ConfirmLabel="Rename"
+               ConfirmButtonClass="btn--primary" ConfirmIcon="pencil" HeadIcon="pencil"
+               ConfirmDisabled="@(!RenameDraftIsValid())">
+    <div class="field">
+        <label class="field__label" for="repo-rename">New name</label>
+        <input class="input" type="text" id="repo-rename" @bind="_renameDraft" @bind:event="oninput"
+               pattern="@GitHubWorkspaceRepositoryService.NamePattern" maxlength="100" required
+               autocomplete="off" spellcheck="false" placeholder="e.g. CRONUS-Customer" />
+        <span class="field__hint">
+            Renames it on GitHub too, and keeps its builds and pipelines. Already renamed it on GitHub? Enter the name it has there.
+        </span>
+    </div>
+</ConfirmDialog>
+
 @code {
+    [CascadingParameter] private Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState>? AuthState { get; set; }
+
     private List<RepositoryListRow>? _rows;
+    // Editors and Admins may rename a repository (on a solution they manage; the service checks that).
+    private bool _canRename;
+    private ConfirmDialog? _renameDialog;
+    private string _renameDraft = string.Empty;
+    private string _renameFrom = string.Empty;
     private bool _loadFailed;
     private bool _canUseGitHub;
     private bool _filesChanged;
@@ -461,6 +489,10 @@
 
     protected override async Task OnInitializedAsync()
     {
+        var user = AuthState is null ? null : (await AuthState).User;
+        _canRename = user is not null
+            && (user.IsInRole(HttpOrganizationContext.AdminRole) || user.IsInRole(HttpOrganizationContext.EditorRole)
+                || user.IsInRole(HttpOrganizationContext.SiteAdminRole));
         await LoadAsync();
     }
 
@@ -836,6 +868,61 @@
         {
             _busy = false;
             _checkingAll = false;
+        }
+        await ReloadKeepingResultsAsync();
+    }
+
+    private bool RenameDraftIsValid()
+    {
+        var name = _renameDraft.Trim();
+        return name.Length > 0
+            && !string.Equals(name, _renameFrom, StringComparison.Ordinal)
+            && System.Text.RegularExpressions.Regex.IsMatch(name, GitHubWorkspaceRepositoryService.NamePattern);
+    }
+
+    private async Task RenameAsync(RepositoryListRow row)
+    {
+        if (_renameDialog is null) return;
+        _renameFrom = ShortName(row);
+        _renameDraft = _renameFrom;
+        if (!await _renameDialog.OpenAsync()) return;
+
+        _busy = true;
+        _error = null;
+        _results.Remove(row.RepositoryId);
+        StateHasChanged();
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var result = await scope.ServiceProvider.GetRequiredService<RepositoryRenameService>()
+                .RenameAsync(row.RepositoryId, _renameDraft);
+            var shortName = result.FullName[(result.FullName.IndexOf('/') + 1)..];
+            _results[row.RepositoryId] = new RowResult(
+                result.AlreadyRenamed ? $"Now called {shortName} here too, as on GitHub." : $"Renamed from {_renameFrom}.",
+                null, IsProblem: false);
+        }
+        catch (PlanValidationException ex)
+        {
+            _results[row.RepositoryId] = new RowResult(ex.Errors.Values.First(), null, IsProblem: true);
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            _results[row.RepositoryId] = new RowResult(
+                "Not renamed: only people who manage this solution can rename its repositories.", null, IsProblem: true);
+        }
+        catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not rename {Repository}.", row.FullName);
+            _results[row.RepositoryId] = new RowResult("Not renamed: could not reach GitHub just now. Try again in a moment.", null, IsProblem: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogError(ex, "Renaming {Repository} failed.", row.FullName);
+            _results[row.RepositoryId] = new RowResult("The rename did not finish. Reload the page to see the repository's name, and try again.", null, IsProblem: true);
+        }
+        finally
+        {
+            _busy = false;
         }
         await ReloadKeepingResultsAsync();
     }

@@ -1253,5 +1253,12 @@
         /// <summary>Whether someone has confirmed they can read the saved repository, which is what puts it into builds.</summary>
         public bool AccessConfirmed { get; set; }
         public bool IsBlank() => string.IsNullOrWhiteSpace(Url) && string.IsNullOrWhiteSpace(DisplayName);
+
+        /// <summary>The repository's own name from an address (its last path segment, without <c>.git</c>), or empty.</summary>
+        public static string NameFromUrl(string? url)
+        {
+            var last = (url ?? string.Empty).Trim().TrimEnd('/').Split('/').Last();
+            return last.EndsWith(".git", StringComparison.OrdinalIgnoreCase) ? last[..^4] : last;
+        }
     }
 }

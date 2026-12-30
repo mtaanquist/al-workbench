@@ -117,7 +117,7 @@
                                 <td>
                                     @if (CanManage)
                                     {
-                                        <input type="text" class="input input--sm" @bind="repo.Url" @bind:event="oninput" @bind:after="MarkDirty"
+                                        <input type="text" class="input input--sm" value="@repo.Url" @oninput="e => OnUrlInput(repo, e)"
                                                disabled="@Saving" placeholder="@UrlPlaceholder(repo.Provider)" aria-label="Repository URL" />
                                         <FieldError Field="Url" Errors="RepoErrorsFor(repo)" />
                                     }
@@ -405,6 +405,24 @@
         RepoErrors is not null && RepoErrors.TryGetValue(row, out var errs) ? errs : null;
 
     private Task MarkDirty() => OnDirty.InvokeAsync();
+
+    /// <summary>
+    /// A display name that only repeats the repository's name follows the address, so
+    /// correcting a repository's address after a rename on GitHub does not leave the
+    /// old name showing wherever the solution's repositories are listed.
+    /// </summary>
+    private Task OnUrlInput(ProjectDetail.RepoRow repo, ChangeEventArgs e)
+    {
+        var url = e.Value?.ToString() ?? string.Empty;
+        var before = ProjectDetail.RepoRow.NameFromUrl(repo.Url);
+        if (before.Length > 0 && string.Equals(repo.DisplayName.Trim(), before, StringComparison.OrdinalIgnoreCase)
+            && ProjectDetail.RepoRow.NameFromUrl(url) is { Length: > 0 } after)
+        {
+            repo.DisplayName = after;
+        }
+        repo.Url = url;
+        return MarkDirty();
+    }
 
     /// <summary>
     /// Returns the repository picker to its search box after a pick. The control
