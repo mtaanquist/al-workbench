@@ -1,3 +1,4 @@
+using ALDevToolbox.Data;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.Account;
 using ALDevToolbox.Services.ObjectExplorer;
@@ -39,6 +40,7 @@ public sealed class RepositoryMigrationPreviewer
     // listed; the analysis skips the folder whatever its case.
     private static readonly string[] SparsePatterns = ["/*", "!.alpackages/", "!.ALPackages/", "!.AlPackages/", "!.Alpackages/"];
 
+    private readonly AppDbContext _db;
     private readonly IProcessRunner _processes;
     private readonly UserRepositoryTokenService _tokens;
     private readonly RepositoryMigrationQueue _queue;
@@ -48,6 +50,7 @@ public sealed class RepositoryMigrationPreviewer
     private readonly ILogger<RepositoryMigrationPreviewer> _logger;
 
     public RepositoryMigrationPreviewer(
+        AppDbContext db,
         IProcessRunner processes,
         UserRepositoryTokenService tokens,
         RepositoryMigrationQueue queue,
@@ -56,6 +59,7 @@ public sealed class RepositoryMigrationPreviewer
         TimeProvider clock,
         ILogger<RepositoryMigrationPreviewer> logger)
     {
+        _db = db;
         _clock = clock;
         _processes = processes;
         _tokens = tokens;
@@ -136,7 +140,10 @@ public sealed class RepositoryMigrationPreviewer
                 }
             }
 
-            var analysis = MigrationSourceAnalyzer.Analyze(cloned, job.Target.FolderNames);
+            // A dependency on a shared extension is met by that solution's builds, so it is
+            // not a repository left out of the run.
+            var sharedAppIds = (await SharedExtensionService.ReadAvailableAsync(_db, ct)).Select(a => a.AppId).ToList();
+            var analysis = MigrationSourceAnalyzer.Analyze(cloned, job.Target.FolderNames, sharedAppIds);
             analysis = analysis with { Findings = failed.Concat(analysis.Findings).ToList() };
 
             // A repository with no extension is not laid out by the template; it

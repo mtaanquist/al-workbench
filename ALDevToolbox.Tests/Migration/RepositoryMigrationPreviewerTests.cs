@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
+using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services;
 using ALDevToolbox.Services.Account;
@@ -212,6 +213,60 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_dependency_on_a_built_shared_extension_is_not_reported_as_missing()
+    {
+        if (!GitAvailable()) return;
+        var userId = await SeedUserWithTokenAsync();
+        await MigrationTestServices.SeedTemplateAsync(_db);
+        var origin = _temp.Sub("origin-payroll");
+        WriteApp(origin, "22222222-2222-2222-2222-222222222222", "CRONUS Payroll", dependencies:
+        [
+            (BaseId, "CRONUS Base", "CRONUS"),
+            ("33333333-3333-3333-3333-333333333333", "CRONUS Unbuilt", "CRONUS"),
+        ]);
+        CommitAll(origin, "main");
+
+        await using (var ctx = _db.NewContext())
+        {
+            // CRONUS Base was migrated earlier as a shared extension and has a build.
+            var now = DateTime.UtcNow;
+            var shared = new OeProject { OrganizationId = TestDb.DefaultOrgId, Name = "CRONUS Base", Kind = ProjectKind.SharedExtension, CreatedAt = now, UpdatedAt = now };
+            ctx.OeProjects.Add(shared);
+            await ctx.SaveChangesAsync();
+            var pipeline = new OePipeline { OrganizationId = TestDb.DefaultOrgId, ProjectId = shared.Id, Name = "main", CreatedAt = now, UpdatedAt = now };
+            ctx.OePipelines.Add(pipeline);
+            await ctx.SaveChangesAsync();
+            var build = new OeProjectBuild { OrganizationId = TestDb.DefaultOrgId, ProjectId = shared.Id, PipelineId = pipeline.Id, Status = ProjectBuildStatus.Ready, StartedAt = now };
+            ctx.OeProjectBuilds.Add(build);
+            await ctx.SaveChangesAsync();
+            var bytes = ALDevToolbox.Tests.ObjectExplorer.SyntheticApp.Build(BaseId, "CRONUS Base", "CRONUS", "1.0.0.0");
+            ctx.OeProjectBuildArtifacts.Add(new OeProjectBuildArtifact
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = build.Id, FileName = "CRONUS Base_1.0.0.0.app",
+                AppId = BaseId, AppName = "CRONUS Base", AppVersion = "1.0.0.0", SizeBytes = bytes.Length, Content = bytes, CreatedAt = now,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        var job = Job(userId, Repo("r1", "cronus-payroll", origin));
+        _queue.TryStart(job, "cronus/Sales", "https://dev.azure.com/cronus/Sales", out _).Should().NotBeNull();
+        await using (var ctx = _db.NewContext())
+        {
+            var previewer = NewPreviewer(ctx);
+            previewer.WorkRoot = _temp.Sub("work");
+            using (AmbientOrganizationScope.Enter(job.Identity))
+            {
+                await previewer.RunAsync(job, CancellationToken.None);
+            }
+        }
+
+        var preview = _queue.Get(job.Id, TestDb.DefaultOrgId, userId)!;
+        preview.Error.Should().BeNull();
+        var findings = preview.Analysis!.Findings;
+        findings.Should().ContainSingle(f => f.Message.Contains("depends on")).Which.Message.Should().Contain("CRONUS Unbuilt");
+    }
+
+    [Fact]
     public async Task A_missing_token_fails_the_preview_with_where_to_add_one()
     {
         var userId = await SeedUserAsync();
@@ -232,6 +287,7 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
     }
 
     private RepositoryMigrationPreviewer NewPreviewer(AppDbContext ctx) => new(
+        ctx,
         new ProcessRunner(),
         new UserRepositoryTokenService(ctx, _db.OrgContext, NullLogger<UserRepositoryTokenService>.Instance, _db.DataProtectionProvider),
         _queue,
