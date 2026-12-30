@@ -1437,9 +1437,13 @@ under the wrong name.
   builds and branch history stay attached. Changing the address on the solution's
   Repositories tab would remove the row and add a new one instead.
 - **What is stored by `owner/name` moves with it**: the last check and its findings, the
-  workspace files check, the update pull requests and the translation files already read.
+  workspace files check, the update pull requests, the translation files already read, the
+  organisation's repository list (else it would show as on no solution) and template
+  modules copied from it.
   Anything already stored under the new name is dropped first, since it belongs to a
   repository that had the name before.
+- **A repository stays on one solution (#1200).** A name another solution already has is
+  refused before GitHub is asked.
 - **A display name that only repeated the old name follows the new one**, here and when an
   address is edited on the solution's Repositories tab, so the shared extensions table and
   the solution do not keep showing the old name.

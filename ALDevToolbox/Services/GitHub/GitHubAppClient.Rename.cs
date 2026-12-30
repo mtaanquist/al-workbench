@@ -13,6 +13,9 @@ public enum GitHubRepositoryRenameOutcome
 
     /// <summary>The person may not change the repository's settings, or cannot see it at all.</summary>
     NotPermitted,
+
+    /// <summary>GitHub would not take the name for another reason; <see cref="GitHubRepositoryRenameResult.Message"/> says which.</summary>
+    Invalid,
 }
 
 /// <summary>
@@ -22,7 +25,8 @@ public enum GitHubRepositoryRenameOutcome
 /// </summary>
 public sealed record GitHubRepositoryRenameResult(
     GitHubRepositoryRenameOutcome Outcome,
-    GitHubRepositorySummary? Repository);
+    GitHubRepositorySummary? Repository,
+    string? Message = null);
 
 public sealed partial class GitHubAppClient
 {
@@ -111,6 +115,12 @@ public sealed partial class GitHubAppClient
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
         {
             return new GitHubRepositoryRenameResult(GitHubRepositoryRenameOutcome.NotPermitted, null);
+        }
+        // Any other 422 is about the name itself; GitHub's reason is worth showing beside the field.
+        if (response.StatusCode == HttpStatusCode.UnprocessableEntity)
+        {
+            var detail = ReadErrorDetails(body).FirstOrDefault() ?? message;
+            return new GitHubRepositoryRenameResult(GitHubRepositoryRenameOutcome.Invalid, null, detail);
         }
 
         throw new GitHubApiException(response.StatusCode, message, url);

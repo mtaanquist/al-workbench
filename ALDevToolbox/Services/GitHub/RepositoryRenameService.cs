@@ -82,40 +82,47 @@ public sealed class RepositoryRenameService
         var name = (newName ?? string.Empty).Trim();
         if (!Regex.IsMatch(name, GitHubWorkspaceRepositoryService.NamePattern))
         {
-            throw Refuse("Use letters, digits, hyphens, underscores and full stops, at most 100 characters.");
+            throw Refuse("Not renamed: use letters, digits, hyphens, underscores and full stops, at most 100 characters.");
         }
 
         var repository = await _db.OeProjectRepositories
             .Include(r => r.Project)
             .FirstOrDefaultAsync(r => r.Id == repositoryId && r.Project!.DeletedAt == null, ct)
-            ?? throw Refuse("This repository is no longer on a solution. Reload the page.");
+            ?? throw Refuse("Not renamed: this repository is no longer on a solution. Reload the page.");
         await _access.EnsureCanManageAsync(repository.ProjectId, repository.Project!.CreatedByUserId, ct);
 
         var oldFullName = repository.Provider == RepositoryProvider.GitHub
             ? DependencyDriftService.ToFullName(repository.Url)
             : null;
-        if (oldFullName is null) throw Refuse("Only GitHub repositories can be renamed from here.");
+        if (oldFullName is null) throw Refuse("Not renamed: only GitHub repositories can be renamed from here.");
         var oldOwner = oldFullName.Split('/')[0];
         var oldName = oldFullName.Split('/')[1];
-        if (string.Equals(oldName, name, StringComparison.Ordinal)) throw Refuse($"The repository is already called {name}.");
+        if (string.Equals(oldName, name, StringComparison.Ordinal)) throw Refuse($"Not renamed: the repository is already called {name}.");
 
         var orgLogin = (await _connection.GetStatusAsync(ct)).OrgLogin;
         if (orgLogin is null || !string.Equals(oldOwner, orgLogin, StringComparison.OrdinalIgnoreCase))
         {
             throw Refuse(orgLogin is null
-                ? "This organisation has not connected GitHub yet, so repositories cannot be renamed from here."
-                : $"Only repositories in {orgLogin} can be renamed from here.");
+                ? "Not renamed: GitHub is not connected for your organisation in AL Workbench yet. An admin can connect it under Administration."
+                : $"Not renamed: only repositories in the {orgLogin} GitHub organisation can be renamed from here.");
         }
         var token = await _gitHubAccess.ResolveUserTokenAsync(userId, ct)
-            ?? throw Refuse("Connect your GitHub account under Account → Repository access first, then try again.");
+            ?? throw Refuse("Not renamed: connect your GitHub account under Account → Repository access first, then try again.");
 
         // Where the repository is now. Its old name still answers after a rename on
         // GitHub, pointing at the new one, so this also catches a rename made there.
         var current = await _github.GetRepositoryFollowingMoveAsync(token, oldOwner, oldName, ct)
-            ?? throw Refuse($"Your GitHub account can't open {oldFullName}. Check you have access on GitHub and try again.");
+            ?? throw Refuse($"Not renamed: your GitHub account cannot open {oldFullName}. Check you have access on GitHub and try again.");
         if (!string.Equals(current.Owner, orgLogin, StringComparison.OrdinalIgnoreCase))
         {
-            throw Refuse($"{oldFullName} has moved to {current.FullName} on GitHub, outside {orgLogin}. Remove it from the solution and add it again where it is now.");
+            throw Refuse($"Not renamed: {oldFullName} has moved to {current.FullName} on GitHub, outside {orgLogin}, so it cannot be followed from here.");
+        }
+
+        // A repository belongs to one solution (#1200). Another solution may already have
+        // been pointed at the new name by hand after a rename on GitHub.
+        if (await IsClaimedElsewhereAsync(repository.ProjectId, $"{current.Owner}/{name}", ct))
+        {
+            throw Refuse($"Not renamed: another solution already has {current.Owner}/{name}. A repository can belong to only one solution, so remove it from the other solution first.");
         }
 
         var alreadyRenamed = string.Equals(current.Name, name, StringComparison.Ordinal);
@@ -126,8 +133,9 @@ public sealed class RepositoryRenameService
             renamed = result.Outcome switch
             {
                 GitHubRepositoryRenameOutcome.Renamed => result.Repository!,
-                GitHubRepositoryRenameOutcome.NameTaken => throw Refuse($"{current.Owner} already has a repository called {name}. Pick another name."),
-                _ => throw Refuse($"GitHub didn't let your account rename {current.FullName}. Renaming needs admin rights on the repository in GitHub."),
+                GitHubRepositoryRenameOutcome.NameTaken => throw Refuse($"Not renamed: {current.Owner} already has a repository called {name}. Pick another name."),
+                GitHubRepositoryRenameOutcome.Invalid => throw Refuse($"Not renamed: GitHub would not take that name ({result.Message})."),
+                _ => throw Refuse($"Not renamed: GitHub did not let your account rename {current.FullName}. Renaming needs admin rights on the repository in GitHub."),
             };
         }
 
@@ -151,8 +159,9 @@ public sealed class RepositoryRenameService
     /// <summary>
     /// Points the row at the new address, keeps a display name that only repeated the
     /// old name in step, and re-keys what is stored by <c>owner/name</c>: the last
-    /// check, its findings, the workspace-files check, the update pull requests and
-    /// the translation files already learned from. In one transaction, so the list
+    /// check, its findings, the workspace-files check, the update pull requests, the
+    /// translation files already learned from, the organisation's repository list and
+    /// template modules copied from it. In one transaction, so the list
     /// never shows half a rename.
     /// </summary>
     private async Task MoveRecordsAsync(OeProjectRepository repository, string oldFullName, string newFullName, CancellationToken ct)
@@ -183,6 +192,7 @@ public sealed class RepositoryRenameService
             await _db.GitHubRepositoryFileChecks.Where(r => r.Repository.ToLower() == newKey).ExecuteDeleteAsync(ct);
             await _db.GitHubUpdatePullRequests.Where(r => r.Repository.ToLower() == newKey).ExecuteDeleteAsync(ct);
             await _db.TranslationMemorySources.Where(r => r.Repository.ToLower() == newKey).ExecuteDeleteAsync(ct);
+            await _db.GitHubRepositoryCandidates.Where(r => r.FullName.ToLower() == newKey).ExecuteDeleteAsync(ct);
         }
 
         // Some of these tables store the name lower-cased and some as GitHub spells
@@ -197,8 +207,37 @@ public sealed class RepositoryRenameService
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.Repository, r => r.Repository == oldKey ? newKey : newFullName), ct);
         await _db.TranslationMemorySources.Where(r => r.Repository.ToLower() == oldKey)
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.Repository, r => r.Repository == oldKey ? newKey : newFullName), ct);
+        // The organisation's repository list: matched against the solutions by address,
+        // so a stale entry would list the repository as on no solution.
+        var htmlUrl = $"https://github.com/{newFullName}";
+        var cloneUrl = $"https://github.com/{newFullName}.git";
+        await _db.GitHubRepositoryCandidates.Where(r => r.FullName.ToLower() == oldKey)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.FullName, newFullName)
+                .SetProperty(r => r.HtmlUrl, htmlUrl)
+                .SetProperty(r => r.CloneUrl, cloneUrl), ct);
+        // Template modules copied from it: a push is matched to them by name.
+        await _db.Modules.Where(m => m.SourceRepository != null && m.SourceRepository.ToLower() == oldKey)
+            .ExecuteUpdateAsync(s => s.SetProperty(m => m.SourceRepository, newFullName), ct);
 
         await transaction.CommitAsync(ct);
+    }
+
+    /// <summary>
+    /// Whether an active solution other than <paramref name="projectId"/> has
+    /// <paramref name="fullName"/> among its repositories. Org-scoped by the query
+    /// filter; addresses are compared in memory as <c>owner/name</c>, since they are
+    /// typed with and without <c>.git</c>.
+    /// </summary>
+    private async Task<bool> IsClaimedElsewhereAsync(int projectId, string fullName, CancellationToken ct)
+    {
+        var urls = await (
+                from r in _db.OeProjectRepositories.AsNoTracking()
+                join p in _db.OeProjects.AsNoTracking() on r.ProjectId equals p.Id
+                where p.DeletedAt == null && p.Id != projectId && r.Provider == RepositoryProvider.GitHub
+                select r.Url)
+            .ToListAsync(ct);
+        return urls.Any(u => string.Equals(DependencyDriftService.ToFullName(u), fullName, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>The repository's address with its new name, keeping a <c>.git</c> ending when it had one.</summary>

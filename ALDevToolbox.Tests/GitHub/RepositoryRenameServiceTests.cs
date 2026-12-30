@@ -112,6 +112,102 @@ public sealed class RepositoryRenameServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task The_repository_list_and_template_modules_follow_the_new_name()
+    {
+        await _db.LinkGitHubAccountAsync(UserId);
+        var repositoryId = await SeedAsync(OldRepo);
+        var now = DateTime.UtcNow;
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryCandidates.Add(new GitHubRepositoryCandidate
+            {
+                OrganizationId = TestDb.DefaultOrgId, FullName = OldRepo,
+                HtmlUrl = $"https://github.com/{OldRepo}", CloneUrl = $"https://github.com/{OldRepo}.git",
+                DefaultBranch = "main", AppName = "Payment Import", AppId = "1c0ffee0-0000-4000-8000-000000000001",
+                AppJsonPath = "app.json", DiscoveredAt = now, LastSeenAt = now,
+            });
+            ctx.Modules.Add(new Module
+            {
+                OrganizationId = TestDb.DefaultOrgId, Key = "payments", Name = "Payments", ExtensionName = "Payments",
+                SourceRepository = OldRepo, CreatedAt = now, UpdatedAt = now,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Get, $"/repos/{OldRepo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(OldRepo))
+            .On(HttpMethod.Patch, $"/repos/{OldRepo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(NewRepo));
+
+        await RenameAsync(api, repositoryId, "payment-import");
+
+        await using var check = _db.NewContext();
+        (await check.GitHubRepositoryCandidates.AsNoTracking().SingleAsync())
+            .Should().Match<GitHubRepositoryCandidate>(c => c.FullName == NewRepo && c.CloneUrl == $"https://github.com/{NewRepo}.git");
+        (await check.Modules.AsNoTracking().SingleAsync(m => m.Key == "payments")).SourceRepository.Should().Be(NewRepo);
+    }
+
+    [Fact]
+    public async Task Another_organisations_rows_under_the_same_name_are_left_alone()
+    {
+        await _db.LinkGitHubAccountAsync(UserId);
+        var repositoryId = await SeedAsync(OldRepo);
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryChecks.Add(new GitHubRepositoryCheck
+            {
+                OrganizationId = TestDb.OtherOrgId, Repository = OldRepo, Application = "27.0", CheckedAt = DateTime.UtcNow,
+            });
+            ctx.GitHubRepositoryChecks.Add(new GitHubRepositoryCheck
+            {
+                OrganizationId = TestDb.OtherOrgId, Repository = NewRepo, Application = "19.0", CheckedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Get, $"/repos/{OldRepo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(OldRepo))
+            .On(HttpMethod.Patch, $"/repos/{OldRepo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(NewRepo));
+
+        await RenameAsync(api, repositoryId, "payment-import");
+
+        _db.OrgContext.CurrentOrganizationId = TestDb.OtherOrgId;
+        await using var check = _db.NewContext();
+        (await check.GitHubRepositoryChecks.AsNoTracking().OrderBy(c => c.Application).Select(c => c.Repository).ToListAsync())
+            .Should().Equal(NewRepo, OldRepo);
+    }
+
+    [Fact]
+    public async Task A_name_another_solution_already_has_is_refused_before_asking_github_to_rename()
+    {
+        await _db.LinkGitHubAccountAsync(UserId);
+        var repositoryId = await SeedAsync(OldRepo);
+        await SeedAsync(NewRepo, solutionName: "CRONUS A/S other");
+        var api = new FakeGitHubApi()
+            .OnMoved($"/repos/{OldRepo}", "https://api.github.com/repositories/4242")
+            .On(HttpMethod.Get, "/repositories/4242", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(NewRepo, id: 4242));
+
+        var act = () => RenameAsync(api, repositoryId, "payment-import");
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryRenameService.NameField].Should().Contain("another solution already has");
+        api.Calls.Should().NotContain(c => c.StartsWith("PATCH"));
+    }
+
+    [Fact]
+    public async Task Another_reason_github_gives_for_refusing_the_name_is_shown()
+    {
+        await _db.LinkGitHubAccountAsync(UserId);
+        var repositoryId = await SeedAsync(OldRepo);
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Get, $"/repos/{OldRepo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(OldRepo))
+            .On(HttpMethod.Patch, $"/repos/{OldRepo}", HttpStatusCode.UnprocessableEntity,
+                """{"message":"Validation Failed","errors":[{"resource":"Repository","code":"custom","field":"name","message":"name is reserved"}]}""");
+
+        var act = () => RenameAsync(api, repositoryId, "payment-import");
+
+        (await act.Should().ThrowAsync<PlanValidationException>())
+            .Which.Errors[RepositoryRenameService.NameField].Should().Contain("name is reserved");
+    }
+
+    [Fact]
     public async Task A_repository_already_renamed_on_github_is_caught_up_with_without_renaming_it_again()
     {
         await _db.LinkGitHubAccountAsync(UserId);
@@ -232,7 +328,8 @@ public sealed class RepositoryRenameServiceTests : IDisposable
     }
 
     private async Task<int> SeedAsync(
-        string fullName, string? displayName = null, ProjectVisibility visibility = ProjectVisibility.Public)
+        string fullName, string? displayName = null, ProjectVisibility visibility = ProjectVisibility.Public,
+        string solutionName = "CRONUS A/S payments")
     {
         await using var ctx = _db.NewContext();
         var now = DateTime.UtcNow;
@@ -247,7 +344,7 @@ public sealed class RepositoryRenameServiceTests : IDisposable
         ctx.OeProjects.Add(new OeProject
         {
             OrganizationId = TestDb.DefaultOrgId,
-            Name = "CRONUS A/S payments",
+            Name = solutionName,
             DefaultArtifactCountry = "dk",
             Visibility = visibility,
             CreatedByUserId = null,

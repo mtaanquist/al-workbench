@@ -374,8 +374,12 @@
         <input class="input" type="text" id="repo-rename" @bind="_renameDraft" @bind:event="oninput"
                pattern="@GitHubWorkspaceRepositoryService.NamePattern" maxlength="100" required
                autocomplete="off" spellcheck="false" placeholder="e.g. CRONUS-Customer" />
+        @if (RenameDraftHasBadCharacters())
+        {
+            <FieldError Message="Use letters, digits, hyphens, underscores and full stops." />
+        }
         <span class="field__hint">
-            Renames it on GitHub too, and keeps its builds and pipelines. Already renamed it on GitHub? Enter the name it has there.
+            Renames it on GitHub too. Builds and pipelines carry on, and GitHub sends the old name on to the new one. Already renamed it on GitHub? Enter the name it has there.
         </span>
     </div>
 </ConfirmDialog>
@@ -872,6 +876,12 @@
         await ReloadKeepingResultsAsync();
     }
 
+    private bool RenameDraftHasBadCharacters()
+    {
+        var name = _renameDraft.Trim();
+        return name.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(name, GitHubWorkspaceRepositoryService.NamePattern);
+    }
+
     private bool RenameDraftIsValid()
     {
         var name = _renameDraft.Trim();
@@ -885,7 +895,7 @@
         if (_renameDialog is null) return;
         _renameFrom = ShortName(row);
         _renameDraft = _renameFrom;
-        if (!await _renameDialog.OpenAsync()) return;
+        if (!await _renameDialog.OpenAsync($"Rename {_renameFrom}", string.Empty, "Rename", "btn--primary", "pencil")) return;
 
         _busy = true;
         _error = null;
@@ -898,7 +908,7 @@
                 .RenameAsync(row.RepositoryId, _renameDraft);
             var shortName = result.FullName[(result.FullName.IndexOf('/') + 1)..];
             _results[row.RepositoryId] = new RowResult(
-                result.AlreadyRenamed ? $"Now called {shortName} here too, as on GitHub." : $"Renamed from {_renameFrom}.",
+                result.AlreadyRenamed ? $"Updated to match GitHub: now {shortName}." : $"Renamed to {shortName} (was {_renameFrom}).",
                 null, IsProblem: false);
         }
         catch (PlanValidationException ex)
@@ -918,7 +928,7 @@
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Logger.LogError(ex, "Renaming {Repository} failed.", row.FullName);
-            _results[row.RepositoryId] = new RowResult("The rename did not finish. Reload the page to see the repository's name, and try again.", null, IsProblem: true);
+            _results[row.RepositoryId] = new RowResult("Something went wrong part-way. Reload the page to see the current name. If GitHub already shows the new name, rename it here again with that name.", null, IsProblem: true);
         }
         finally
         {
