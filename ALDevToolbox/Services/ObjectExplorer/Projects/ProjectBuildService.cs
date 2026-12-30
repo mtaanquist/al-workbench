@@ -388,19 +388,37 @@ public sealed class ProjectBuildService
 
             // 3. Resolve the target BC version + country, download Microsoft symbols.
             var country = ResolveCountry(project.DefaultArtifactCountry);
-            var majorMinor = SelectTargetMajorMinor(discovered.Select(d => d.Manifest));
-            if (majorMinor is null)
-            {
-                throw new InvalidOperationException(
+            var target = SelectBuildTarget(discovered.Select(d => d.Manifest).ToList())
+                ?? throw new InvalidOperationException(
                     "None of the extensions declare an 'application' (or 'platform') version, so the matching Business Central symbols can't be resolved.");
-            }
 
             ResolvedArtifact resolved;
             if (options.Target == BcBuildTarget.Current)
             {
-                resolved = await _artifacts.ResolveOnPremAsync(country, majorMinor, ct)
-                    ?? throw new InvalidOperationException(
-                        $"No Business Central artifact matched application {majorMinor} for country '{country}'. Check the version and country.");
+                var raised = target.RaisedBy is not null
+                    ? await _artifacts.ResolveOnPremAsync(country, target.MajorMinor, ct)
+                    : null;
+                if (raised is not null)
+                {
+                    resolved = raised;
+                    logs.Add(new PendingLog(null, "Build",
+                        $"Building against Business Central {target.MajorMinor} rather than {target.DeclaredMajorMinor} from app.json, "
+                        + $"because the extensions depend on {target.RaisedBy!.Name} {target.RaisedBy.Version}."));
+                }
+                else
+                {
+                    if (target.RaisedBy is not null)
+                    {
+                        // A cumulative update Microsoft has not published as an artifact for
+                        // this country yet: build against app.json rather than not at all.
+                        logs.Add(new PendingLog(null, "Build",
+                            $"The extensions depend on {target.RaisedBy.Name} {target.RaisedBy.Version}, but there is no Business Central {target.MajorMinor} ({country}) "
+                            + $"to build against yet, so this build uses {target.DeclaredMajorMinor} from app.json and {target.RaisedBy.Name} may be reported missing."));
+                    }
+                    resolved = await _artifacts.ResolveOnPremAsync(country, target.DeclaredMajorMinor, ct)
+                        ?? throw new InvalidOperationException(
+                            $"No Business Central artifact matched application {target.DeclaredMajorMinor} for country '{country}'. Check the version and country.");
+                }
             }
             else
             {
@@ -2781,6 +2799,10 @@ public sealed class ProjectBuildService
         IReadOnlyList<string> probingPaths, IReadOnlyList<string> notes, CancellationToken ct)
     {
         var outFile = Path.Combine(symbolsDir, SafeAppFileName(app.Manifest));
+        // Windows ignores letter case in a layout path and the compiler here does not;
+        // match it up in this build's copy so a repository that builds on a developer's
+        // machine builds here too, and say so at the top of the compile log.
+        var caseNotes = LayoutPathCaseRepair.Repair(app.ProjectDir);
         var args = new List<string>(compiler.LeadingArguments)
         {
             "/project:" + app.ProjectDir,
@@ -2802,7 +2824,7 @@ public sealed class ProjectBuildService
 
         var result = await _processRunner.RunAsync(new ProcessRunRequest(compiler.FileName, args, app.ProjectDir, env, CompileTimeout()), ct);
         // alc writes diagnostics to stdout; keep both streams for the build log.
-        var log = string.Join("\n", notes.Concat(new[] { result.StdOut, result.StdErr }).Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+        var log = string.Join("\n", caseNotes.Concat(notes).Concat(new[] { result.StdOut, result.StdErr }).Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
         if (result.Succeeded && File.Exists(outFile))
         {
             return (outFile, log);
@@ -2953,8 +2975,25 @@ public sealed class ProjectBuildService
     /// <summary>Parses an <c>app.json</c> body into a manifest, tolerant of trailing commas / comments. Null when unreadable.</summary>
     internal static AppJsonManifest? ParseManifest(string json) => AppJsonManifestParser.Parse(json);
 
-    /// <summary>The highest <c>application</c> (else <c>platform</c>) Major.Minor any extension requires, or null when none declare one.</summary>
-    internal static string? SelectTargetMajorMinor(IEnumerable<AppJsonManifest> manifests)
+    /// <summary>The Major.Minor <see cref="SelectBuildTarget"/> picks, or null when no extension declares one.</summary>
+    internal static string? SelectTargetMajorMinor(IEnumerable<AppJsonManifest> manifests) =>
+        SelectBuildTarget(manifests.ToList())?.MajorMinor;
+
+    /// <summary>
+    /// The Business Central Major.Minor to compile against: the highest
+    /// <c>application</c> (else <c>platform</c>) any extension requires, raised to the
+    /// minor of its highest dependency published by Microsoft on that major. Null when
+    /// none declare a version.
+    ///
+    /// <para>A Microsoft app's version is the Business Central version it ships with,
+    /// so a dependency on OIOUBL 28.4 needs the 28.4 symbols even when <c>application</c>
+    /// says 28.0: the 28.0 artifact carries OIOUBL 28.0, and the feed's 28.4 package is
+    /// passed over as built for a newer Business Central. Only the minor is raised,
+    /// within the major the manifests ask for: a dependency naming another major is a
+    /// manifest to fix, not a reason to compile against a different release. An
+    /// extension the build compiles itself never raises it, whoever publishes it.</para>
+    /// </summary>
+    internal static BuildTarget? SelectBuildTarget(IReadOnlyList<AppJsonManifest> manifests)
     {
         Version? best = null;
         foreach (var m in manifests)
@@ -2962,8 +3001,29 @@ public sealed class ProjectBuildService
             var raw = !string.IsNullOrWhiteSpace(m.Application) ? m.Application : m.Platform;
             if (Version.TryParse(raw, out var v) && (best is null || v > best)) best = v;
         }
-        return best is null ? null : $"{best.Major}.{best.Minor}";
+        if (best is null) return null;
+        var declared = $"{best.Major}.{best.Minor}";
+
+        var siblings = manifests.Select(m => NormalizeAppId(m.Id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        AppJsonDependency? raiser = null;
+        Version? floor = null;
+        foreach (var dep in manifests.SelectMany(m => m.Dependencies))
+        {
+            if (!string.Equals(dep.Publisher.Trim(), MicrosoftPublisher, StringComparison.OrdinalIgnoreCase)
+                || siblings.Contains(NormalizeAppId(dep.Id))
+                || !Version.TryParse(dep.Version, out var dv)
+                || dv.Major != best.Major
+                || dv.Minor <= best.Minor
+                || (floor is not null && dv <= floor)) continue;
+            floor = dv;
+            raiser = dep;
+        }
+        return floor is null
+            ? new BuildTarget(declared, declared, null)
+            : new BuildTarget($"{floor.Major}.{floor.Minor}", declared, raiser);
     }
+
+    private const string MicrosoftPublisher = "Microsoft";
 
     /// <summary>
     /// Orders extensions dependencies-first: an app comes after every app in the set
@@ -3196,6 +3256,13 @@ public sealed record ProjectBuildOptions(
 
 /// <summary>A discovered extension: the folder holding its app.json, the parsed manifest, and the repo it came from.</summary>
 public sealed record DiscoveredApp(string ProjectDir, AppJsonManifest Manifest, ClonedRepo Repo);
+
+/// <summary>
+/// The Business Central Major.Minor a build compiles against, the one the manifests
+/// declare, and the Microsoft dependency that raised the first above the second (null
+/// when nothing did). See <see cref="ProjectBuildService.SelectBuildTarget"/>.
+/// </summary>
+public sealed record BuildTarget(string MajorMinor, string DeclaredMajorMinor, AppJsonDependency? RaisedBy);
 
 /// <summary>
 /// One extension surfaced by the live discovery clone for the "New build" picker:
