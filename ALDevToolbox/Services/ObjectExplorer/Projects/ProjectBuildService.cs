@@ -392,7 +392,11 @@ public sealed class ProjectBuildService
                 ?? throw new InvalidOperationException(
                     "None of the extensions declare an 'application' (or 'platform') version, so the matching Business Central symbols can't be resolved.");
 
-            ResolvedArtifact resolved;
+            // Read before the artifact, so a solution that stores its own Business Central
+            // symbols can build a version Microsoft no longer publishes.
+            var supplemental = await LoadSupplementalSymbolsAsync(projectId, ct);
+            ResolvedArtifact? resolved;
+            string? storedBaseMajorMinor = null;
             if (options.Target == BcBuildTarget.Current)
             {
                 var raised = target.RaisedBy is not null
@@ -407,7 +411,26 @@ public sealed class ProjectBuildService
                 }
                 else
                 {
-                    if (target.RaisedBy is not null)
+                    resolved = await _artifacts.ResolveOnPremAsync(country, target.DeclaredMajorMinor, ct);
+                    if (resolved is null)
+                    {
+                        // Microsoft no longer publishes this version (or never did for the
+                        // country): the solution's stored symbols stand in for it when they
+                        // carry the base apps of that version, else the build cannot start.
+                        var stored = StoredBaseSymbols(supplemental);
+                        if (stored is null || !IsSameMajorAtLeast(stored, target.DeclaredMajorMinor))
+                        {
+                            var found = stored is null ? "" : $" The solution stores Business Central {stored} symbols, which do not match.";
+                            throw new InvalidOperationException(
+                                $"No Business Central artifact matched application {target.DeclaredMajorMinor} for country '{country}'.{found} "
+                                + "Check the version and country, or upload that version's Microsoft symbols (System and Base Application) on the solution's Symbols tab to build against them.");
+                        }
+                        storedBaseMajorMinor = stored;
+                        logs.Add(new PendingLog(null, "Build",
+                            $"Microsoft publishes no Business Central {target.DeclaredMajorMinor} ({country}) symbols, "
+                            + $"so this build uses the Business Central {stored} symbols stored on this solution."));
+                    }
+                    else if (target.RaisedBy is not null)
                     {
                         // A cumulative update Microsoft has not published as an artifact for
                         // this country yet: build against app.json rather than not at all.
@@ -415,9 +438,6 @@ public sealed class ProjectBuildService
                             $"The extensions depend on {target.RaisedBy.Name} {target.RaisedBy.Version}, but there is no Business Central {target.MajorMinor} ({country}) "
                             + $"to build against yet, so this build uses {target.DeclaredMajorMinor} from app.json and {target.RaisedBy.Name} may be reported missing."));
                     }
-                    resolved = await _artifacts.ResolveOnPremAsync(country, target.DeclaredMajorMinor, ct)
-                        ?? throw new InvalidOperationException(
-                            $"No Business Central artifact matched application {target.DeclaredMajorMinor} for country '{country}'. Check the version and country.");
                 }
             }
             else
@@ -437,7 +457,8 @@ public sealed class ProjectBuildService
             // Stamped now rather than when the build finishes: a preview build that
             // fails to compile is the expected outcome, and it still has to say which
             // Business Central build it failed against.
-            if (build is not null)
+            var targetMajorMinor = resolved?.MajorMinor ?? storedBaseMajorMinor ?? target.DeclaredMajorMinor;
+            if (build is not null && resolved is not null)
             {
                 build.BcArtifactVersion = resolved.Version;
                 await _db.SaveChangesAsync(ct);
@@ -446,11 +467,11 @@ public sealed class ProjectBuildService
             var symbolsDir = Path.Combine(buildRoot, "symbols");
             Directory.CreateDirectory(symbolsDir);
             // Kept between builds, so the next build of this version reads it from disk (#1140).
-            using var artifactLease = await _artifactCache.GetAsync(
+            using var artifactLease = resolved is null ? null : await _artifactCache.GetAsync(
                 resolved.ApplicationUrl,
                 token => _artifacts.DownloadArtifactSetAsync(resolved.ApplicationUrl, token),
                 ct);
-            var download = artifactLease.Value;
+            var download = artifactLease?.Value;
             int? parentReleaseId;
             IReadOnlyList<ResolvedSymbolPackage> fromFeeds = [];
             var sharedDependencies = new List<ResolvedBuildArtifact>();
@@ -458,13 +479,13 @@ public sealed class ProjectBuildService
             {
                 try
                 {
-                    ExtractArtifactSymbols(download, symbolsDir);
+                    if (download is not null) ExtractArtifactSymbols(download, symbolsDir);
                 }
                 catch (InvalidDataException)
                 {
                     // A zip that cannot be read would fail every later build of this
                     // version too; drop it so the next one downloads it again.
-                    artifactLease.Discard();
+                    artifactLease!.Discard();
                     throw;
                 }
                 CopyCommittedSymbols(clones.Select(c => c.Dir).ToList(), symbolsDir);
@@ -472,8 +493,7 @@ public sealed class ProjectBuildService
                 // feeds, then from the organisation's own earlier builds (#901).
                 // Stored uploads are read first so neither fetches an app the
                 // operator has deliberately supplied.
-                var supplemental = await LoadSupplementalSymbolsAsync(projectId, ct);
-                fromFeeds = await ResolveDependencySymbolsAsync(projectId, discovered, supplemental, symbolsDir, resolved.MajorMinor, country, logs, sharedDependencies, ct);
+                fromFeeds = await ResolveDependencySymbolsAsync(projectId, discovered, supplemental, symbolsDir, targetMajorMinor, country, logs, sharedDependencies, ct);
                 // Operator-supplied symbols (the manual-symbols recovery path) are
                 // written last so they win over a stale committed/artifact/feed/build
                 // copy of the same package — the upload is the deliberate fix.
@@ -484,13 +504,15 @@ public sealed class ProjectBuildService
                 //    objects of its own (#1140), so it has no references to resolve:
                 //    it links the catalogue's preview when there is one and imports
                 //    nothing.
-                parentReleaseId = options.Target == BcBuildTarget.Current
-                    ? await EnsureParentReleaseAsync(resolved, download, releaseId, ct)
-                    : await ExistingParentReleaseAsync(resolved, ct);
+                //    Built from stored symbols, there is no Microsoft release to link.
+                parentReleaseId = resolved is null || download is null ? null
+                    : options.Target == BcBuildTarget.Current
+                        ? await EnsureParentReleaseAsync(resolved, download, releaseId, ct)
+                        : await ExistingParentReleaseAsync(resolved, ct);
             }
             finally
             {
-                artifactLease.Dispose();
+                artifactLease?.Dispose();
             }
 
             // 4b. Put each vendor package the feeds resolved into the Object
@@ -634,7 +656,7 @@ public sealed class ProjectBuildService
                             .ToList();
                         missingMessage = MissingDependencyReport.Compose(app.Manifest, missing, storedSymbols, failedSiblings,
                         [
-                            $"the Business Central {resolved.MajorMinor} ({country}) symbols",
+                            .. (resolved is null ? Array.Empty<string>() : [$"the Business Central {resolved.MajorMinor} ({country}) symbols"]),
                             "the repositories' .alpackages folders",
                             "Microsoft's public symbol feeds",
                             "the builds of this organisation's Public and Read-only solutions",
@@ -694,14 +716,14 @@ public sealed class ProjectBuildService
 
             // Project labels aren't unique (the release id is their identity), so
             // a rebuild of the same project+version reuses the same clean label.
-            var finalLabel = $"{project.Name} on BC {resolved.MajorMinor}";
+            var finalLabel = $"{project.Name} on BC {targetMajorMinor}";
             await FinalizeReleaseAsync(releaseId, finalLabel, parentReleaseId, dependencyReleaseIds, ct);
 
             _logger.LogInformation(
                 "Project build for {Project} (release {ReleaseId}): {Compiled} compiled, {Failed} failed, parent release {ParentReleaseId}.",
                 project.Name, releaseId, uploads.Count, results.Count(r => r.Status == ProjectBuildResultStatus.Failed), parentReleaseId);
 
-            return new ProjectBuildOutcome(uploads, results, parentReleaseId, finalLabel, resolved.MajorMinor,
+            return new ProjectBuildOutcome(uploads, results, parentReleaseId, finalLabel, targetMajorMinor,
                 IsPreview: options.Target != BcBuildTarget.Current);
         }
         finally
@@ -3330,6 +3352,36 @@ public sealed class ProjectBuildService
 
     /// <summary>A stored operator upload, read before the feeds run so its app id is never fetched over it.</summary>
     private sealed record SupplementalSymbol(string FileName, byte[] Content);
+
+    /// <summary>
+    /// The Business Central Major.Minor of the stored uploads when they carry Microsoft's
+    /// System app and its Base Application (or the Application app that names it), enough
+    /// to build without an artifact; null otherwise. The version is the Base Application's
+    /// (else Application's). A stored file that is not a readable package does not count.
+    /// </summary>
+    private static string? StoredBaseSymbols(IReadOnlyList<SupplementalSymbol> stored)
+    {
+        var versions = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
+        foreach (var symbol in stored)
+        {
+            using var stream = new MemoryStream(symbol.Content, writable: false);
+            if (AppPackageReader.TryReadManifest(stream) is { } manifest
+                && string.Equals(manifest.Publisher, MicrosoftPublisher, StringComparison.OrdinalIgnoreCase)
+                && Version.TryParse(manifest.Version, out var v)
+                && (!versions.TryGetValue(manifest.Name, out var seen) || v > seen))
+            {
+                versions[manifest.Name] = v;
+            }
+        }
+        if (!versions.ContainsKey("System")) return null;
+        var baseApp = versions.GetValueOrDefault("Base Application") ?? versions.GetValueOrDefault("Application");
+        return baseApp is null ? null : $"{baseApp.Major}.{baseApp.Minor}";
+    }
+
+    /// <summary>True when <paramref name="majorMinor"/> is on the same major as <paramref name="declared"/> and not below it.</summary>
+    private static bool IsSameMajorAtLeast(string majorMinor, string declared) =>
+        Version.TryParse(majorMinor, out var have) && Version.TryParse(declared, out var want)
+        && have.Major == want.Major && have >= want;
 
     /// <summary>A captured log section accumulated during a build, before it's persisted as a <see cref="OeProjectBuildLog"/>.</summary>
     internal sealed record PendingLog(int? RepoId, string Section, string Content);
