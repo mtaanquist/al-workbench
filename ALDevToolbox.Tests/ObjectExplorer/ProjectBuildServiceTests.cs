@@ -272,6 +272,75 @@ public sealed class ProjectBuildServiceTests
             .Should().BeNull();
     }
 
+    [Fact]
+    public void SelectTargetMajorMinor_raises_the_minor_to_the_highest_Microsoft_dependency()
+    {
+        // application 28.0 with OIOUBL 28.4: the 28.0 symbols carry OIOUBL 28.0, and the
+        // feed's 28.4 package needs the 28.4 Base Application.
+        var manifest = new AppJsonManifest("app", "CRONUS App", "CRONUS", "1.0.0.0", "28.0.0.0", null, null,
+        [
+            new AppJsonDependency("ac762be1-e90f-4a72-b519-612a5e3ddc2e", "OIOUBL", "28.4.0.0", "Microsoft"),
+            new AppJsonDependency("e1d97edc-c239-46b4-8d84-6368bdf67c8b", "E-Document Core", "28.2.0.0", "microsoft"),
+        ]);
+
+        ProjectBuildService.SelectTargetMajorMinor([manifest]).Should().Be("28.4");
+    }
+
+    [Fact]
+    public void SelectTargetMajorMinor_ignores_vendor_and_other_major_dependencies()
+    {
+        var manifest = new AppJsonManifest("app", "CRONUS App", "CRONUS", "1.0.0.0", "28.1.0.0", null, null,
+        [
+            new AppJsonDependency("11111111-0000-0000-0000-000000000001", "Continia Core", "28.9.0.0", "Continia Software"),
+            new AppJsonDependency("11111111-0000-0000-0000-000000000002", "Some Microsoft App", "29.0.0.0", "Microsoft"),
+            new AppJsonDependency("11111111-0000-0000-0000-000000000003", "Older Microsoft App", "28.0.0.0", "Microsoft"),
+            new AppJsonDependency("11111111-0000-0000-0000-000000000004", "No Version", null, "Microsoft"),
+        ]);
+
+        ProjectBuildService.SelectTargetMajorMinor([manifest]).Should().Be("28.1");
+    }
+
+    [Fact]
+    public void SelectBuildTarget_reads_the_floor_from_one_manifest_and_application_from_another()
+    {
+        var core = new AppJsonManifest("11111111-0000-0000-0000-00000000000a", "Core", "CRONUS", "1.0.0.0", "28.1.0.0", null, null, []);
+        var einvoice = new AppJsonManifest("11111111-0000-0000-0000-00000000000b", "E-Invoice", "CRONUS", "1.0.0.0", "28.0.0.0", null, null,
+            [new AppJsonDependency("ac762be1-e90f-4a72-b519-612a5e3ddc2e", "OIOUBL", "28.4.0.0", " Microsoft ")]);
+
+        var target = ProjectBuildService.SelectBuildTarget([core, einvoice]);
+
+        target.Should().NotBeNull();
+        target!.MajorMinor.Should().Be("28.4");
+        target.DeclaredMajorMinor.Should().Be("28.1");
+        target.RaisedBy!.Name.Should().Be("OIOUBL");
+    }
+
+    [Fact]
+    public void SelectBuildTarget_is_not_raised_by_an_extension_the_build_compiles_itself()
+    {
+        const string siblingId = "11111111-0000-0000-0000-00000000000c";
+        var sibling = new AppJsonManifest(siblingId, "Base", "Microsoft", "28.6.0.0", "28.0.0.0", null, null, []);
+        var dependent = new AppJsonManifest("11111111-0000-0000-0000-00000000000d", "Ext", "CRONUS", "1.0.0.0", "28.0.0.0", null, null,
+            [new AppJsonDependency(siblingId.ToUpperInvariant(), "Base", "28.6.0.0", "Microsoft")]);
+
+        var target = ProjectBuildService.SelectBuildTarget([sibling, dependent]);
+
+        target!.MajorMinor.Should().Be("28.0");
+        target.RaisedBy.Should().BeNull();
+    }
+
+    [Fact]
+    public void The_manifest_parser_keeps_each_dependency_publisher()
+    {
+        var manifest = AppJsonManifestParser.Parse("""
+            { "id": "a", "name": "A", "publisher": "CRONUS", "version": "1.0.0.0",
+              "dependencies": [ { "id": "b", "name": "OIOUBL", "publisher": "Microsoft", "version": "28.4.0.0" },
+                                { "id": "c", "name": "No Publisher", "version": "1.0.0.0" } ] }
+            """);
+
+        manifest!.Dependencies.Select(d => d.Publisher).Should().Equal("Microsoft", "");
+    }
+
     // ── TopologicalOrder ────────────────────────────────────────────────
 
     [Fact]
