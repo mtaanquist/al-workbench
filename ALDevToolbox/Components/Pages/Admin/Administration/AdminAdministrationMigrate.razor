@@ -208,8 +208,9 @@
                                         <SolutionPicker InputId="mig-customer" Label="Customer name"
                                                         Placeholder="e.g. CRONUS A/S" MaxLength="@CustomerNaming.MaxLength" Required="true"
                                                         Hint="Names the workspace and the solution. Pick the customer's solution if it exists, or type a new name."
-                                                        Value="@_customerName" ValueChanged="OnCustomerPickerChangedAsync"
-                                                        Selected="_customerSolution" SelectedChanged="OnCustomerSolutionPickedAsync"
+                                                        Value="@_customerName" ValueChanged="OnCustomerPickerChanged"
+                                                        Selected="_customerSolution" SelectedChanged="OnCustomerSolutionPicked"
+                                                        SelectedHint=""
                                                         @bind-CreateNew="_newCustomerSolution" @ref="_customerPicker" />
                                     }
                                     <FieldError Field="@RepositoryMigrationService.CustomerField" Errors="_errors" />
@@ -486,6 +487,7 @@
     private SolutionPicker? _customerPicker;
     private SolutionOption? _customerSolution;
     private bool _newCustomerSolution;
+    private string? _shortNameFromSolution;
     private ElementReference _projectInput;
     private bool _focusAfterRender;
     private MigrationGitHubReadiness? _github;
@@ -521,6 +523,7 @@
                 if (_templates.Any(t => t.Key == _preview.TemplateKey)) _templateKey = _preview.TemplateKey;
                 _customerName = _preview.CustomerName;
                 _customerSolution = null;
+                _newCustomerSolution = false;
                 _shortName = _preview.ShortName ?? string.Empty;
                 _addTemplateExtensions = _preview.AddTemplateExtensions;
                 _sharedExtension = _preview.SharedExtension;
@@ -570,21 +573,40 @@
     }
 
     /// <summary>Typing in the customer picker: the name is free text again until a solution is picked.</summary>
-    private async Task OnCustomerPickerChangedAsync(string value)
+    /// The check is not awaited here: the picker raises the pick only after this
+    /// returns, and waiting out the check first would show the box editable again
+    /// in between.
+    private void OnCustomerPickerChanged(string value)
     {
         _customerName = value;
-        await CheckCustomerNameAsync();
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await CheckCustomerNameAsync();
+                StateHasChanged();
+            }
+            catch (Exception ex)
+            {
+                Log.LogWarning(ex, "Could not check the migration's customer name.");
+            }
+        });
     }
 
     /// <summary>
     /// A solution picked in the customer picker. Its short name is offered when none
     /// was typed; everything else the run reads from the solution itself.
     /// </summary>
-    private Task OnCustomerSolutionPickedAsync(SolutionOption? option)
+    private void OnCustomerSolutionPicked(SolutionOption? option)
     {
         _customerSolution = option;
-        if (option is not null && _shortName.Length == 0 && !string.IsNullOrWhiteSpace(option.ShortName)) _shortName = option.ShortName;
-        return Task.CompletedTask;
+        // A short name the pick filled in goes with it; one the Admin typed stays.
+        if (_shortNameFromSolution is not null && _shortName == _shortNameFromSolution) _shortName = string.Empty;
+        _shortNameFromSolution = null;
+        if (option is not null && _shortName.Length == 0 && !string.IsNullOrWhiteSpace(option.ShortName))
+        {
+            _shortName = _shortNameFromSolution = option.ShortName;
+        }
     }
 
     /// <summary>Switches between a customer's repositories and one shared extension; the name is checked again for the other kind.</summary>
@@ -593,6 +615,7 @@
         if (_sharedExtension == shared) return;
         _sharedExtension = shared;
         _customerSolution = null;
+        _newCustomerSolution = false;
         // A finished preview was laid out for the other kind; Create repository must not act on it.
         if (_preview is { IsActive: false })
         {
@@ -647,6 +670,7 @@
         }
         _customerName = row.CustomerName;
         _customerSolution = null;
+        _newCustomerSolution = false;
         _folderNames = new(StringComparer.Ordinal); // renames belong to the preview they were typed on
         _nameClash = null;
         // Runs recorded before the short name and the switch were kept (#1706) say
