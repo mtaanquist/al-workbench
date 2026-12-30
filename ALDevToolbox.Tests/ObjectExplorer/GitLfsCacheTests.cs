@@ -11,6 +11,8 @@ namespace ALDevToolbox.Tests.ObjectExplorer;
 /// </summary>
 public sealed class GitLfsCacheTests : IDisposable
 {
+    private const string Url = "https://github.com/consortio/cronus";
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "aldt-lfs-cache-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
@@ -35,21 +37,40 @@ public sealed class GitLfsCacheTests : IDisposable
     {
         var cache = NewCache();
         string first;
-        using (var lease = await cache.EnterAsync(7, TestContext.Current.CancellationToken))
+        using (var lease = await cache.EnterAsync(7, Url, TestContext.Current.CancellationToken))
         {
             first = lease!.Value;
             AddObject(first, "abcd", 10);
         }
 
-        using (var again = await cache.EnterAsync(7, TestContext.Current.CancellationToken))
+        using (var again = await cache.EnterAsync(7, Url, TestContext.Current.CancellationToken))
         {
             again!.Value.Should().Be(first);
             File.Exists(Path.Combine(first, "objects", "ab", "abcd")).Should().BeTrue();
         }
-        using (var other = await cache.EnterAsync(8, TestContext.Current.CancellationToken))
+        using (var other = await cache.EnterAsync(8, Url, TestContext.Current.CancellationToken))
         {
             other!.Value.Should().NotBe(first);
         }
+    }
+
+    [Fact]
+    public async Task A_repository_whose_address_changed_starts_on_an_empty_store()
+    {
+        // Otherwise a pointer in the new repository could reach a file only the old one held.
+        var cache = NewCache();
+        var ct = TestContext.Current.CancellationToken;
+        string before;
+        using (var lease = await cache.EnterAsync(7, Url, ct))
+        {
+            before = lease!.Value;
+            AddObject(before, "abcd", 10);
+        }
+
+        using var moved = await cache.EnterAsync(7, "https://github.com/consortio/elsewhere", ct);
+
+        moved!.Value.Should().NotBe(before);
+        Directory.Exists(Path.Combine(moved.Value, "objects")).Should().BeFalse();
     }
 
     [Fact]
@@ -57,7 +78,7 @@ public sealed class GitLfsCacheTests : IDisposable
     {
         var cache = NewCache(maxBytes: 0);
 
-        (await cache.EnterAsync(7, TestContext.Current.CancellationToken)).Should().BeNull();
+        (await cache.EnterAsync(7, Url, TestContext.Current.CancellationToken)).Should().BeNull();
         Directory.Exists(_root).Should().BeFalse();
     }
 
@@ -69,7 +90,7 @@ public sealed class GitLfsCacheTests : IDisposable
         var stores = new Dictionary<int, string>();
         foreach (var id in new[] { 1, 2 })
         {
-            using var lease = await cache.EnterAsync(id, ct);
+            using var lease = await cache.EnterAsync(id, Url, ct);
             stores[id] = lease!.Value;
             AddObject(lease.Value, "ab" + id, 100);
         }
@@ -77,9 +98,9 @@ public sealed class GitLfsCacheTests : IDisposable
         File.SetLastWriteTimeUtc(Path.Combine(stores[2], GitLfsCache.LastUsedFile), DateTime.UtcNow.AddDays(-1));
 
         // Repository 1 is the oldest, but a pull is using it, so repository 2 goes.
-        var held = await cache.EnterAsync(1, ct);
+        var held = await cache.EnterAsync(1, Url, ct);
         File.SetLastWriteTimeUtc(Path.Combine(stores[1], GitLfsCache.LastUsedFile), DateTime.UtcNow.AddDays(-2));
-        using (var third = await cache.EnterAsync(3, ct))
+        using (var third = await cache.EnterAsync(3, Url, ct))
         {
             AddObject(third!.Value, "ab3", 100);
         }
@@ -95,10 +116,10 @@ public sealed class GitLfsCacheTests : IDisposable
     {
         var cache = NewCache();
         var ct = TestContext.Current.CancellationToken;
-        var first = await cache.EnterAsync(7, ct);
+        var first = await cache.EnterAsync(7, Url, ct);
 
-        var second = cache.EnterAsync(7, ct);
-        var other = await cache.EnterAsync(8, ct);
+        var second = cache.EnterAsync(7, Url, ct);
+        var other = await cache.EnterAsync(8, Url, ct);
         second.IsCompleted.Should().BeFalse();
 
         first!.Dispose();

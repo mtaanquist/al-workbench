@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using ALDevToolbox.Services.Configuration;
 using ALDevToolbox.Services.Workers;
 
@@ -12,11 +14,12 @@ namespace ALDevToolbox.Services.ObjectExplorer.Projects;
 ///
 /// <para>
 /// Each repository gets its own git-lfs object store under
-/// <c>{AL_COMPILER_DIR}/lfs-cache/{repository id}</c>, on the <c>app-altool</c> volume,
+/// <c>{AL_COMPILER_DIR}/lfs-cache/{repository id}-{address hash}</c>, on the <c>app-altool</c> volume,
 /// handed to <c>git lfs pull</c> as <c>lfs.storage</c>. git-lfs then skips every object
-/// already there. Stores are per repository, never shared, so a build only ever reads
-/// objects its own repository's pointers led to before: a pointer naming an object from
-/// another organisation's repository finds nothing. One pull per repository runs at a
+/// already there. Stores are per repository and address, never shared, so a build only
+/// ever reads objects its own repository's pointers led to before: a pointer naming an
+/// object from another repository finds nothing, and neither does one from a repository
+/// whose address was changed to point somewhere else. One pull per repository runs at a
 /// time, and a store a pull is using is never evicted under it. When the cache grows past
 /// <see cref="GitLfsCacheOptions.MaxBytes"/>, the stores used longest ago go first.
 /// </para>
@@ -28,8 +31,8 @@ public sealed class GitLfsCache
 
     private readonly GitLfsCacheOptions _options;
     private readonly ILogger<GitLfsCache> _logger;
-    private readonly KeyedGate<int> _pulls = new();
-    private readonly InUseLeases<int> _inUse = new();
+    private readonly KeyedGate<string> _pulls = new();
+    private readonly InUseLeases<string> _inUse = new(StringComparer.Ordinal);
 
     public GitLfsCache(GitLfsCacheOptions options, ILogger<GitLfsCache> logger)
     {
@@ -38,29 +41,30 @@ public sealed class GitLfsCache
     }
 
     /// <summary>
-    /// The object store folder for <paramref name="repositoryId"/>, held for one pull: null
+    /// The object store folder for <paramref name="repositoryId"/> at <paramref name="repositoryUrl"/>, held for one pull: null
     /// when the cache is off or cannot be used, in which case git-lfs keeps the objects in
     /// the clone. Dispose the lease once the pull is done; the next pull of the same
     /// repository waits until then.
     /// </summary>
-    public async Task<InUseLease<string>?> EnterAsync(int repositoryId, CancellationToken ct = default)
+    public async Task<InUseLease<string>?> EnterAsync(int repositoryId, string repositoryUrl, CancellationToken ct = default)
     {
         if (_options.MaxBytes <= 0) return null;
 
-        var gate = await _pulls.EnterAsync(repositoryId, ct).ConfigureAwait(false);
-        var store = StoreOf(repositoryId);
-        var lease = _inUse.Hold(repositoryId, store);
+        var key = KeyOf(repositoryId, repositoryUrl);
+        var gate = await _pulls.EnterAsync(key, ct).ConfigureAwait(false);
+        var store = Path.Combine(_options.Directory, key);
+        var lease = _inUse.Hold(key, store);
         try
         {
             Directory.CreateDirectory(store);
             File.WriteAllText(Path.Combine(store, LastUsedFile), string.Empty);
-            File.SetLastWriteTimeUtc(Path.Combine(store, LastUsedFile), DateTime.UtcNow);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not use the Git LFS cache for repository {RepositoryId}; this build downloads its LFS files into the clone.", repositoryId);
             lease.Dispose();
             gate.Dispose();
+            if (ex is not (IOException or UnauthorizedAccessException)) throw;
+            _logger.LogWarning(ex, "Could not use the Git LFS cache for repository {RepositoryId}; this build downloads its LFS files into the clone.", repositoryId);
             return null;
         }
 
@@ -91,45 +95,56 @@ public sealed class GitLfsCache
     private void EvictCore()
     {
         if (!Directory.Exists(_options.Directory)) return;
+        // Measured outside the lock: walking gigabytes of objects must not hold up a pull
+        // taking its store. A store that grows meanwhile is caught next time.
+        var stores = Directory.EnumerateDirectories(_options.Directory)
+            .Select(path => new
+            {
+                Path = path,
+                Key = System.IO.Path.GetFileName(path),
+                Bytes = SizeOf(path),
+                LastUsed = File.GetLastWriteTimeUtc(System.IO.Path.Combine(path, LastUsedFile)),
+            })
+            .ToList();
+        var total = stores.Sum(s => s.Bytes);
+        if (total <= _options.MaxBytes) return;
+
         _inUse.Locked(isHeld =>
         {
-            var stores = Directory.EnumerateDirectories(_options.Directory)
-                .Select(path => (Path: path, Id: int.TryParse(System.IO.Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : (int?)null))
-                .Where(s => s.Id is not null)
-                .Select(s => new
-                {
-                    s.Path,
-                    Id = s.Id!.Value,
-                    Bytes = SizeOf(s.Path),
-                    LastUsed = File.GetLastWriteTimeUtc(System.IO.Path.Combine(s.Path, LastUsedFile)),
-                })
-                .ToList();
-
-            var total = stores.Sum(s => s.Bytes);
             foreach (var store in stores.OrderBy(s => s.LastUsed))
             {
                 if (total <= _options.MaxBytes) break;
-                if (isHeld(store.Id)) continue;
+                if (isHeld(store.Key)) continue;
                 try
                 {
                     Directory.Delete(store.Path, recursive: true);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    _logger.LogWarning(ex, "Could not remove the Git LFS cache of repository {RepositoryId}.", store.Id);
+                    _logger.LogWarning(ex, "Could not remove the Git LFS cache {Store}.", store.Key);
                     continue;
                 }
                 total -= store.Bytes;
-                _logger.LogInformation("Removed the Git LFS cache of repository {RepositoryId} ({Bytes} bytes) to stay within the cache size.", store.Id, store.Bytes);
+                _logger.LogInformation("Removed the Git LFS cache {Store} ({Bytes} bytes) to stay within the cache size.", store.Key, store.Bytes);
             }
         });
     }
 
-    private static long SizeOf(string directory) =>
-        new DirectoryInfo(directory)
-            .EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint })
-            .Sum(f => f.Length);
+    // A file git-lfs adds or removes mid-walk is skipped rather than failing the pass.
+    private static long SizeOf(string directory)
+    {
+        long bytes = 0;
+        foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*",
+                     new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+        {
+            try { bytes += file.Length; }
+            catch (FileNotFoundException) { }
+        }
+        return bytes;
+    }
 
-    private string StoreOf(int repositoryId) =>
-        Path.Combine(_options.Directory, repositoryId.ToString(CultureInfo.InvariantCulture));
+    /// <summary>The store's folder name: the repository's id, and a hash of its address so a changed address starts empty.</summary>
+    internal static string KeyOf(int repositoryId, string repositoryUrl) =>
+        repositoryId.ToString(CultureInfo.InvariantCulture) + "-"
+        + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(repositoryUrl.Trim())))[..16];
 }

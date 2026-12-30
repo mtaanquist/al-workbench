@@ -2120,7 +2120,7 @@ public sealed class ProjectBuildService
         var env = GitLfsPullEnv(repo.Provider, pat, repo.Url);
         ProcessRunResult outcome;
         // The repository's own store from earlier builds, so only what changed is downloaded.
-        using (var store = _lfsCache is null ? null : await _lfsCache.EnterAsync(repo.Id, ct))
+        using (var store = _lfsCache is null ? null : await _lfsCache.EnterAsync(repo.Id, repo.Url, ct))
         {
             if (store is not null) AddGitConfig(env, "lfs.storage", store.Value);
             outcome = await _processRunner.RunAsync(new ProcessRunRequest(
