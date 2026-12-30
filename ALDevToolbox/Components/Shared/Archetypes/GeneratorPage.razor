@@ -1,8 +1,8 @@
 @*
     The handoff's archetype 5, Generator + live preview
     (.design/handoff/PageGenerator.dc.html): a page head, then a form column of
-    .form-sec sections beside a sticky aside holding the preview, two counts and
-    the Generate button.
+    .form-sec sections beside a sticky aside holding the preview, the GitHub delivery card,
+    two counts and the Generate button.
 
     The head is always drawn; the body is one of three:
 
@@ -60,6 +60,8 @@
 
                 <aside class="gen__aside">
                     @Preview
+
+                    @Delivery
 
                     @if (Stats is not null)
                     {
@@ -125,8 +127,15 @@
     /// <summary>The <c>.form-sec</c> sections.</summary>
     [Parameter] public RenderFragment? Form { get; set; }
 
-    /// <summary>The live preview card.</summary>
+    /// <summary>The preview card.</summary>
     [Parameter] public RenderFragment? Preview { get; set; }
+
+    /// <summary>
+    /// The other way to take delivery (a repository on GitHub), above the counts and the
+    /// button. It comes first because it is the route most people want; the ZIP stays the
+    /// primary button so a page still has only one. Outline buttons only.
+    /// </summary>
+    [Parameter] public RenderFragment? Delivery { get; set; }
 
     /// <summary>Two <c>.stat-card</c>s; the component supplies the <c>.gen__stats</c> row.</summary>
     [Parameter] public RenderFragment? Stats { get; set; }
@@ -147,9 +156,9 @@
     [Parameter] public string? PrimaryNote { get; set; }
 
     /// <summary>
-    /// Cards under the button: other ways to start or take delivery, and what to do next.
-    /// Everything optional goes here rather than above the preview, so Generate stays in
-    /// view at laptop height.
+    /// Cards under the button: other ways to start, and what to do next. The GitHub
+    /// delivery card goes in <see cref="Delivery"/> instead; anything else optional goes
+    /// here, so Generate stays in view at laptop height.
     /// </summary>
     [Parameter] public RenderFragment? AsideCards { get; set; }
 }

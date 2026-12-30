@@ -43,18 +43,19 @@ public sealed class GeneratorPageTests : IDisposable
             .Add(c => c.Notices, Html("<p id=\"notice\"></p>"))
             .Add(c => c.Form, Html("<section id=\"sec\" class=\"form-sec\"></section>"))
             .Add(c => c.Preview, Html("<div id=\"preview\"></div>"))
+            .Add(c => c.Delivery, Html("<div id=\"github\"><button class=\"btn\">Create repository</button></div>"))
             .Add(c => c.Stats, Html("<div class=\"stat-card\"></div><div class=\"stat-card\"></div>"))
             .Add(c => c.PrimaryLabel, Html("Download ZIP"))
             .Add(c => c.PrimaryNote, "2 extensions")
-            .Add(c => c.AsideCards, Html("<div id=\"after\"><button class=\"btn\">Create repository</button></div>")));
+            .Add(c => c.AsideCards, Html("<div id=\"after\"></div>")));
 
     [Fact]
-    public void The_aside_runs_preview_counts_button_note_then_cards()
+    public void The_aside_runs_preview_delivery_counts_button_note_then_cards()
     {
         var cut = Render();
 
         cut.Find("aside.gen__aside").Children.Select(Name).Should().Equal(
-            "preview", "gen__stats", "btn btn--primary btn--lg gen__go",
+            "preview", "github", "gen__stats", "btn btn--primary btn--lg gen__go",
             "form-actions__note gen__note", "after");
         cut.Find(".gen__form").Children.Select(Name).Should().Equal("sec");
         cut.FindAll(".gen__stats > .stat-card").Should().HaveCount(2);

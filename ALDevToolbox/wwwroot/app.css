@@ -296,10 +296,51 @@ h2 { font-size: 16px; font-weight: 600; margin: 0 0 8px; }
     text-decoration: line-through;
 }
 
-/* ---------- Live preview card head (New Workspace / New Extension) ---------- */
+/* ---------- Preview card head (New Workspace / New Extension) ---------- */
 
-/* The example-files switch sits beside the Live badge in the preview card
-   head, so the option is next to the tree it changes. Both pages use it. */
+/* The head is a fold button (chevron, title, folder name) with the
+   example-files switch beside it, so the option sits next to the tree it
+   changes and stays reachable while the card is folded. */
+
+.preview__toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.preview__toggle:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+}
+
+.preview__toggle .card__title,
+.preview__toggle .card__sub {
+    display: block;
+}
+
+.preview__chevron {
+    flex: none;
+    color: var(--ink-4);
+    transform: rotate(90deg);
+    transition: transform var(--transition-fast);
+}
+
+.preview--folded .preview__chevron {
+    transform: none;
+}
+
+.preview--folded > .card__head {
+    border-bottom: 0;
+}
 
 .preview__head-tools {
     display: flex;
