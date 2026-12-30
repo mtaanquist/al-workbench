@@ -396,6 +396,7 @@ public sealed class ProjectBuildService
             // symbols can build a version Microsoft no longer publishes.
             var supplemental = await LoadSupplementalSymbolsAsync(projectId, ct);
             ResolvedArtifact? resolved;
+            string? storedBaseMajorMinor = null;
             if (options.Target == BcBuildTarget.Current)
             {
                 var raised = target.RaisedBy is not null
@@ -410,29 +411,32 @@ public sealed class ProjectBuildService
                 }
                 else
                 {
-                    if (target.RaisedBy is not null)
+                    resolved = await _artifacts.ResolveOnPremAsync(country, target.DeclaredMajorMinor, ct);
+                    if (resolved is null)
+                    {
+                        // Microsoft no longer publishes this version (or never did for the
+                        // country): the solution's stored symbols stand in for it when they
+                        // carry the base apps of that version, else the build cannot start.
+                        var stored = StoredBaseSymbols(supplemental);
+                        if (stored is null || !IsSameMajorAtLeast(stored, target.DeclaredMajorMinor))
+                        {
+                            var found = stored is null ? "" : $" The solution stores Business Central {stored} symbols, which do not match.";
+                            throw new InvalidOperationException(
+                                $"No Business Central artifact matched application {target.DeclaredMajorMinor} for country '{country}'.{found} "
+                                + "Check the version and country, or upload that version's Microsoft symbols (System and Base Application) on the solution's Symbols tab to build against them.");
+                        }
+                        storedBaseMajorMinor = stored;
+                        logs.Add(new PendingLog(null, "Build",
+                            $"Microsoft publishes no Business Central {target.DeclaredMajorMinor} ({country}) symbols, "
+                            + $"so this build uses the Business Central {stored} symbols stored on this solution."));
+                    }
+                    else if (target.RaisedBy is not null)
                     {
                         // A cumulative update Microsoft has not published as an artifact for
                         // this country yet: build against app.json rather than not at all.
                         logs.Add(new PendingLog(null, "Build",
                             $"The extensions depend on {target.RaisedBy.Name} {target.RaisedBy.Version}, but there is no Business Central {target.MajorMinor} ({country}) "
                             + $"to build against yet, so this build uses {target.DeclaredMajorMinor} from app.json and {target.RaisedBy.Name} may be reported missing."));
-                    }
-                    resolved = await _artifacts.ResolveOnPremAsync(country, target.DeclaredMajorMinor, ct);
-                    if (resolved is null)
-                    {
-                        // Microsoft no longer publishes this version (or never did for the
-                        // country): the solution's stored symbols stand in for it when they
-                        // carry the base apps, else the build cannot start.
-                        if (!StoresBaseSymbols(supplemental))
-                        {
-                            throw new InvalidOperationException(
-                                $"No Business Central artifact matched application {target.DeclaredMajorMinor} for country '{country}'. "
-                                + "Check the version and country, or upload that version's Microsoft symbols (System and Base Application) on the solution's Symbols tab to build against them.");
-                        }
-                        logs.Add(new PendingLog(null, "Build",
-                            $"Microsoft publishes no Business Central {target.DeclaredMajorMinor} ({country}) symbols, "
-                            + "so this build uses the Microsoft symbols stored on this solution."));
                     }
                 }
             }
@@ -453,7 +457,7 @@ public sealed class ProjectBuildService
             // Stamped now rather than when the build finishes: a preview build that
             // fails to compile is the expected outcome, and it still has to say which
             // Business Central build it failed against.
-            var targetMajorMinor = resolved?.MajorMinor ?? target.DeclaredMajorMinor;
+            var targetMajorMinor = resolved?.MajorMinor ?? storedBaseMajorMinor ?? target.DeclaredMajorMinor;
             if (build is not null && resolved is not null)
             {
                 build.BcArtifactVersion = resolved.Version;
@@ -611,9 +615,7 @@ public sealed class ProjectBuildService
                             .ToList();
                         missingMessage = MissingDependencyReport.Compose(app.Manifest, missing, storedSymbols, failedSiblings,
                         [
-                            resolved is null
-                                ? "the Microsoft symbols stored on this solution"
-                                : $"the Business Central {resolved.MajorMinor} ({country}) symbols",
+                            .. (resolved is null ? Array.Empty<string>() : [$"the Business Central {resolved.MajorMinor} ({country}) symbols"]),
                             "the repositories' .alpackages folders",
                             "Microsoft's public symbol feeds",
                             "the builds of this organisation's Public and Read-only solutions",
@@ -3181,24 +3183,34 @@ public sealed class ProjectBuildService
     private sealed record SupplementalSymbol(string FileName, byte[] Content);
 
     /// <summary>
-    /// True when the stored uploads carry Microsoft's System app and its Base
-    /// Application (or the Application app that names it), enough to build without an
-    /// artifact. A stored file that is not a readable package does not count.
+    /// The Business Central Major.Minor of the stored uploads when they carry Microsoft's
+    /// System app and its Base Application (or the Application app that names it), enough
+    /// to build without an artifact; null otherwise. The version is the Base Application's
+    /// (else Application's). A stored file that is not a readable package does not count.
     /// </summary>
-    private static bool StoresBaseSymbols(IReadOnlyList<SupplementalSymbol> stored)
+    private static string? StoredBaseSymbols(IReadOnlyList<SupplementalSymbol> stored)
     {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var versions = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
         foreach (var symbol in stored)
         {
             using var stream = new MemoryStream(symbol.Content, writable: false);
             if (AppPackageReader.TryReadManifest(stream) is { } manifest
-                && string.Equals(manifest.Publisher, "Microsoft", StringComparison.OrdinalIgnoreCase))
+                && string.Equals(manifest.Publisher, MicrosoftPublisher, StringComparison.OrdinalIgnoreCase)
+                && Version.TryParse(manifest.Version, out var v)
+                && (!versions.TryGetValue(manifest.Name, out var seen) || v > seen))
             {
-                names.Add(manifest.Name);
+                versions[manifest.Name] = v;
             }
         }
-        return names.Contains("System") && (names.Contains("Base Application") || names.Contains("Application"));
+        if (!versions.ContainsKey("System")) return null;
+        var baseApp = versions.GetValueOrDefault("Base Application") ?? versions.GetValueOrDefault("Application");
+        return baseApp is null ? null : $"{baseApp.Major}.{baseApp.Minor}";
     }
+
+    /// <summary>True when <paramref name="majorMinor"/> is on the same major as <paramref name="declared"/> and not below it.</summary>
+    private static bool IsSameMajorAtLeast(string majorMinor, string declared) =>
+        Version.TryParse(majorMinor, out var have) && Version.TryParse(declared, out var want)
+        && have.Major == want.Major && have >= want;
 
     /// <summary>A captured log section accumulated during a build, before it's persisted as a <see cref="OeProjectBuildLog"/>.</summary>
     internal sealed record PendingLog(int? RepoId, string Section, string Content);

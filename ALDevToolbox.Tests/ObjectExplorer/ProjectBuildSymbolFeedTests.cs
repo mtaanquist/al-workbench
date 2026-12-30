@@ -82,6 +82,28 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
             .And.Contain("AppSource symbol feed").And.Contain("Microsoft symbol feed");
     }
 
+    private const string SystemAppId = "8874ed3a-0643-4247-9ced-7a7002f7135d";
+    private const string BaseAppId = "437dbf0e-84ff-417a-965d-ed2bb9650972";
+
+    private async Task StoreMicrosoftSymbolsAsync(int projectId, string version, params (string Id, string Name)[] apps)
+    {
+        await using var seed = _db.NewContext();
+        foreach (var (id, name) in apps)
+        {
+            var content = SyntheticApp.Build(id, name, "Microsoft", version);
+            seed.OeProjectSymbols.Add(new OeProjectSymbol
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                ProjectId = projectId,
+                FileName = $"Microsoft_{name}_{version}.app",
+                Content = content,
+                ContentLength = content.Length,
+                CreatedAt = DateTime.UtcNow,
+            });
+        }
+        await seed.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task A_version_Microsoft_no_longer_publishes_asks_for_its_symbols_on_the_symbols_tab()
     {
@@ -95,33 +117,51 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
     }
 
     [Fact]
+    public async Task Stored_System_symbols_without_the_Base_Application_are_not_enough()
+    {
+        _tools.Application = "22.0.0.0";
+        var (projectId, releaseId, _) = await SeedAsync();
+        await StoreMicrosoftSymbolsAsync(projectId, "22.0.0.0", (SystemAppId, "System"));
+
+        var act = () => BuildAsync(projectId, releaseId);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain("Symbols tab");
+    }
+
+    [Theory]
+    [InlineData("21.5.0.0", "21.5")]
+    [InlineData("23.0.0.0", "23.0")]
+    public async Task Stored_symbols_of_another_version_do_not_stand_in(string storedVersion, string named)
+    {
+        _tools.Application = "22.0.0.0";
+        var (projectId, releaseId, _) = await SeedAsync();
+        await StoreMicrosoftSymbolsAsync(projectId, storedVersion, (SystemAppId, "System"), (BaseAppId, "Base Application"));
+
+        var act = () => BuildAsync(projectId, releaseId);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should()
+            .Contain($"stores Business Central {named} symbols, which do not match").And.Contain("Symbols tab");
+    }
+
+    [Fact]
     public async Task A_version_Microsoft_no_longer_publishes_builds_against_the_stored_base_symbols()
     {
         _tools.Application = "22.0.0.0";
         var (projectId, releaseId, buildId) = await SeedAsync();
-        await using (var seed = _db.NewContext())
-        {
-            foreach (var (id, name) in new[] { ("8874ed3a-0643-4247-9ced-7a7002f7135d", "System"), ("437dbf0e-84ff-417a-965d-ed2bb9650972", "Base Application") })
-            {
-                var content = SyntheticApp.Build(id, name, "Microsoft", "22.5.0.0");
-                seed.OeProjectSymbols.Add(new OeProjectSymbol
-                {
-                    OrganizationId = TestDb.DefaultOrgId,
-                    ProjectId = projectId,
-                    FileName = $"Microsoft_{name}_22.5.0.0.app",
-                    Content = content,
-                    ContentLength = content.Length,
-                    CreatedAt = DateTime.UtcNow,
-                });
-            }
-            await seed.SaveChangesAsync();
-        }
+        await StoreMicrosoftSymbolsAsync(projectId, "22.5.0.0", (SystemAppId, "System"), (BaseAppId, "Base Application"));
 
         var outcome = await BuildAsync(projectId, releaseId);
 
         Status(outcome, "CRONUS Base Extension").Should().Be(ProjectBuildResultStatus.Compiled);
+        _tools.CacheContents["CRONUS Base Extension"].Should()
+            .Contain(SystemAppId, "22.5.0.0").And.Contain(BaseAppId, "22.5.0.0");
         outcome.ParentReleaseId.Should().BeNull("there is no Microsoft release behind stored symbols");
-        (await LogAsync(buildId, "Build")).Should().Contain("Microsoft publishes no Business Central 22.0 (dk) symbols");
+        outcome.BcVersion.Should().Be("22.5", "the build compiled against the stored 22.5 symbols");
+        (await LogAsync(buildId, "Build")).Should()
+            .Contain("Microsoft publishes no Business Central 22.0 (dk) symbols, so this build uses the Business Central 22.5 symbols stored on this solution.")
+            .And.NotContain("may be reported missing");
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.SingleAsync(b => b.Id == buildId)).BcArtifactVersion.Should().BeNull();
     }
 
     [Fact]
@@ -1959,6 +1999,9 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         /// <summary>Runs at the start of every compile, for a test that changes the database while a build runs.</summary>
         public Action? BeforeCompile { get; set; }
 
+        /// <summary>Per compiled extension: every app id in its package cache, with its version.</summary>
+        public Dictionary<string, Dictionary<string, string>> CacheContents { get; } = new();
+
         /// <summary>Per compiled extension: the version of each dependency the compiler found in the cache.</summary>
         public Dictionary<string, Dictionary<string, string>> SeenVersions { get; } = new();
 
@@ -2090,6 +2133,7 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
                 .Select(AppPackageReader.TryReadManifest)
                 .Where(m => m is not null)
                 .ToDictionary(m => m!.AppId.ToString(), m => m!.Version, StringComparer.OrdinalIgnoreCase);
+            CacheContents[manifest.Name] = inCache;
             if (FailingCompiles.Contains(manifest.Name))
             {
                 return new ProcessRunResult(1, "error AL0118: The name 'BaseProcedure' does not exist in the current context.", string.Empty);
