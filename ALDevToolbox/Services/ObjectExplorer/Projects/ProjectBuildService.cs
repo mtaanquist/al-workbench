@@ -112,6 +112,13 @@ public sealed class ProjectBuildService
     /// </summary>
     private readonly ProjectBuildQueue? _buildQueue;
 
+    /// <summary>
+    /// Where a build keeps the Git LFS files it downloads for the next build of the same
+    /// repository. Optional for the same reason as the queue: without it, each build
+    /// downloads its repositories' LFS files into the clone.
+    /// </summary>
+    private readonly GitLfsCache? _lfsCache;
+
     public ProjectBuildService(
         AppDbContext db,
         IOrganizationContext orgContext,
@@ -125,9 +132,11 @@ public sealed class ProjectBuildService
         IProcessRunner processRunner,
         TimeProvider clock,
         ILogger<ProjectBuildService> logger,
-        ProjectBuildQueue? buildQueue = null)
+        ProjectBuildQueue? buildQueue = null,
+        GitLfsCache? lfsCache = null)
     {
         _buildQueue = buildQueue;
+        _lfsCache = lfsCache;
         _db = db;
         _orgContext = orgContext;
         _access = access;
@@ -2108,9 +2117,16 @@ public sealed class ProjectBuildService
     {
         if (!UsesGitLfs(cloneDir)) return true;
 
-        var outcome = await _processRunner.RunAsync(new ProcessRunRequest(
-            gitPath, ["-C", cloneDir, "lfs", "pull", "--include=*", "--exclude="],
-            cloneDir, GitLfsPullEnv(repo.Provider, pat, repo.Url), BuildCloneTimeout()), ct);
+        var env = GitLfsPullEnv(repo.Provider, pat, repo.Url);
+        ProcessRunResult outcome;
+        // The repository's own store from earlier builds, so only what changed is downloaded.
+        using (var store = _lfsCache is null ? null : await _lfsCache.EnterAsync(repo.Id, ct))
+        {
+            if (store is not null) AddGitConfig(env, "lfs.storage", store.Value);
+            outcome = await _processRunner.RunAsync(new ProcessRunRequest(
+                gitPath, ["-C", cloneDir, "lfs", "pull", "--include=*", "--exclude="],
+                cloneDir, env, BuildCloneTimeout()), ct);
+        }
         if (outcome.Succeeded)
         {
             logs.Add(new PendingLog(repo.Id, repo.DisplayName,
@@ -3196,23 +3212,24 @@ public sealed class ProjectBuildService
         var env = GitAuthEnv(provider, pat);
         var uri = new Uri(repoUrl);
         env["GIT_CONFIG_KEY_0"] = $"http.{uri.Scheme}://{uri.Authority}/.extraHeader";
-        var count = int.Parse(env["GIT_CONFIG_COUNT"], System.Globalization.CultureInfo.InvariantCulture);
-        void Add(string key, string value)
-        {
-            env[$"GIT_CONFIG_KEY_{count}"] = key;
-            env[$"GIT_CONFIG_VALUE_{count}"] = value;
-            count++;
-        }
-        Add("lfs.url", GitLfsUrl(repoUrl));
+        AddGitConfig(env, "lfs.url", GitLfsUrl(repoUrl));
         // Without the filter configured, git lfs pull downloads the files, says
         // "Git LFS is not installed for this repository", leaves the pointers in
         // place and exits 0. The image does not run git lfs install, so it is set here.
-        Add("filter.lfs.process", "git-lfs filter-process");
-        Add("filter.lfs.smudge", "git-lfs smudge -- %f");
-        Add("filter.lfs.clean", "git-lfs clean -- %f");
-        Add("filter.lfs.required", "true");
-        env["GIT_CONFIG_COUNT"] = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        AddGitConfig(env, "filter.lfs.process", "git-lfs filter-process");
+        AddGitConfig(env, "filter.lfs.smudge", "git-lfs smudge -- %f");
+        AddGitConfig(env, "filter.lfs.clean", "git-lfs clean -- %f");
+        AddGitConfig(env, "filter.lfs.required", "true");
         return env;
+    }
+
+    /// <summary>Appends one setting to an environment built by <see cref="GitAuthEnv"/>.</summary>
+    private static void AddGitConfig(Dictionary<string, string> env, string key, string value)
+    {
+        var count = int.Parse(env["GIT_CONFIG_COUNT"], System.Globalization.CultureInfo.InvariantCulture);
+        env[$"GIT_CONFIG_KEY_{count}"] = key;
+        env[$"GIT_CONFIG_VALUE_{count}"] = value;
+        env["GIT_CONFIG_COUNT"] = (count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>

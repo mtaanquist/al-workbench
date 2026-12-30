@@ -158,11 +158,13 @@ services:
       # (default 30); OE_BUILD_CLONE_TIMEOUT_MINUTES does the same for a clone
       # (default 30). BC_ARTIFACT_CACHE_GB is how much disk the downloaded
       # Business Central artifacts may keep between builds (default 15; 0
-      # turns the cache off).
+      # turns the cache off). GIT_LFS_CACHE_GB is the same for the files
+      # repositories keep in Git LFS (default 10; 0 turns it off).
       # OE_BUILD_CONCURRENCY: "2"
       # OE_BUILD_COMPILE_TIMEOUT_MINUTES: "30"
       # OE_BUILD_CLONE_TIMEOUT_MINUTES: "30"
       # BC_ARTIFACT_CACHE_GB: "15"
+      # GIT_LFS_CACHE_GB: "10"
       #
       # SMTP bootstrap. SMTP is normally configured in the SiteAdmin UI
       # (/site-admin/settings/smtp, stored encrypted); these env vars are the
