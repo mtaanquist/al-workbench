@@ -171,7 +171,7 @@ public sealed class ProjectBuildServiceTests
     public void A_repository_uses_git_lfs_when_any_gitattributes_sends_files_there()
     {
         using var plain = new TempDir();
-        File.WriteAllText(Path.Combine(plain.Path, ".gitattributes"), "* text=auto\n");
+        File.WriteAllText(Path.Combine(plain.Path, ".gitattributes"), "* text=auto\n# *.app filter=lfs diff=lfs merge=lfs -text\n");
         ProjectBuildService.UsesGitLfs(plain.Path).Should().BeFalse();
 
         using var nested = new TempDir();
@@ -182,30 +182,34 @@ public sealed class ProjectBuildServiceTests
     }
 
     [Theory]
-    [InlineData("https://github.com/consortio/cronus", "https://github.com/", "https://github.com/consortio/cronus.git/info/lfs")]
-    [InlineData("https://github.com/consortio/cronus.git", "https://github.com/", "https://github.com/consortio/cronus.git/info/lfs")]
-    [InlineData("https://dev.azure.com/cronus/Apps/_git/Base", "https://dev.azure.com/", "https://dev.azure.com/cronus/Apps/_git/Base.git/info/lfs")]
-    public void The_git_lfs_download_sends_the_token_only_to_the_repository_host(string url, string host, string lfsUrl)
+    [InlineData(RepositoryProvider.GitHub, "https://github.com/consortio/cronus", "https://github.com/", "https://github.com/consortio/cronus.git/info/lfs")]
+    [InlineData(RepositoryProvider.GitHub, "https://github.com/consortio/cronus.git", "https://github.com/", "https://github.com/consortio/cronus.git/info/lfs")]
+    [InlineData(RepositoryProvider.AzureDevOps, "https://dev.azure.com/cronus/Apps/_git/Base", "https://dev.azure.com/", "https://dev.azure.com/cronus/Apps/_git/Base.git/info/lfs")]
+    [InlineData(RepositoryProvider.AzureDevOps, "https://cronus:secret@dev.azure.com/cronus/Apps/_git/Base", "https://dev.azure.com/", "https://dev.azure.com/cronus/Apps/_git/Base.git/info/lfs")]
+    [InlineData(RepositoryProvider.GitHub, "https://git.cronus.dk:8443/apps/base", "https://git.cronus.dk:8443/", "https://git.cronus.dk:8443/apps/base.git/info/lfs")]
+    public void The_git_lfs_download_sends_the_token_only_to_the_repository_host(RepositoryProvider provider, string url, string host, string lfsUrl)
     {
-        var env = ProjectBuildService.GitLfsPullEnv(RepositoryProvider.GitHub, "tok", url);
+        var env = ProjectBuildService.GitLfsPullEnv(provider, "tok", url);
         var config = Enumerable.Range(0, int.Parse(env["GIT_CONFIG_COUNT"]))
             .ToDictionary(i => env[$"GIT_CONFIG_KEY_{i}"], i => env[$"GIT_CONFIG_VALUE_{i}"]);
 
         // Scoped, so it never reaches the storage host the LFS server redirects to.
         config.Should().NotContainKey("http.extraHeader");
         config[$"http.{host}.extraHeader"].Should().StartWith("Authorization: Basic ");
-        // Pinned, so a repository's .lfsconfig cannot point the token elsewhere.
+        // Pinned, so a repository's .lfsconfig cannot point the token elsewhere, and
+        // without a password, which git-lfs would print in its errors.
         config["lfs.url"].Should().Be(lfsUrl);
         config["filter.lfs.process"].Should().Be("git-lfs filter-process");
         config["credential.helper"].Should().BeEmpty();
     }
 
     [Fact]
-    public void Git_lfs_pull_with_the_build_environment_replaces_pointers_but_not_microsoft_symbols()
+    public void Git_lfs_pull_with_the_build_environment_replaces_every_pointer()
     {
         // Proves the filter the environment configures is what makes git lfs pull write
-        // the files: without it, git-lfs leaves the pointers and still exits 0.
-        if (!GitAvailable() || !GitLfsAvailable()) return;
+        // the files: without it, git-lfs leaves the pointers and still exits 0. And that a
+        // repository's .lfsconfig cannot narrow the download to leave pointers behind.
+        Assert.SkipUnless(GitAvailable() && GitLfsAvailable(), "git and git-lfs are needed");
         using var temp = new TempDir();
         var work = Path.Combine(temp.Path, "work");
         Directory.CreateDirectory(Path.Combine(work, "App", ".alpackages"));
@@ -213,6 +217,7 @@ public sealed class ProjectBuildServiceTests
         File.WriteAllText(Path.Combine(work, ".gitattributes"), "**/.alpackages/*.app filter=lfs diff=lfs merge=lfs -text\n");
         File.WriteAllBytes(Path.Combine(work, "App", ".alpackages", "Vendor_Thing_1.0.0.0.app"), new byte[3000]);
         File.WriteAllBytes(Path.Combine(work, "App", ".alpackages", "Microsoft_System_25.0.0.0.app"), new byte[3000]);
+        File.WriteAllText(Path.Combine(work, ".lfsconfig"), "[lfs]\n\tfetchinclude = nothing\n");
         var lfs = BuildLfsEnv(null);
         Git(work, lfs, "add", "-A");
         Git(work, lfs, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "init");
@@ -224,11 +229,10 @@ public sealed class ProjectBuildServiceTests
 
         // A local remote serves LFS objects from its own .git/lfs, not from an
         // <url>.git/info/lfs server, so this one setting is aimed at it.
-        Git(clone, BuildLfsEnv(work), "lfs", "pull", "--exclude", "Microsoft_*.app");
+        Git(clone, BuildLfsEnv(work), "lfs", "pull", "--include=*", "--exclude=");
 
         new FileInfo(vendor).Length.Should().Be(3000);
-        ProjectBuildService.IsGitLfsPointer(Path.Combine(clone, "App", ".alpackages", "Microsoft_System_25.0.0.0.app"))
-            .Should().BeTrue();
+        new FileInfo(Path.Combine(clone, "App", ".alpackages", "Microsoft_System_25.0.0.0.app")).Length.Should().Be(3000);
     }
 
     private static Dictionary<string, string> BuildLfsEnv(string? localRemote)

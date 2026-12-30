@@ -2097,10 +2097,10 @@ public sealed class ProjectBuildService
     /// worse, the extension. So a failed download fails the repository with git's reason,
     /// rather than letting it build on pointers.</para>
     ///
-    /// <para>Microsoft's own symbols are not downloaded: the build takes them from the
-    /// Business Central artifact and Microsoft's symbol feeds anyway, they are the bulk of a
-    /// committed <c>.alpackages</c>, and every download counts against the repository owner's
-    /// LFS bandwidth. <see cref="CopyCommittedSymbols"/> skips the pointers left behind.</para>
+    /// <para>Everything is downloaded, Microsoft's symbols included: an on-premises
+    /// repository's committed copies can be the only source of a localised app or a
+    /// specific update. The include and exclude are explicit so a repository's
+    /// <c>.lfsconfig</c> cannot narrow the download and leave pointers behind on success.</para>
     /// </summary>
     private async Task<bool> PullGitLfsFilesAsync(
         string gitPath, string cloneDir, OeProjectRepository repo, string pat,
@@ -2109,12 +2109,12 @@ public sealed class ProjectBuildService
         if (!UsesGitLfs(cloneDir)) return true;
 
         var outcome = await _processRunner.RunAsync(new ProcessRunRequest(
-            gitPath, ["-C", cloneDir, "lfs", "pull", "--exclude", LfsSkippedSymbols],
+            gitPath, ["-C", cloneDir, "lfs", "pull", "--include=*", "--exclude="],
             cloneDir, GitLfsPullEnv(repo.Provider, pat, repo.Url), BuildCloneTimeout()), ct);
         if (outcome.Succeeded)
         {
             logs.Add(new PendingLog(repo.Id, repo.DisplayName,
-                "Downloaded the files this repository keeps in Git LFS, except Microsoft's symbols, which the build brings itself."));
+                "Downloaded the files this repository keeps in Git LFS."));
             return true;
         }
 
@@ -2127,13 +2127,10 @@ public sealed class ProjectBuildService
         return false;
     }
 
-    /// <summary>The LFS files a build never downloads: Microsoft's symbols (see <see cref="PullGitLfsFilesAsync"/>).</summary>
-    private const string LfsSkippedSymbols = "Microsoft_*.app";
-
     /// <summary>Whether any <c>.gitattributes</c> in the checkout sends files to Git LFS.</summary>
     internal static bool UsesGitLfs(string cloneDir) =>
         Directory.EnumerateFiles(cloneDir, ".gitattributes", NoLinksRecursive)
-            .Any(f => File.ReadLines(f).Any(l => l.Contains("filter=lfs", StringComparison.Ordinal)));
+            .Any(f => File.ReadLines(f).Any(l => !l.TrimStart().StartsWith('#') && l.Contains("filter=lfs", StringComparison.Ordinal)));
 
     /// <summary>
     /// Whether a file is a Git LFS pointer rather than the content it stands for. A
@@ -2409,8 +2406,8 @@ public sealed class ProjectBuildService
             {
                 foreach (var app in Directory.EnumerateFiles(pkgDir, "*.app", NoLinks))
                 {
-                    // A Git LFS pointer left in place of a symbol the build does not
-                    // download (see PullGitLfsFilesAsync) is not a package.
+                    // A Git LFS pointer is not a package. The build downloads LFS files
+                    // (PullGitLfsFilesAsync), so one is left only where git-lfs could not run.
                     if (IsGitLfsPointer(app)) continue;
                     var dest = Path.Combine(symbolsDir, Path.GetFileName(app));
                     if (!File.Exists(dest)) File.Copy(app, dest);
@@ -3218,10 +3215,17 @@ public sealed class ProjectBuildService
         return env;
     }
 
-    /// <summary>The LFS server git-lfs derives from a clone URL when nothing overrides it: <c>&lt;url&gt;.git/info/lfs</c>.</summary>
+    /// <summary>
+    /// The LFS server git-lfs derives from a clone URL when nothing overrides it:
+    /// <c>&lt;url&gt;.git/info/lfs</c>, without any user name or password in the URL, since
+    /// git-lfs prints this URL unredacted in its errors and the header carries the credential.
+    /// </summary>
     internal static string GitLfsUrl(string repoUrl)
     {
-        var url = repoUrl.TrimEnd('/');
+        var uri = new Uri(repoUrl);
+        var url = (uri.UserInfo.Length > 0
+            ? new UriBuilder(uri) { UserName = string.Empty, Password = string.Empty }.Uri.AbsoluteUri
+            : repoUrl).TrimEnd('/');
         if (!url.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) url += ".git";
         return url + "/info/lfs";
     }
