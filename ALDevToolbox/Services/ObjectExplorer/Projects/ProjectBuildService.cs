@@ -2757,6 +2757,10 @@ public sealed class ProjectBuildService
     private async Task<(string? OutFile, string Log)> CompileAsync(DiscoveredApp app, string symbolsDir, AlCompilerInfo compiler, CancellationToken ct)
     {
         var outFile = Path.Combine(symbolsDir, SafeAppFileName(app.Manifest));
+        // Windows ignores letter case in a layout path and the compiler here does not;
+        // match it up in this build's copy so a repository that builds on a developer's
+        // machine builds here too, and say so at the top of the compile log.
+        var caseNotes = LayoutPathCaseRepair.Repair(app.ProjectDir);
         var args = new List<string>(compiler.LeadingArguments)
         {
             "/project:" + app.ProjectDir,
@@ -2770,7 +2774,7 @@ public sealed class ProjectBuildService
 
         var result = await _processRunner.RunAsync(new ProcessRunRequest(compiler.FileName, args, app.ProjectDir, env, CompileTimeout()), ct);
         // alc writes diagnostics to stdout; keep both streams for the build log.
-        var log = string.Join("\n", new[] { result.StdOut, result.StdErr }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+        var log = string.Join("\n", caseNotes.Concat(new[] { result.StdOut, result.StdErr }).Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
         if (result.Succeeded && File.Exists(outFile))
         {
             return (outFile, log);
