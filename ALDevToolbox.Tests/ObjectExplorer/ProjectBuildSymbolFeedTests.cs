@@ -83,6 +83,61 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
     }
 
     [Fact]
+    public async Task An_extension_that_declares_dotnet_types_compiles_with_its_netpackages_on_the_probing_paths()
+    {
+        _tools.AfterClone = dest =>
+        {
+            Directory.CreateDirectory(Path.Combine(dest, "base-ext", "src"));
+            File.WriteAllText(Path.Combine(dest, "base-ext", "src", "DotNet.al"),
+                "dotnet\n{\n    assembly(\"ForNav.Reports\") { type(\"ForNav.Reports.Report\"; \"Report\") { } }\n}\n");
+            Directory.CreateDirectory(Path.Combine(dest, "base-ext", ".NetPackages"));
+            File.WriteAllText(Path.Combine(dest, "base-ext", ".NetPackages", "ForNav.Reports.dll"), "dll");
+        };
+        var (projectId, releaseId, _) = await SeedAsync();
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        Status(outcome, "CRONUS Base Extension").Should().Be(ProjectBuildResultStatus.Compiled);
+        string? Probing(string folder) => _tools.Requests
+            .Where(r => r.Arguments.Any(a => a.StartsWith("/project:", StringComparison.Ordinal) && a.EndsWith(folder, StringComparison.Ordinal)))
+            .SelectMany(r => r.Arguments)
+            .FirstOrDefault(a => a.StartsWith("/assemblyprobingpaths:", StringComparison.Ordinal));
+        Probing("base-ext").Should().NotBeNull().And.EndWith(Path.Combine("base-ext", ".NetPackages"));
+        Probing("continia-ext").Should().BeNull("an extension with no dotnet block gets no probing paths");
+    }
+
+    [Fact]
+    public async Task An_on_premises_extension_with_dotnet_types_compiles_with_the_older_compiler_and_the_rest_do_not()
+    {
+        _tools.AfterClone = dest =>
+        {
+            var dir = Path.Combine(dest, "base-ext");
+            File.WriteAllText(Path.Combine(dir, "app.json"), JsonSerializer.Serialize(new
+            {
+                id = "33333333-0000-0000-0000-000000000003", name = "CRONUS Base Extension", publisher = "CRONUS",
+                version = "1.0.0.0", application = "29.0.0.0", runtime = "16.0", target = "OnPrem",
+                dependencies = Array.Empty<object>(),
+            }));
+            Directory.CreateDirectory(Path.Combine(dir, "src"));
+            File.WriteAllText(Path.Combine(dir, "src", "DotNet.al"), "dotnet\n{\n    assembly(\"System.Data\") { }\n}\n");
+        };
+        var nuget = new FakeNuGet(AlCompilerProvisioner.FrameworkAssemblyCompilerVersion, "18.0.41.62505");
+        var provisioner = new AlCompilerProvisioner(nuget, NullLogger<AlCompilerProvisioner>.Instance,
+            new AlCompilerOptions { InstallDirectory = Path.Combine(_root, "altool") });
+        var (projectId, releaseId, buildId) = await SeedAsync();
+
+        var outcome = await BuildAsync(projectId, releaseId, compiler: provisioner);
+
+        Status(outcome, "CRONUS Base Extension").Should().Be(ProjectBuildResultStatus.Compiled);
+        var older = Path.Combine(_root, "altool", AlCompilerProvisioner.FrameworkAssemblyCompilerVersion, "bin", "alc.dll");
+        var newer = Path.Combine(_root, "altool", "18.0.41.62505", "bin", "alc.dll");
+        _tools.CompilersRun.Should().ContainSingle(c => c == older, "only the on-premises extension with .NET types falls back");
+        _tools.CompilersRun.Should().Contain(newer);
+        (await LogAsync(buildId, "Compile: CRONUS Base Extension")).Should()
+            .Contain($"Compiled with AL compiler {AlCompilerProvisioner.FrameworkAssemblyCompilerVersion} rather than 18.0.41.62505");
+    }
+
+    [Fact]
     public async Task An_unreachable_feed_fails_only_the_extension_that_needed_it()
     {
         _http.Down.Add("appsource");
@@ -1935,6 +1990,9 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         /// <summary>Makes every <c>git diff</c> fail, as it does when the earlier commit is not in the clone.</summary>
         public bool DiffFails { get; set; }
 
+        /// <summary>Runs after each clone with its folder, to add files to it.</summary>
+        public Action<string>? AfterClone { get; set; }
+
         /// <summary>Extensions, by name, whose compile fails whatever is in the cache.</summary>
         public HashSet<string> FailingCompiles { get; } = new(StringComparer.Ordinal);
 
@@ -1984,6 +2042,7 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
                         dependencies = ext.Dependencies.Select(d => new { id = d.Id, name = d.Name, publisher = "Vendor", version = d.Version }),
                     }));
                 }
+                AfterClone?.Invoke(dest);
                 return Task.FromResult(new ProcessRunResult(0, string.Empty, string.Empty));
             }
             if (request.Arguments.Contains("fetch"))
