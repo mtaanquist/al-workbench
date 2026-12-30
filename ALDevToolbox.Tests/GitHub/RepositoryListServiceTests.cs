@@ -184,12 +184,17 @@ public sealed class RepositoryListServiceTests : IDisposable
     public async Task A_repository_checked_without_a_template_shows_none()
     {
         await SeedSolutionAsync(RepoA, "CRONUS A/S", production: null);
-        await SeedFileCheckAsync(RepoA, DateTime.UtcNow);
+        await SeedSolutionAsync(RepoB, "CRONUS A/S warehouse", production: null);
+        await SeedFileCheckAsync(RepoA, DateTime.UtcNow, templateKey: "");
+        await SeedFileCheckAsync(RepoB, DateTime.UtcNow);
 
-        var files = (await ListAsync()).Should().ContainSingle().Subject.Files!;
+        var rows = await ListAsync();
 
-        files.TemplateKey.Should().BeNull();
-        files.TemplateName.Should().BeNull();
+        var none = rows.Single(r => r.FullName == RepoA).Files!;
+        none.TemplateKey.Should().BeEmpty();
+        none.TemplateName.Should().BeNull();
+        rows.Single(r => r.FullName == RepoB).Files!.TemplateKey
+            .Should().BeNull("a check from before templates were recorded has not read one yet");
     }
 
     [Fact]

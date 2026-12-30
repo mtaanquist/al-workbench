@@ -22,7 +22,10 @@ public sealed record RepositoryListPullRequest(int Number, string HtmlUrl);
 /// <param name="Missing">Files the organisation expects that the repository does not have.</param>
 /// <param name="Changed">Files the repository has with different content.</param>
 /// <param name="PullRequest">The workspace files pull request open when it was checked, if any.</param>
-/// <param name="TemplateKey">The template its saved settings name, or null when they name none.</param>
+/// <param name="TemplateKey">
+/// The template its saved settings name; empty when they name none, null when the check
+/// that read it did not record templates yet.
+/// </param>
 /// <param name="TemplateName">
 /// That template's name, or the key when the organisation has no template by it (any more).
 /// </param>
@@ -270,7 +273,7 @@ public sealed class RepositoryListService
                             : null,
                         files.CheckedAt,
                         files.TemplateKey,
-                        files.TemplateKey is { } templateKey
+                        files.TemplateKey is { Length: > 0 } templateKey
                             ? templateNames.GetValueOrDefault(templateKey, templateKey)
                             : null)
                     : null,

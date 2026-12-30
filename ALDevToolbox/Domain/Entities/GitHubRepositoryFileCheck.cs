@@ -35,7 +35,9 @@ public class GitHubRepositoryFileCheck
 
     /// <summary>
     /// The template the repository's saved settings name on its default branch, when it
-    /// was read. Null for a repository with no settings file, or one made for a single extension.
+    /// was read. Empty for a repository whose settings name none (no settings file, or one
+    /// made for a single extension). Null when the check ran before templates were recorded,
+    /// so the list can say "not checked" rather than "none" until the next check.
     /// </summary>
     public string? TemplateKey { get; set; }
 

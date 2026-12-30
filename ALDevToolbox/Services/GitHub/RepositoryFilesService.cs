@@ -383,7 +383,7 @@ public sealed class RepositoryFilesService
             ChangedPaths = changed,
             PullRequestNumber = open?.Number,
             PullRequestUrl = open?.HtmlUrl,
-            TemplateKey = saved is null ? null : WorkspaceConfigTemplate.Read(saved),
+            TemplateKey = (saved is null ? null : WorkspaceConfigTemplate.Read(saved)?.Trim()) ?? string.Empty,
             CheckedAt = _clock.GetUtcNow().UtcDateTime,
         };
     }

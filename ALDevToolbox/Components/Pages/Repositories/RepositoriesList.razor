@@ -435,7 +435,7 @@
 
 @* Moves a repository onto another template through the workspace files pull request,
    so nobody has to edit the settings file by hand. *@
-<ConfirmDialog @ref="_templateDialog" Title="Change template" ConfirmLabel="@(_templateBulkCount > 1 ? $"Open {_templateBulkCount} pull requests" : "Open pull request")"
+<ConfirmDialog @ref="_templateDialog" Title="Change template" ConfirmLabel="Open pull request"
                ConfirmButtonClass="btn--primary" ConfirmIcon="git-pull-request" HeadIcon="layers"
                ConfirmDisabled="@(string.IsNullOrEmpty(_templateDraft) || _templateDraft == _templateFrom)">
     <div class="field">
@@ -730,7 +730,7 @@
         {
             <span class="u-muted">Not on GitHub</span>
         }
-        else if (row.Files is not { } files)
+        else if (row.Files is not { TemplateKey: not null } files)
         {
             <span class="u-muted">Not checked yet</span>
         }
@@ -1061,9 +1061,12 @@
         await ReloadKeepingResultsAsync();
     }
 
-    /// <summary>The ticked rows still on the list, one per GitHub repository.</summary>
+    /// <summary>
+    /// The ticked rows the list shows now, one per GitHub repository: a row a search or
+    /// filter hides is never changed without being seen.
+    /// </summary>
     private List<RepositoryListRow> SelectedRows() =>
-        (_rows ?? [])
+        Filtered()
             .Where(r => _selected.Contains(r.RepositoryId) && r.FullName is not null)
             .DistinctBy(r => r.FullName, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -1084,10 +1087,16 @@
         }
     }
 
+    /// <summary>A repository on two solutions is two rows but one change: both tick together.</summary>
     private void ToggleRow(int repositoryId, ChangeEventArgs e)
     {
-        if (e.Value is true) _selected.Add(repositoryId);
-        else _selected.Remove(repositoryId);
+        var fullName = _rows?.FirstOrDefault(r => r.RepositoryId == repositoryId)?.FullName;
+        foreach (var row in (_rows ?? []).Where(r => r.RepositoryId == repositoryId
+                     || (fullName is not null && string.Equals(r.FullName, fullName, StringComparison.OrdinalIgnoreCase))))
+        {
+            if (e.Value is true) _selected.Add(row.RepositoryId);
+            else _selected.Remove(row.RepositoryId);
+        }
     }
 
     /// <summary>
@@ -1101,6 +1110,8 @@
         var targets = SelectedRows();
         if (targets.Count == 0) return;
 
+        if (_busy) return;
+        _busy = true;
         _error = null;
         try
         {
@@ -1112,6 +1123,10 @@
             Logger.LogWarning(ex, "Could not read the template choices.");
             _error = "The templates could not be loaded just now. Try again in a moment.";
             return;
+        }
+        finally
+        {
+            _busy = false;
         }
         if (_templateChoices.Count == 0)
         {

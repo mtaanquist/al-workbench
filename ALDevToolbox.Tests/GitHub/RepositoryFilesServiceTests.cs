@@ -100,7 +100,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
         check.MissingPaths.Should().Equal(StandardPath);
         check.ChangedPaths.Should().BeEmpty();
-        check.TemplateKey.Should().BeNull();
+        check.TemplateKey.Should().BeEmpty("a repository read without settings names no template, which is not the same as not read");
     }
 
     [Fact]
