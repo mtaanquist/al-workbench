@@ -43,6 +43,11 @@ public static class ObjectExplorerRegistration
         services.AddSingleton(sp => ALDevToolbox.Services.Configuration.BcArtifactCacheOptions
             .FromConfiguration(sp.GetRequiredService<IConfiguration>()));
         services.AddSingleton<ALDevToolbox.Services.ObjectExplorer.Import.BcArtifactCache>();
+        // Git LFS files builds downloaded, per repository on the same volume, so the next
+        // build of that repository only downloads what changed; singleton for its gates.
+        services.AddSingleton(sp => ALDevToolbox.Services.Configuration.GitLfsCacheOptions
+            .FromConfiguration(sp.GetRequiredService<IConfiguration>()));
+        services.AddSingleton<ALDevToolbox.Services.ObjectExplorer.Projects.GitLfsCache>();
         // Redirects are followed by the resolver itself (the .nupkg answers 303 to a blob
         // URL), so it can refuse a hop off HTTPS; the handler must not follow them first.
         services.AddHttpClient(ALDevToolbox.Services.ObjectExplorer.Projects.AlSymbolFeedResolver.HttpClientName, client =>
