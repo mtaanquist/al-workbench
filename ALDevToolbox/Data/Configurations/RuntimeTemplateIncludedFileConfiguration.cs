@@ -16,6 +16,7 @@ internal sealed class RuntimeTemplateIncludedFileConfiguration : IEntityTypeConf
         entity.Property(e => e.RuntimeTemplateId).HasColumnName("runtime_template_id").IsRequired();
         entity.Property(e => e.OrganizationFileId).HasColumnName("organization_file_id").IsRequired();
         entity.Property(e => e.Ordering).HasColumnName("ordering").IsRequired();
+        entity.Property(e => e.ContentOverride).HasColumnName("content_override");
         entity.HasIndex(e => new { e.OrganizationId, e.RuntimeTemplateId, e.Ordering });
         entity.HasIndex(e => new { e.RuntimeTemplateId, e.OrganizationFileId }).IsUnique();
 

@@ -183,6 +183,17 @@ includeSourceInSymbolFile = true
 mandatoryPrefix = "CONIT"
 supportedCountries = ["US", "DK"]
 
+# Optional: this template's own body for one of its included_files. The path
+# must also be in included_files; the scope and variables setting still come
+# from the shared file. A path with no [[file_overrides]] entry ships the
+# shared body, so later edits to the shared file reach it. Edited on the
+# template page with "Change for this template" / "Use the shared file".
+[[file_overrides]]
+path = ".gitignore"
+content = """
+.vscode/
+"""
+
 # Required: at least one [[extensions]] entry. Display order is array order;
 # required = true entries always emit, required = false entries surface as
 # checkboxes on the New Workspace form.

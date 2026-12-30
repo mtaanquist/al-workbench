@@ -21,4 +21,13 @@ public class RuntimeTemplateIncludedFile
 
     /// <summary>Position in the admin's reorderable list inside the template editor.</summary>
     public int Ordering { get; set; }
+
+    /// <summary>
+    /// This template's own body for the file, used instead of
+    /// <see cref="OrganizationFile.Content"/> when set. Null means the template
+    /// ships the shared body, so later edits to the shared file reach it. The
+    /// path, scope and variables setting always come from the shared file: an
+    /// override changes what the file says, not where it lands.
+    /// </summary>
+    public string? ContentOverride { get; set; }
 }

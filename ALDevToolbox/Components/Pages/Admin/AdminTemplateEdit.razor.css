@@ -1,0 +1,9 @@
+/* The "Change for this template" action sits inside a selectable card, which
+   lays its children out as a one-column grid: keep the button its own width,
+   and pull the ghost button's padding back so its icon lines up with the text. */
+.included-file__own { justify-self: start; margin-left: calc(-1 * var(--space-2)); }
+
+/* The editor for a file this template has its own version of, under its card. */
+.included-file__editor { margin: var(--space-2) 0 var(--space-3); }
+.included-file__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.included-file__editor .textarea { font-family: var(--font-mono); }
