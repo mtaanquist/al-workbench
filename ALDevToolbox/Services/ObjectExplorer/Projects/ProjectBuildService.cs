@@ -2903,17 +2903,37 @@ public sealed class ProjectBuildService
     /// <summary>Parses an <c>app.json</c> body into a manifest, tolerant of trailing commas / comments. Null when unreadable.</summary>
     internal static AppJsonManifest? ParseManifest(string json) => AppJsonManifestParser.Parse(json);
 
-    /// <summary>The highest <c>application</c> (else <c>platform</c>) Major.Minor any extension requires, or null when none declare one.</summary>
+    /// <summary>The highest <c>application</c> (else <c>platform</c>) Major.Minor any extension requires, raised to the minor of its highest Microsoft dependency on that major, or null when none declare one.</summary>
     internal static string? SelectTargetMajorMinor(IEnumerable<AppJsonManifest> manifests)
     {
         Version? best = null;
+        var microsoftFloors = new List<Version>();
         foreach (var m in manifests)
         {
             var raw = !string.IsNullOrWhiteSpace(m.Application) ? m.Application : m.Platform;
             if (Version.TryParse(raw, out var v) && (best is null || v > best)) best = v;
+            foreach (var dep in m.Dependencies)
+            {
+                if (string.Equals(dep.Publisher.Trim(), MicrosoftPublisher, StringComparison.OrdinalIgnoreCase)
+                    && Version.TryParse(dep.Version, out var dv))
+                {
+                    microsoftFloors.Add(dv);
+                }
+            }
         }
-        return best is null ? null : $"{best.Major}.{best.Minor}";
+        if (best is null) return null;
+        // A Microsoft app's version is the Business Central version it ships with, so a
+        // dependency on OIOUBL 28.4 needs the 28.4 symbols even when "application" says
+        // 28.0: the 28.0 artifact carries OIOUBL 28.0, and the feed's 28.4 package is
+        // passed over as built for a newer Business Central. Only the minor is raised,
+        // within the major the manifests ask for: a dependency naming another major is
+        // a manifest to fix, not a reason to compile against a different release.
+        var floor = microsoftFloors.Where(f => f.Major == best.Major).DefaultIfEmpty().Max();
+        if (floor is not null && floor.Minor > best.Minor) best = floor;
+        return $"{best.Major}.{best.Minor}";
     }
+
+    private const string MicrosoftPublisher = "Microsoft";
 
     /// <summary>
     /// Orders extensions dependencies-first: an app comes after every app in the set

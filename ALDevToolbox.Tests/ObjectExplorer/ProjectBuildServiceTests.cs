@@ -272,6 +272,46 @@ public sealed class ProjectBuildServiceTests
             .Should().BeNull();
     }
 
+    [Fact]
+    public void SelectTargetMajorMinor_raises_the_minor_to_the_highest_Microsoft_dependency()
+    {
+        // application 28.0 with OIOUBL 28.4: the 28.0 symbols carry OIOUBL 28.0, and the
+        // feed's 28.4 package needs the 28.4 Base Application.
+        var manifest = new AppJsonManifest("app", "CRONUS App", "CRONUS", "1.0.0.0", "28.0.0.0", null, null,
+        [
+            new AppJsonDependency("ac762be1-e90f-4a72-b519-612a5e3ddc2e", "OIOUBL", "28.4.0.0", "Microsoft"),
+            new AppJsonDependency("e1d97edc-c239-46b4-8d84-6368bdf67c8b", "E-Document Core", "28.2.0.0", "microsoft"),
+        ]);
+
+        ProjectBuildService.SelectTargetMajorMinor([manifest]).Should().Be("28.4");
+    }
+
+    [Fact]
+    public void SelectTargetMajorMinor_ignores_vendor_and_other_major_dependencies()
+    {
+        var manifest = new AppJsonManifest("app", "CRONUS App", "CRONUS", "1.0.0.0", "28.1.0.0", null, null,
+        [
+            new AppJsonDependency("11111111-0000-0000-0000-000000000001", "Continia Core", "28.9.0.0", "Continia Software"),
+            new AppJsonDependency("11111111-0000-0000-0000-000000000002", "Some Microsoft App", "29.0.0.0", "Microsoft"),
+            new AppJsonDependency("11111111-0000-0000-0000-000000000003", "Older Microsoft App", "28.0.0.0", "Microsoft"),
+            new AppJsonDependency("11111111-0000-0000-0000-000000000004", "No Version", null, "Microsoft"),
+        ]);
+
+        ProjectBuildService.SelectTargetMajorMinor([manifest]).Should().Be("28.1");
+    }
+
+    [Fact]
+    public void The_manifest_parser_keeps_each_dependency_publisher()
+    {
+        var manifest = AppJsonManifestParser.Parse("""
+            { "id": "a", "name": "A", "publisher": "CRONUS", "version": "1.0.0.0",
+              "dependencies": [ { "id": "b", "name": "OIOUBL", "publisher": "Microsoft", "version": "28.4.0.0" },
+                                { "id": "c", "name": "No Publisher", "version": "1.0.0.0" } ] }
+            """);
+
+        manifest!.Dependencies.Select(d => d.Publisher).Should().Equal("Microsoft", "");
+    }
+
     // ── TopologicalOrder ────────────────────────────────────────────────
 
     [Fact]
