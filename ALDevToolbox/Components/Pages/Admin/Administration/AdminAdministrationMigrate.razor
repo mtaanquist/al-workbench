@@ -37,7 +37,7 @@
           Trail='@([new("Administration", "/admin/administration"), new("Repositories", "/admin/administration/repositories"), new("Migrate repositories")])'>
     <SubtitleContent>
         Move a customer's repositories from an Azure DevOps project into one new GitHub repository.
-        Only the newest commit on main is copied, without history. Nothing in Azure DevOps is changed.
+        Only the newest commit on each repository's default branch is copied, without history. Nothing in Azure DevOps is changed.
     </SubtitleContent>
     <ChildContent>
         <div class="u-stack mig">
@@ -131,10 +131,6 @@
                                                     {
                                                         <span class="u-muted"> · switched off in Azure DevOps</span>
                                                     }
-                                                    else if (repo.DefaultBranch is not null && repo.DefaultBranch != RepositoryMigrationPreviewer.Branch)
-                                                    {
-                                                        <span class="u-muted"> · needs a main branch to be moved</span>
-                                                    }
                                                 </td>
                                                 <td>
                                                     @if (repo.DefaultBranch is null)
@@ -194,14 +190,29 @@
                                 </fieldset>
                                 <div class="field">
                                     <label class="field__label" for="mig-customer">@(_sharedExtension ? "Shared extension name" : "Customer name")</label>
-                                    <input class="input" id="mig-customer" type="text" required
-                                           maxlength="@CustomerNaming.MaxLength"
-                                           placeholder="@(_sharedExtension ? "e.g. SharePoint Site Connector" : "e.g. CRONUS A/S")"
-                                           @ref="_customerInput"
-                                           @bind="_customerName" @bind:event="oninput" @bind:after="CheckCustomerNameAsync" />
-                                    <span class="field__hint">@(_sharedExtension
-                                        ? "Names the shared extension's solution. The extension keeps its own name in app.json."
-                                        : "Names the workspace and the solution. If a solution of this name has no GitHub repository yet, the repository is added to it; otherwise a new solution is created.")</span>
+                                    @if (_sharedExtension)
+                                    {
+                                        <input class="input" id="mig-customer" type="text" required
+                                               maxlength="@CustomerNaming.MaxLength"
+                                               placeholder="e.g. SharePoint Site Connector"
+                                               @ref="_customerInput"
+                                               @bind="_customerName" @bind:event="oninput" @bind:after="CheckCustomerNameAsync" />
+                                        <span class="field__hint">Names the shared extension's solution. The extension keeps its own name in app.json.</span>
+                                    }
+                                    else
+                                    {
+                                        @* The same picker as New Workspace: pick the customer's
+                                           solution if it exists, or type a new name. Picking only
+                                           fills in the name; the name check below says whether
+                                           the repository joins it. *@
+                                        <SolutionPicker InputId="mig-customer" Label="Customer name"
+                                                        Placeholder="e.g. CRONUS A/S" MaxLength="@CustomerNaming.MaxLength" Required="true"
+                                                        Hint="Names the workspace and the solution. Pick the customer's solution if it exists, or type a new name."
+                                                        Value="@_customerName" ValueChanged="OnCustomerPickerChanged"
+                                                        Selected="_customerSolution" SelectedChanged="OnCustomerSolutionPicked"
+                                                        SelectedHint=""
+                                                        @bind-CreateNew="_newCustomerSolution" @ref="_customerPicker" />
+                                    }
                                     <FieldError Field="@RepositoryMigrationService.CustomerField" Errors="_errors" />
                                     @if (_nameClash is { CanJoin: true } join)
                                     {
@@ -364,7 +375,7 @@
                         <div class="mig__scroll">
                             <table class="data-table">
                                 <thead>
-                                    <tr><th>Repository</th><th>Commit on main</th><th>Status</th></tr>
+                                    <tr><th>Repository</th><th>Commit copied</th><th>Status</th></tr>
                                 </thead>
                                 <tbody>
                                     @foreach (var repo in _preview.Repositories)
@@ -473,6 +484,10 @@
     private MigrationSolutionClash? _nameClash;
     private CancellationTokenSource? _nameCheck;
     private ElementReference _customerInput;
+    private SolutionPicker? _customerPicker;
+    private SolutionOption? _customerSolution;
+    private bool _newCustomerSolution;
+    private string? _shortNameFromSolution;
     private ElementReference _projectInput;
     private bool _focusAfterRender;
     private MigrationGitHubReadiness? _github;
@@ -507,6 +522,8 @@
                 // A reload keeps what the preview was asked with.
                 if (_templates.Any(t => t.Key == _preview.TemplateKey)) _templateKey = _preview.TemplateKey;
                 _customerName = _preview.CustomerName;
+                _customerSolution = null;
+                _newCustomerSolution = false;
                 _shortName = _preview.ShortName ?? string.Empty;
                 _addTemplateExtensions = _preview.AddTemplateExtensions;
                 _sharedExtension = _preview.SharedExtension;
@@ -555,11 +572,50 @@
         catch (ObjectDisposedException) { /* typed on, or left the page */ }
     }
 
+    /// <summary>Typing in the customer picker: the name is free text again until a solution is picked.</summary>
+    /// The check is not awaited here: the picker raises the pick only after this
+    /// returns, and waiting out the check first would show the box editable again
+    /// in between.
+    private void OnCustomerPickerChanged(string value)
+    {
+        _customerName = value;
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await CheckCustomerNameAsync();
+                StateHasChanged();
+            }
+            catch (Exception ex)
+            {
+                Log.LogWarning(ex, "Could not check the migration's customer name.");
+            }
+        });
+    }
+
+    /// <summary>
+    /// A solution picked in the customer picker. Its short name is offered when none
+    /// was typed; everything else the run reads from the solution itself.
+    /// </summary>
+    private void OnCustomerSolutionPicked(SolutionOption? option)
+    {
+        _customerSolution = option;
+        // A short name the pick filled in goes with it; one the Admin typed stays.
+        if (_shortNameFromSolution is not null && _shortName == _shortNameFromSolution) _shortName = string.Empty;
+        _shortNameFromSolution = null;
+        if (option is not null && _shortName.Length == 0 && !string.IsNullOrWhiteSpace(option.ShortName))
+        {
+            _shortName = _shortNameFromSolution = option.ShortName;
+        }
+    }
+
     /// <summary>Switches between a customer's repositories and one shared extension; the name is checked again for the other kind.</summary>
     private async Task PickKindAsync(bool shared)
     {
         if (_sharedExtension == shared) return;
         _sharedExtension = shared;
+        _customerSolution = null;
+        _newCustomerSolution = false;
         // A finished preview was laid out for the other kind; Create repository must not act on it.
         if (_preview is { IsActive: false })
         {
@@ -613,6 +669,8 @@
             Nav.NavigateTo("/admin/administration/repositories/migrate", replace: true);
         }
         _customerName = row.CustomerName;
+        _customerSolution = null;
+        _newCustomerSolution = false;
         _folderNames = new(StringComparer.Ordinal); // renames belong to the preview they were typed on
         _nameClash = null;
         // Runs recorded before the short name and the switch were kept (#1706) say
@@ -668,7 +726,12 @@
             // Migrate again is pressed at the bottom of the page; bring the
             // filled-in steps into view, or the project address if it was refused.
             _focusAfterRender = false;
-            try { await (_listed is not null && _templates.Count > 0 ? _customerInput : _projectInput).FocusAsync(); }
+            try
+            {
+                if (_listed is null || _templates.Count == 0) await _projectInput.FocusAsync();
+                else if (!_sharedExtension && _customerPicker is not null) await _customerPicker.FocusAsync();
+                else await _customerInput.FocusAsync();
+            }
             catch (Exception ex) when (ex is InvalidOperationException or JSException or JSDisconnectedException) { }
         }
     }

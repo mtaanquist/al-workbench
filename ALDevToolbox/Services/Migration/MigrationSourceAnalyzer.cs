@@ -103,9 +103,13 @@ public static class MigrationSourceAnalyzer
     /// of all of them would move. <paramref name="folderNames"/> holds the folder
     /// names the Admin gave, by <see cref="MigrationExtension.Source"/> (#1830);
     /// the rest keep the name of their folder, or of their repository.
+    /// <paramref name="sharedAppIds"/> holds the app ids the organisation's shared
+    /// extensions already build: a dependency on one of those is met without the
+    /// repository being in the run.
     /// </summary>
     public static MigrationSourceAnalysis Analyze(
-        IReadOnlyList<ClonedSource> sources, IReadOnlyDictionary<string, string>? folderNames = null)
+        IReadOnlyList<ClonedSource> sources, IReadOnlyDictionary<string, string>? folderNames = null,
+        IReadOnlyCollection<string>? sharedAppIds = null)
     {
         var extensions = new List<MigrationExtension>();
         var findings = new List<MigrationFinding>();
@@ -177,8 +181,12 @@ public static class MigrationSourceAnalyzer
 
         // An app that depends on another app of the same publisher which is not in
         // the run usually means a repository was left unticked. Apps from other
-        // publishers (Microsoft, AppSource) are expected to come from elsewhere.
-        var ids = extensions.Select(e => NormalizeId(e.Id)).ToHashSet(StringComparer.Ordinal);
+        // publishers (Microsoft, AppSource) are expected to come from elsewhere, and
+        // so is a shared extension that already has a build (#1868): customer builds
+        // take it from there.
+        var ids = extensions.Select(e => NormalizeId(e.Id))
+            .Concat((sharedAppIds ?? []).Select(NormalizeId))
+            .ToHashSet(StringComparer.Ordinal);
         var publishers = extensions.Select(e => e.Publisher).Where(p => p.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var (extension, on) in dependencies)
         {
@@ -189,7 +197,8 @@ public static class MigrationSourceAnalyzer
                 var name = dependency.Name.Length > 0 ? dependency.Name : dependency.Id;
                 findings.Add(new MigrationFinding(MigrationFindingSeverity.Warning, extension.RepositoryName,
                     $"{extension.Name} depends on {name} by {dependency.Publisher}, which isn't in any of the chosen "
-                    + "repositories. If it lives in another repository of this customer, add that one too."));
+                    + "repositories or shared extensions. If it lives in another repository of this customer, add that one too. "
+                    + "A shared extension counts once it has a successful build."));
             }
         }
 

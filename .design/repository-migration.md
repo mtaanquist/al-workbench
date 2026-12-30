@@ -12,7 +12,9 @@ pipelines, and keep a history).
 - The source is one Azure DevOps project. Any mix of single-extension repositories and
   workspaces holding several extensions can be chosen. Repositories that depend on each other
   move together.
-- Only `main` is copied, as one new commit with no history. Nothing in Azure DevOps is
+- Only each repository's default branch is copied (`main`, or `master` in repositories older
+  than Azure DevOps's switch to `main`), as one new commit with no history. The new GitHub
+  repository's default branch is the template's, whatever the source's was called. Nothing in Azure DevOps is
   changed, unless the Admin turns on locking the moved repositories afterwards (#1829, Mads
   2026-12-08, below). Pipelines, variable groups and secrets stay behind. No Git LFS.
 - The template's workspace files win (`.code-workspace`, `.gitignore`, README, ruleset,
@@ -51,8 +53,8 @@ pipelines, and keep a history).
   for two hours.
 - `RepositoryMigrationWorker` (a `QueueDrainWorker`) runs one preview at a time under the
   Admin's identity, so the token lookup finds their token.
-- `RepositoryMigrationPreviewer` asks for `main` first (`git ls-remote`), so "no main branch" is
-  its own answer. It then makes a shallow, blobless clone and a sparse checkout of everything
+- `RepositoryMigrationPreviewer` asks for the repository's default branch first (`git ls-remote`),
+  so an empty repository or a default branch that is gone is its own answer. It then makes a shallow, blobless clone and a sparse checkout of everything
   except `.alpackages/` at any depth. Old versions of files are never fetched, which is what
   keeps the multi-gigabyte repositories (years of committed `.alpackages`) quick. The clones are
   deleted when the preview ends.
@@ -155,7 +157,7 @@ DevOps again, and checks on the request everything that would refuse the creatio
 anything exists: the name, GitHub's readiness and the Admin's membership
 (`GitHubWorkspaceRepositoryService.CheckCanCreateAsync`, shared with New Workspace), and a
 solution of the same name. It then queues a **migration run**: the same job on the same queue,
-carrying a `MigrationCreateRequest` with the commit of `main` the preview read in each
+carrying a `MigrationCreateRequest` with the commit of the default branch the preview read in each
 repository, keyed by Azure DevOps repository id. The page shows the run in place of the
 preview, with a stage line. A preview starts at most one run; a second tab is told it was used.
 
@@ -163,10 +165,10 @@ The template is pinned too (#1706): the preview generates it once and keeps the 
 on the in-memory preview, with the rest of the target (customer, short name, tenant, production
 version), and the run lays out exactly those. An edit to the template, or its deletion, between
 the preview and the run is not picked up; preview again to use the new one. The repositories
-cannot be kept the same way, which is why `main` is checked instead.
+cannot be kept the same way, which is why each default branch is checked instead.
 
-The run clones again, and stops with "main has changed ... preview again" if any repository's
-`main` moved since the preview (or a repository the preview did not read is in the run), so
+The run clones again, and stops with "The default branch has changed ... preview again" if any
+repository's default branch moved since the preview (or a repository the preview did not read is in the run), so
 what is pushed is what the Admin looked at. It builds the
 workspace again and hands it to `RepositoryMigrationPublisher`, which:
 
@@ -187,7 +189,7 @@ workspace again and hands it to `RepositoryMigrationPublisher`, which:
   Azure DevOps id and which commits, the customer, short name, template and whether its own
   extensions were asked for, into which repository, by name and by GitHub's number, and solution,
   and the outcome), whatever the outcome: created, refused, failed
-  after the repository was made (the row names it), or stopped before GitHub because `main`
+  after the repository was made (the row names it), or stopped before GitHub because a default branch
   moved or the sources no longer move cleanly.
 
 A push that fails leaves an empty repository behind; the refusal says so and says to delete it
@@ -282,8 +284,8 @@ extensions'. So it moves into a plain repository of its own that sorts next to t
   blocks. A non-AL folder inside an AL repository stays behind, as before.
 - **The preview** lists the companions with their file count instead of listing their files as
   left behind, and they stay out of the main repository's `ARCHIVE.md` and commit message. Their
-  Azure DevOps pipeline files are listed as left behind. The 100 MB rule and the "main has not
-  moved since the preview" rule apply to them like to any source. Any source using Git
+  Azure DevOps pipeline files are listed as left behind. The 100 MB rule and the "default branch has
+  not moved since the preview" rule apply to them like to any source. Any source using Git
   submodules or Git LFS (from its root `.gitattributes`) gets a warning: a plain copy carries
   neither.
 - **Step 5** offers each companion as "Move ... to its own repository", on by default (the Admin
@@ -295,7 +297,7 @@ extensions'. So it moves into a plain repository of its own that sorts next to t
   redirects to a renamed repository is free); all of that is checked on the request, before
   anything is created.
 - **What a companion gets.** Created after the main repository, its solution and pipelines, with
-  the same visibility: `main` as it was, less `azure-pipelines*.yml`, `.azuredevops/` and
+  the same visibility: the source's default branch as it was, less `azure-pipelines*.yml`, `.azuredevops/` and
   `.pipelines/`, plus an `ARCHIVE.md` linking the source repository and commit, in one commit by
   the same author. It keeps its own `.gitignore` and anything else: no template rules apply.
   No solution, pipelines or `test` branch, and none of the organisation's repository standards:

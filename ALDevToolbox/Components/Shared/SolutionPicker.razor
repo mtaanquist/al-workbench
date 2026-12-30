@@ -36,7 +36,7 @@
                autocomplete="off" spellcheck="false"
                placeholder="@Placeholder" maxlength="@MaxLength"
                required="@Required" disabled="@Disabled"
-               value="@Value"
+               value="@Value" @ref="_input"
                @oninput="OnInputAsync" @onfocus="OnFocusAsync" @onkeydown="OnKeyDownAsync"
                @onkeydown:preventDefault="_swallowKey" />
     }
@@ -113,9 +113,16 @@
        screen-reader user the same thing; neither is a substitute for the other. *@
     @if (Selected is { } chosen)
     {
-        <span class="field__hint">
-            Using @chosen.Name's saved details. Use Change solution to pick a different one.
-        </span>
+        @if (SelectedHint is null)
+        {
+            <span class="field__hint">
+                Using @chosen.Name's saved details. Use Change solution to pick a different one.
+            </span>
+        }
+        else if (SelectedHint.Length > 0)
+        {
+            <span class="field__hint">@SelectedHint</span>
+        }
     }
     else if (CreateNew && Value.Trim() is { Length: > 0 } newName)
     {
@@ -175,11 +182,18 @@
     /// <summary>The line under the control while the name is still free text.</summary>
     [Parameter] public string? Hint { get; set; }
 
+    /// <summary>
+    /// The line under the control once a solution is picked, for a page that takes only the
+    /// name rather than the solution's saved details. Empty shows no line; null keeps the default.
+    /// </summary>
+    [Parameter] public string? SelectedHint { get; set; }
+
     [Parameter] public string? Placeholder { get; set; }
     [Parameter] public int MaxLength { get; set; } = 100;
     [Parameter] public bool Required { get; set; }
     [Parameter] public bool Disabled { get; set; }
 
+    private ElementReference _input;
     private List<SolutionOption> _matches = new();
     private bool _open;
     private bool _loaded;
@@ -213,6 +227,12 @@
         1 => "1 repository",
         var n => $"{n} repositories",
     };
+
+    /// <summary>Puts the cursor in the box, for a page that brings the user back to this field. Does nothing once a solution is picked.</summary>
+    public async Task FocusAsync()
+    {
+        if (Selected is null) await _input.FocusAsync();
+    }
 
     public void Dispose()
     {

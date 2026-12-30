@@ -109,11 +109,12 @@ public sealed class SolutionPickerTests : IDisposable
 
     /// <summary>Renders the picker with the two-way bindings a host page gives it.</summary>
     private IRenderedComponent<SolutionPicker> RenderPicker(
-        Action<SolutionOption?>? onSelected = null, Action<bool>? onCreate = null)
+        Action<SolutionOption?>? onSelected = null, Action<bool>? onCreate = null, string? selectedHint = null)
     {
         var value = string.Empty;
         return _ctx.Render<SolutionPicker>(p => p
             .Add(c => c.Value, value)
+            .Add(c => c.SelectedHint, selectedHint)
             .Add(c => c.ValueChanged, (string v) => value = v)
             .Add(c => c.SelectedChanged, (SolutionOption? s) => onSelected?.Invoke(s))
             .Add(c => c.CreateNewChanged, (bool b) => onCreate?.Invoke(b)));
@@ -300,5 +301,19 @@ public sealed class SolutionPickerTests : IDisposable
 
         cut.WaitForAssertion(() => cut.Markup.Should().Contain(
             "Using CRONUS Denmark's saved details. Use Change solution to pick a different one."));
+    }
+
+    [Fact]
+    public async Task A_page_that_takes_only_the_name_can_drop_the_saved_details_line()
+    {
+        await SeedSolutionAsync("CRONUS Denmark", "CRO");
+
+        var cut = RenderPicker(selectedHint: string.Empty);
+        await TypeAsync(cut, "CRONUS");
+        cut.WaitForAssertion(() => cut.FindAll("[role='option']").Should().NotBeEmpty());
+        await cut.InvokeAsync(() => cut.FindAll("[role='option']")[0].Click());
+
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Change solution"));
+        cut.Markup.Should().NotContain("saved details");
     }
 }

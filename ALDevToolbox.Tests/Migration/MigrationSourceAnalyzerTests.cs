@@ -196,6 +196,18 @@ public sealed class MigrationSourceAnalyzerTests : IDisposable
     }
 
     [Fact]
+    public void A_dependency_on_a_shared_extension_is_not_a_left_out_repository()
+    {
+        var repo = _temp.Sub("payroll");
+        WriteApp(repo, PayrollId, "CRONUS Payroll", dependencies: [(BaseId, "CRONUS Base", "CRONUS")]);
+
+        // Written the way app.json and the build each happen to spell it.
+        var result = MigrationSourceAnalyzer.Analyze([new("payroll", repo)], sharedAppIds: ["{" + BaseId.ToUpperInvariant() + "}"]);
+
+        result.Findings.Should().BeEmpty();
+    }
+
+    [Fact]
     public void A_file_over_100_MB_blocks_the_migration_unless_it_is_in_alpackages()
     {
         var repo = _temp.Sub("repo");

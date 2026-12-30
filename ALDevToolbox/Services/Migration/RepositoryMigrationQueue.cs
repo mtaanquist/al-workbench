@@ -30,7 +30,7 @@ public enum MigrationRepositoryStatus
 }
 
 /// <summary>One source repository's progress, as the page lists it.</summary>
-/// <param name="Commit">The commit of <c>main</c> that was read, once cloned.</param>
+/// <param name="Commit">The commit of the default branch that was read, once cloned.</param>
 /// <param name="Message">Why it failed, in words the Admin can act on.</param>
 /// <param name="Id">Azure DevOps's id for the repository, so the same set can be previewed again.</param>
 public sealed record MigrationRepositoryProgress(
