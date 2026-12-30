@@ -1424,6 +1424,36 @@ organisation has them now. `RepositoryFilesService` owns it.
   403 or 404 asks the person to check their own and the app's access to the repository, and
   other 4xx answers show GitHub's message. Only a 5xx still reads as "could not reach GitHub".
 
+#### Renaming a repository
+
+"Rename repository" on a row's menu, for an Editor or Admin who may manage the solution
+(`RepositoryRenameService`). Asked by the maintainer, 2026-12-30, for repositories migrated
+under the wrong name.
+
+- **Renamed on GitHub with the person's own account.** GitHub asks for admin rights on the
+  repository; a refusal says so, and a name already taken says that. GitHub keeps the old
+  name redirecting, so clones and links elsewhere keep working.
+- **The row is kept, not replaced.** Its address takes the new name, so its pipelines,
+  builds and branch history stay attached. Changing the address on the solution's
+  Repositories tab would remove the row and add a new one instead.
+- **What is stored by `owner/name` moves with it**: the last check and its findings, the
+  workspace files check, the update pull requests, the translation files already read, the
+  organisation's repository list (else it would show as on no solution) and template
+  modules copied from it.
+  Anything already stored under the new name is dropped first, since it belongs to a
+  repository that had the name before.
+- **A repository stays on one solution (#1200).** A name another solution already has is
+  refused before GitHub is asked.
+- **A display name that only repeated the old name follows the new one**, here and when an
+  address is edited on the solution's Repositories tab, so the shared extensions table and
+  the solution do not keep showing the old name.
+- **A rename already made on GitHub is caught up with the same way.** The old name answers
+  with a redirect to the repository; when it already has the name asked for, nothing is sent
+  to GitHub and only the records here move. Renames made on GitHub are not yet noticed on
+  their own.
+- Not offered through MCP: it changes a repository's settings on GitHub, and nothing an
+  agent reads depends on it.
+
 ## #633 MCP parity for the GitHub workflows
 
 **Decisions**
