@@ -331,6 +331,8 @@
         </div>
     </Preview>
     <Delivery>
+    @if (ShowsGitHubCard)
+    {
         @* Above Download ZIP: adding to the solution's repository is the route most
            people want. The preview above it starts collapsed, so the ZIP stays near
            the top. *@
@@ -439,6 +441,7 @@
                 </div>
             }
         </div>
+    }
     </Delivery>
     <Stats>
         <div class="stat-card">
@@ -541,6 +544,17 @@
 @code {
     /// <summary>Whether the preview card is unfolded. Starts folded.</summary>
     private bool _previewOpen;
+
+    /// <summary>Whether GitHub is usable here at all; see <see cref="ShowsGitHubCard"/>.</summary>
+    private GitHubRepositoryAccess? _gitHubAccess;
+
+    /// <summary>
+    /// The GitHub card is left out entirely while GitHub is not set up on this server
+    /// or the organisation has no GitHub organisation connected: there is nothing the
+    /// person on this page can do with it, and it would sit above Download ZIP.
+    /// </summary>
+    private bool ShowsGitHubCard => _delivery is not null
+        || _gitHubAccess is { Readiness: not (GitHubRepositoryReadiness.NotConfigured or GitHubRepositoryReadiness.NotConnected) };
 
     /// <summary>The line under the Generate button: what this run will produce.</summary>
     private string GenerateNote =>
@@ -1027,6 +1041,8 @@
         // a fresh organisation without a default still gets a sensible
         // initial selection.
         var selected = templates.FirstOrDefault(t => t.IsDefault) ?? templates.FirstOrDefault();
+        // Database only, no GitHub call: decides whether the GitHub card shows at all.
+        var gitHubAccess = await GitHubRepos.GetAccessAsync();
 
         // No await past this point: everything below runs before the renderer
         // gets another look at the component.
@@ -1035,6 +1051,7 @@
         _modules = modules;
         _applicationVersions = applicationVersions;
         _orgConfig = orgConfig;
+        _gitHubAccess = gitHubAccess;
         _selected = selected;
         if (selected is not null)
         {

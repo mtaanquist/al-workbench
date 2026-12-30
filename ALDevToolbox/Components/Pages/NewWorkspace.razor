@@ -481,6 +481,8 @@
         </div>
     </Preview>
     <Delivery>
+    @if (ShowsGitHubCard)
+    {
         @* The second way to take delivery (issue #622), above the ZIP
            because it is the one most people want. Still not a second
            primary button, and it says what it is about to do before it
@@ -629,41 +631,6 @@
                         <span class="spinner"></span><span>Loading...</span>
                     </div>
                 }
-                else if (_gitHub.Readiness == GitHubRepositoryReadiness.NotConfigured)
-                {
-                    <p>GitHub is not set up on this server yet, so the ZIP is the only way out of here.</p>
-                    <AuthorizeView Roles="SiteAdmin">
-                        <Authorized>
-                            <a class="btn" href="/site-admin/settings/github">
-                                <Icon Name="folder-git-2" Width="15" Height="15" />
-                                <span>Set up GitHub</span>
-                            </a>
-                        </Authorized>
-                        <NotAuthorized>
-                            <p class="field__hint">
-                                Ask whoever runs AL Workbench to set it up.
-                            </p>
-                        </NotAuthorized>
-                    </AuthorizeView>
-                }
-                else if (_gitHub.Readiness == GitHubRepositoryReadiness.NotConnected)
-                {
-                    <p>Your organisation has not connected a GitHub organisation yet, so there is nowhere to create this.</p>
-                    <AuthorizeView Roles="Admin">
-                        <Authorized>
-                            <a class="btn" href="/admin/administration/repositories">
-                                <Icon Name="folder-git-2" Width="15" Height="15" />
-                                <span>Connect a GitHub organisation</span>
-                            </a>
-                        </Authorized>
-                        <NotAuthorized>
-                            <p class="field__hint">
-                                Ask one of your administrators to connect it, under
-                                Administration &#8594; Repositories.
-                            </p>
-                        </NotAuthorized>
-                    </AuthorizeView>
-                }
                 else if (_gitHub.Readiness == GitHubRepositoryReadiness.LinkNeedsRepair)
                 {
                     <p>
@@ -756,6 +723,7 @@
                 }
             </div>
         </div>
+    }
     </Delivery>
     <Stats>
         <div class="stat-card">
@@ -805,6 +773,14 @@
 @code {
     /// <summary>Whether the preview card is unfolded. Starts folded.</summary>
     private bool _previewOpen;
+
+    /// <summary>
+    /// The GitHub card is left out entirely while GitHub is not set up on this server
+    /// or the organisation has no GitHub organisation connected: there is nothing the
+    /// person on this page can do with it, and it would sit above Download ZIP.
+    /// </summary>
+    private bool ShowsGitHubCard => _createdRepo is not null
+        || _gitHub is { Readiness: not (GitHubRepositoryReadiness.NotConfigured or GitHubRepositoryReadiness.NotConnected) };
 
     /// <summary>The line under Generate, saying what it is about to produce.</summary>
     private string GenerateNote

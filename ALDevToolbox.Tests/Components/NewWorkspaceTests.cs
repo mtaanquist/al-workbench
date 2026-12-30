@@ -454,7 +454,7 @@ public sealed class NewWorkspaceTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_github_organisation_the_card_says_what_to_set_up_rather_than_offering_a_field()
+    public async Task Without_github_set_up_the_card_is_left_out()
     {
         await using (var seed = _db.NewContext())
         {
@@ -466,13 +466,10 @@ public sealed class NewWorkspaceTests : IDisposable
 
         cut.WaitForAssertion(() =>
         {
-            cut.Markup.Should().Contain("Create it on GitHub");
-            cut.Markup.Should().Contain("GitHub is not set up on this server yet");
-            cut.FindAll("input#ws-repo-name").Should().BeEmpty(
-                "a field that cannot lead anywhere is worse than a sentence saying why");
-            // The rule from CLAUDE.md that this card is most likely to break.
-            cut.FindAll("button.btn--primary").Should().HaveCount(1,
-                "Generate is still the page's only primary action");
+            cut.Find(".gen__go").Should().NotBeNull();
+            cut.Markup.Should().NotContain("Create it on GitHub",
+                "nobody on this page can act on it, and it would sit above Download ZIP");
+            cut.FindAll("input#ws-repo-name").Should().BeEmpty();
         });
     }
 
