@@ -25,7 +25,7 @@ public sealed record MigrationCompanionOutcome(string SourceRepositoryName, stri
 
 /// <summary>
 /// Lays out the repositories a migration moves on their own rather than into the
-/// templated repository (#1827): everything on <c>main</c> as it is, less the
+/// templated repository (#1827): everything on the default branch as it is, less the
 /// Azure DevOps pipeline files, plus an <c>ARCHIVE.md</c> pointing back at the
 /// source. No template, <c>.gitignore</c> or <c>app.json</c> rules apply: it is
 /// not AL code. Pure over the file system, like <see cref="MigrationSourceAnalyzer"/>.
