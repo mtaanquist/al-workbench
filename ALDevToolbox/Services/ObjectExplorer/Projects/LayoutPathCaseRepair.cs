@@ -28,7 +28,7 @@ internal static class LayoutPathCaseRepair
     {
         AttributesToSkip = FileAttributes.ReparsePoint,
         IgnoreInaccessible = true,
-        RecurseSubdirectories = true,
+        RecurseSubdirectories = false,
         MatchCasing = MatchCasing.CaseInsensitive,
     };
 
@@ -42,39 +42,78 @@ internal static class LayoutPathCaseRepair
     /// <summary>
     /// Copies each layout file the code under <paramref name="projectDir"/> names with
     /// the wrong letter case to the path it names, and returns one line per copy for
-    /// the build log, with paths relative to <paramref name="projectDir"/>.
+    /// the build log, with paths relative to <paramref name="projectDir"/>. Never
+    /// throws: a path it cannot repair is left for the compiler to report.
     /// </summary>
     public static IReadOnlyList<string> Repair(string projectDir)
     {
         var root = Path.GetFullPath(projectDir);
         var lines = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var alFile in Directory.EnumerateFiles(root, "*.al", AlFiles))
+        try
         {
-            string text;
-            try
+            // Every lookup runs before any copy, so a copy cannot make a later
+            // lookup ambiguous (one report naming Layouts/, another LAYOUTS/).
+            var repairs = new List<(string Target, string Actual)>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var alFile in OwnAlFiles(root))
             {
-                text = File.ReadAllText(alFile);
+                string text;
+                try
+                {
+                    text = File.ReadAllText(alFile);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+                foreach (Match m in LayoutProperty.Matches(text))
+                {
+                    var target = Resolve(root, m.Groups["path"].Value.Trim());
+                    if (target is null || !seen.Add(target) || File.Exists(target) || Directory.Exists(target)) continue;
+                    if (FindIgnoringCase(root, target) is { } actual) repairs.Add((target, actual));
+                }
             }
-            catch (IOException)
+            foreach (var (target, actual) in repairs)
             {
-                continue;
-            }
-            foreach (Match m in LayoutProperty.Matches(text))
-            {
-                var named = m.Groups["path"].Value.Trim();
-                if (named.Length == 0 || !seen.Add(named)) continue;
-                var target = Resolve(root, named);
-                if (target is null || File.Exists(target) || Directory.Exists(target)) continue;
-                var actual = FindIgnoringCase(root, target);
-                if (actual is null) continue;
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(actual, target);
-                lines.Add($"The layout path {Relative(root, target)} differs from the file {Relative(root, actual)} only in letter case. "
-                    + "Windows ignores the difference but this build does not, so it used that file. Make the two agree to remove this note.");
+                try
+                {
+                    if (File.Exists(target)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Copy(actual, target);
+                    lines.Add($"The layout path {Relative(root, target)} differs from the file {Relative(root, actual)} only in letter case. "
+                        + "Windows ignores the difference but this build does not, so it used that file. Make the two agree to remove this note.");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // A segment that exists as a file, or a folder the build cannot
+                    // write: the compiler reports the path as it always has.
+                }
             }
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RegexMatchTimeoutException)
+        {
+            // Best-effort by design; whatever was not repaired is the compiler's to report.
+        }
         return lines;
+    }
+
+    /// <summary>
+    /// The <c>.al</c> files of the extension at <paramref name="root"/>, leaving out any
+    /// extension nested inside it, whose layout paths are relative to its own folder.
+    /// </summary>
+    private static IEnumerable<string> OwnAlFiles(string root)
+    {
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var dir = pending.Pop();
+            foreach (var file in Directory.EnumerateFiles(dir, "*.al", AlFiles)) yield return file;
+            foreach (var sub in Directory.EnumerateDirectories(dir, "*", OneLevel))
+            {
+                if (!File.Exists(Path.Combine(sub, "app.json"))) pending.Push(sub);
+            }
+        }
     }
 
     /// <summary>The full path <paramref name="named"/> points at inside <paramref name="root"/>, or null when it leaves it.</summary>
@@ -108,6 +147,9 @@ internal static class LayoutPathCaseRepair
         {
             var last = i == segments.Length - 1;
             var exact = Path.Combine(current, segments[i]);
+            // Never through a link: the clone turns them off, and a link that got
+            // through anyway could point the copy outside the extension's folder.
+            if (IsLink(exact)) return null;
             if (last ? File.Exists(exact) : Directory.Exists(exact))
             {
                 current = exact;
@@ -124,6 +166,18 @@ internal static class LayoutPathCaseRepair
             current = matches[0];
         }
         return current;
+    }
+
+    private static bool IsLink(string path)
+    {
+        try
+        {
+            return new FileInfo(path).LinkTarget is not null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     private static string Relative(string root, string path) =>

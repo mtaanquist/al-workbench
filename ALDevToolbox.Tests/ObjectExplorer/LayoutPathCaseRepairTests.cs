@@ -100,4 +100,58 @@ public sealed class LayoutPathCaseRepairTests : IDisposable
             Directory.Delete(outside, recursive: true);
         }
     }
+    [Fact]
+    public void Two_spellings_of_one_layout_both_get_their_file()
+    {
+        Write("src/layouts/X.docx", "word");
+        Write("src/A.Report.al", Report("./src/Layouts/X.docx"));
+        Write("src/B.Report.al", Report("./src/LAYOUTS/X.docx"));
+
+        LayoutPathCaseRepair.Repair(_root).Should().HaveCount(2);
+        File.Exists(Path.Combine(_root, "src/Layouts/X.docx")).Should().BeTrue();
+        File.Exists(Path.Combine(_root, "src/LAYOUTS/X.docx")).Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_nested_extension_is_left_to_its_own_compile()
+    {
+        Write("nested/app.json", "{}");
+        Write("nested/layouts/X.docx", "word");
+        Write("nested/A.Report.al", Report("./Layouts/X.docx"));
+
+        LayoutPathCaseRepair.Repair(_root).Should().BeEmpty();
+        Directory.Exists(Path.Combine(_root, "Layouts")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_path_through_a_link_is_never_followed()
+    {
+        var outside = Path.Combine(Path.GetDirectoryName(_root)!, Path.GetFileName(_root) + "-linked");
+        Directory.CreateDirectory(outside);
+        try
+        {
+            File.WriteAllText(Path.Combine(outside, "foo.docx"), "x");
+            Directory.CreateSymbolicLink(Path.Combine(_root, "lnk"), outside);
+            Write("A.Report.al", Report("./lnk/FOO.docx"));
+
+            LayoutPathCaseRepair.Repair(_root).Should().BeEmpty();
+            File.Exists(Path.Combine(outside, "FOO.docx")).Should().BeFalse();
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_segment_that_exists_as_a_file_leaves_the_path_to_the_compiler()
+    {
+        Write("src/Layouts", "not a folder");
+        Write("src/LAYOUTS/X.docx", "word");
+        Write("src/A.Report.al", Report("./src/Layouts/X.docx"));
+
+        var act = () => LayoutPathCaseRepair.Repair(_root);
+
+        act.Should().NotThrow().Which.Should().BeEmpty();
+    }
 }
