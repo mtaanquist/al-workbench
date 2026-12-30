@@ -148,6 +148,64 @@ public sealed class TemplateIncludedFileOverrideTests : IDisposable
         TemplateTomlMapper.FromToml(toml, deprecated: false).IncludedFileOverrides.Should().BeNull();
     }
 
+    [Fact]
+    public async Task An_override_equal_to_the_shared_file_is_not_kept()
+    {
+        await using (var seed = _db.NewContext())
+        {
+            var shared = await seed.OrganizationFiles.AsNoTracking()
+                .Where(f => f.Path == PlatformOrganizationFiles.GitignorePath)
+                .Select(f => f.Content)
+                .SingleAsync();
+            await NewService(seed).CreateAsync(NewAuthoring("unchanged", shared));
+        }
+
+        await using var verify = _db.NewContext();
+        (await verify.RuntimeTemplateIncludedFiles.AsNoTracking()
+            .AnyAsync(j => j.RuntimeTemplate!.Key == "unchanged" && j.ContentOverride != null))
+            .Should().BeFalse("a copy nobody changed would only stop shared edits reaching the template");
+    }
+
+    [Theory]
+    [InlineData("windows\r\nline endings\r\n")]
+    [InlineData("a lone \r carriage return")]
+    [InlineData("an escape \u001b and a DEL \u007f")]
+    [InlineData("")]
+    [InlineData("no trailing newline")]
+    [InlineData("ends in quotes \"\"")]
+    public void Awkward_content_round_trips_through_toml(string content)
+    {
+        var parsed = TemplateTomlMapper.FromToml(TemplateTomlMapper.ToToml(NewAuthoring("onprem", content)), deprecated: false);
+
+        parsed.IncludedFileOverrides![PlatformOrganizationFiles.GitignorePath].Should().Be(content);
+    }
+
+    [Fact]
+    public void A_path_listed_twice_with_padding_keeps_its_override_on_the_way_to_the_form()
+    {
+        const string toml = """
+            [template]
+            key = "onprem"
+            runtime = "15"
+            name = "On-premises"
+            core_id_range_from = 90000
+            core_id_range_to = 90999
+            module_id_range_start = 91000
+            module_id_range_size = 200
+            included_files = [" .gitignore", ".gitignore"]
+
+            [[file_overrides]]
+            path = ".gitignore"
+            content = "keep"
+            """;
+
+        var parsed = TemplateTomlMapper.FromToml(toml, deprecated: false);
+        var roundTripped = ALDevToolbox.Components.Shared.TemplateFormState.From(parsed).ToAuthoring();
+
+        parsed.IncludedFilePaths.Should().Equal(".gitignore");
+        roundTripped.IncludedFileOverrides.Should().ContainKey(".gitignore").WhoseValue.Should().Be("keep");
+    }
+
     private async Task<int> CreateAsync(TemplateAuthoring input)
     {
         await using var ctx = _db.NewContext();

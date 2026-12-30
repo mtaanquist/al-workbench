@@ -877,10 +877,22 @@ public class TemplateService
             .Where(m => m.Scope == OrganizationFileScope.WorkspaceRoot)
             .Select(m => m.Path)
             .ToList();
+        // An override identical to the shared body is no override: keeping it
+        // would only stop later edits to the shared file reaching this template.
         var overridesByFileId = new Dictionary<int, string>();
+        var sharedByPath = overrides.Count == 0
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : await _db.OrganizationFiles
+                .AsNoTracking()
+                .Where(f => orderedUnique.Contains(f.Path))
+                .ToDictionaryAsync(f => f.Path, f => f.Content, StringComparer.Ordinal, ct);
         foreach (var (path, content) in overrides)
         {
-            if (idByPath.TryGetValue(path.Trim(), out var fileId)) overridesByFileId[fileId] = content ?? string.Empty;
+            var trimmed = path.Trim();
+            if (!idByPath.TryGetValue(trimmed, out var fileId)) continue;
+            var body = content ?? string.Empty;
+            if (sharedByPath.TryGetValue(trimmed, out var shared) && string.Equals(shared, body, StringComparison.Ordinal)) continue;
+            overridesByFileId[fileId] = body;
         }
         return (orderedUnique.Select(p => idByPath[p]).ToList(), workspaceRootPaths, overridesByFileId);
     }

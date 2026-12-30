@@ -189,6 +189,7 @@ public sealed class TemplateFormState
                 .Where(p => p.Length > 0)
                 .ToList(),
             IncludedFileOverrides: IncludedFilePaths
+                .Distinct(StringComparer.Ordinal)
                 .Where(IncludedFileOverrides.ContainsKey)
                 .ToDictionary(p => p, p => IncludedFileOverrides[p], StringComparer.Ordinal));
     }
