@@ -226,12 +226,13 @@ Per-template opt-in for the organisation's always-included file library. A new `
 | `runtime_template_id` | INTEGER FK NOT NULL | → `runtime_templates.id`, cascade delete      |
 | `organization_file_id`| INTEGER FK NOT NULL | → `organization_files.id`, cascade delete     |
 | `ordering`            | INTEGER NOT NULL | Admin-chosen emit sequence inside the template   |
+| `content_override`    | TEXT NULL        | This template's own body for the file; null ships the shared body |
 
 Indexes:
 - `(runtime_template_id, ordering)` for ordered enumeration.
 - `(runtime_template_id, organization_file_id)` UNIQUE — a file can't be listed twice on the same template.
 
-Same reconciler shape as `runtime_template_default_modules`: matches existing rows by `organization_file_id`. The `WorkspaceZipBuilder` filters `OrganizationConfig.Files` through this join at generation time; the New Workspace live preview folds the included files into the workspace-root tree so what the user sees is what they get.
+Same reconciler shape as `runtime_template_default_modules`: matches existing rows by `organization_file_id`. The `WorkspaceZipBuilder` filters `OrganizationConfig.Files` through this join at generation time, swapping in `content_override` where a template has one (an on-premises template keeping `.alpackages` that the shared `.gitignore` leaves out is the motivating case); the New Workspace live preview folds the included files into the workspace-root tree so what the user sees is what they get.
 
 ### `runtime_template_root_folders`
 

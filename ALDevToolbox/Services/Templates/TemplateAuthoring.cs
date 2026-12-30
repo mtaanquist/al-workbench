@@ -55,7 +55,14 @@ public record TemplateAuthoring(
     /// carry no content, so there is nothing else to round-trip. See
     /// <see cref="Domain.Entities.RuntimeTemplateRootFolder"/>.
     /// </summary>
-    IReadOnlyList<string>? RootFolderPaths = null);
+    IReadOnlyList<string>? RootFolderPaths = null,
+    /// <summary>
+    /// This template's own body for some of its <see cref="IncludedFilePaths"/>,
+    /// keyed by path. A path left out ships the shared file's body. Every key
+    /// must also be in <see cref="IncludedFilePaths"/>. See
+    /// <see cref="Domain.Entities.RuntimeTemplateIncludedFile.ContentOverride"/>.
+    /// </summary>
+    IReadOnlyDictionary<string, string>? IncludedFileOverrides = null);
 
 /// <summary>One declared extension in the authoring payload.</summary>
 public record ExtensionAuthoring(

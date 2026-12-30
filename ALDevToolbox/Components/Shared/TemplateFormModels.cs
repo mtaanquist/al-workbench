@@ -67,6 +67,13 @@ public sealed class TemplateFormState
     public List<string> IncludedFilePaths { get; } = new();
 
     /// <summary>
+    /// This template's own body for some of the included files, keyed by path.
+    /// A path that is not ticked keeps its body here while the page is open, so
+    /// ticking it again brings the edit back, but it is not saved.
+    /// </summary>
+    public Dictionary<string, string> IncludedFileOverrides { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Folders this template creates empty at the workspace root. Rows are
     /// objects rather than bare strings so each one keeps a stable identity
     /// for <c>@key</c> while the admin edits, reorders and removes them.
@@ -126,6 +133,10 @@ public sealed class TemplateFormState
         {
             foreach (var path in source.IncludedFilePaths) state.IncludedFilePaths.Add(path);
         }
+        if (source.IncludedFileOverrides is not null)
+        {
+            foreach (var (path, content) in source.IncludedFileOverrides) state.IncludedFileOverrides[path] = content;
+        }
         if (source.RootFolderPaths is not null)
         {
             foreach (var path in source.RootFolderPaths) state.RootFolders.Add(new RootFolderForm { Path = path });
@@ -176,7 +187,11 @@ public sealed class TemplateFormState
             RootFolderPaths: RootFolders
                 .Select(f => f.Path?.Trim() ?? string.Empty)
                 .Where(p => p.Length > 0)
-                .ToList());
+                .ToList(),
+            IncludedFileOverrides: IncludedFilePaths
+                .Distinct(StringComparer.Ordinal)
+                .Where(IncludedFileOverrides.ContainsKey)
+                .ToDictionary(p => p, p => IncludedFileOverrides[p], StringComparer.Ordinal));
     }
 
     internal static readonly JsonSerializerOptions PrettyJson = new() { WriteIndented = true };
