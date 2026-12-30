@@ -2624,10 +2624,9 @@ else
     private int HiddenCount() => _units.Count - _filtered.Count;
 
     /// <summary>
-    /// Enter or Space on something that behaves like a button but cannot be one.
+    /// Enter or Space on something that behaves like a button but cannot be one. Awaited,
+    /// so the page re-renders afterwards and an exception reaches the circuit.
     /// </summary>
-    /// <summary>Runs <paramref name="activate"/> on Enter or Space, awaited so the page
-    /// re-renders after it and an exception reaches the circuit instead of vanishing.</summary>
     private static Task OnActivateKeyAsync(KeyboardEventArgs e, Func<Task> activate) =>
         e.Key is "Enter" or " " ? activate() : Task.CompletedTask;
 
