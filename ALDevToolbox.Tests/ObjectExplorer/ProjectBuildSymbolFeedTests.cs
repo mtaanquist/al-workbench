@@ -83,6 +83,48 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
     }
 
     [Fact]
+    public async Task A_version_Microsoft_no_longer_publishes_asks_for_its_symbols_on_the_symbols_tab()
+    {
+        _tools.Application = "22.0.0.0";
+        var (projectId, releaseId, _) = await SeedAsync();
+
+        var act = () => BuildAsync(projectId, releaseId);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should()
+            .Contain("No Business Central artifact matched application 22.0").And.Contain("Symbols tab");
+    }
+
+    [Fact]
+    public async Task A_version_Microsoft_no_longer_publishes_builds_against_the_stored_base_symbols()
+    {
+        _tools.Application = "22.0.0.0";
+        var (projectId, releaseId, buildId) = await SeedAsync();
+        await using (var seed = _db.NewContext())
+        {
+            foreach (var (id, name) in new[] { ("8874ed3a-0643-4247-9ced-7a7002f7135d", "System"), ("437dbf0e-84ff-417a-965d-ed2bb9650972", "Base Application") })
+            {
+                var content = SyntheticApp.Build(id, name, "Microsoft", "22.5.0.0");
+                seed.OeProjectSymbols.Add(new OeProjectSymbol
+                {
+                    OrganizationId = TestDb.DefaultOrgId,
+                    ProjectId = projectId,
+                    FileName = $"Microsoft_{name}_22.5.0.0.app",
+                    Content = content,
+                    ContentLength = content.Length,
+                    CreatedAt = DateTime.UtcNow,
+                });
+            }
+            await seed.SaveChangesAsync();
+        }
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        Status(outcome, "CRONUS Base Extension").Should().Be(ProjectBuildResultStatus.Compiled);
+        outcome.ParentReleaseId.Should().BeNull("there is no Microsoft release behind stored symbols");
+        (await LogAsync(buildId, "Build")).Should().Contain("Microsoft publishes no Business Central 22.0 (dk) symbols");
+    }
+
+    [Fact]
     public async Task An_unreachable_feed_fails_only_the_extension_that_needed_it()
     {
         _http.Down.Add("appsource");
@@ -1935,6 +1977,9 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         /// <summary>Makes every <c>git diff</c> fail, as it does when the earlier commit is not in the clone.</summary>
         public bool DiffFails { get; set; }
 
+        /// <summary>The <c>application</c> every cloned app.json declares.</summary>
+        public string Application { get; set; } = "29.0.0.0";
+
         /// <summary>Extensions, by name, whose compile fails whatever is in the cache.</summary>
         public HashSet<string> FailingCompiles { get; } = new(StringComparer.Ordinal);
 
@@ -1980,7 +2025,7 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
                         name = ext.Name,
                         publisher = "CRONUS",
                         version = "1.0.0.0",
-                        application = "29.0.0.0",
+                        application = Application,
                         dependencies = ext.Dependencies.Select(d => new { id = d.Id, name = d.Name, publisher = "Vendor", version = d.Version }),
                     }));
                 }
