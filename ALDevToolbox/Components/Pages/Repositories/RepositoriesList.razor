@@ -393,16 +393,18 @@
                ConfirmDisabled="@(string.IsNullOrEmpty(_templateDraft) || _templateDraft == _templateFrom)">
     <div class="field">
         <label class="field__label" for="repo-template">Template</label>
-        <select class="select" id="repo-template" @bind="_templateDraft" required>
-            @if (_templateFrom is null || !_templateChoices.Any(c => c.Key == _templateFrom))
-            {
-                <option value="">@(_templateFrom is null ? "Pick a template" : $"{_templateFrom} (current, no longer available)")</option>
-            }
-            @foreach (var choice in _templateChoices)
-            {
-                <option value="@choice.Key">@(choice.Key == _templateFrom ? $"{choice.Name} (current)" : choice.Name)</option>
-            }
-        </select>
+        <SelectBox>
+            <select class="select" id="repo-template" @bind="_templateDraft" required>
+                @if (_templateFrom is null || !_templateChoices.Any(c => c.Key == _templateFrom))
+                {
+                    <option value="">@(_templateFrom is null ? "Pick a template" : $"{_templateFrom} (current, no longer available)")</option>
+                }
+                @foreach (var choice in _templateChoices)
+                {
+                    <option value="@choice.Key">@(choice.Key == _templateFrom ? $"{choice.Name} (current)" : choice.Name)</option>
+                }
+            </select>
+        </SelectBox>
         <span class="field__hint">
             Opens a pull request on GitHub that switches the repository to this template and updates its shared files. The daily file check uses the new template once it is merged.
         </span>
