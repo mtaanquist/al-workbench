@@ -700,7 +700,9 @@ public sealed class WorkspaceZipBuilder
     /// Narrows <paramref name="files"/> to the ones the template has opted
     /// into via <see cref="RuntimeTemplate.IncludedFiles"/>. Ordering follows
     /// the join's <c>Ordering</c> column so admins control the emit sequence
-    /// per template.
+    /// per template. A file the template keeps its own body for comes back as
+    /// a detached copy carrying that body, so every writer downstream emits
+    /// the template's version without knowing there is one.
     /// </summary>
     private static IReadOnlyList<OrganizationFile> FilterIncluded(
         IReadOnlyList<OrganizationFile> files,
@@ -710,11 +712,26 @@ public sealed class WorkspaceZipBuilder
         var byId = files.ToDictionary(f => f.Id);
         return template.IncludedFiles
             .OrderBy(j => j.Ordering)
-            .Select(j => byId.TryGetValue(j.OrganizationFileId, out var f) ? f : null)
+            .Select(j => byId.TryGetValue(j.OrganizationFileId, out var f) ? WithTemplateContent(f, j.ContentOverride) : null)
             .Where(f => f is not null)
             .Cast<OrganizationFile>()
             .ToList();
     }
+
+    private static OrganizationFile WithTemplateContent(OrganizationFile file, string? contentOverride) =>
+        contentOverride is null
+            ? file
+            : new OrganizationFile
+            {
+                Id = file.Id,
+                OrganizationId = file.OrganizationId,
+                Path = file.Path,
+                Content = contentOverride,
+                MustacheEnabled = file.MustacheEnabled,
+                Scope = file.Scope,
+                Ordering = file.Ordering,
+                UpdatedAt = file.UpdatedAt,
+            };
 
     /// <summary>
     /// Emits the workspace-root-scoped files from <paramref name="files"/>

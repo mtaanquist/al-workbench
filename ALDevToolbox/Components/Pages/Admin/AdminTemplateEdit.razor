@@ -391,12 +391,12 @@
                         <h2 class="card__title">Always-included files</h2>
                         <p class="card__sub">
                             Which of the shared files ship with a workspace built from this
-                            template. New ones start off until you tick them.
+                            template. A file can be changed for this template only.
                         </p>
                     </div>
                     <a class="btn btn--sm" href="/admin/templates/files">
                         <Icon Name="pencil" Width="14" Height="14" />
-                        <span>Edit the files</span>
+                        <span>Edit shared files</span>
                     </a>
                 </div>
                 <div class="card__body form-sec">
@@ -416,6 +416,7 @@
                             @foreach (var f in _availableOrgFiles)
                             {
                                 var isChecked = _form.IncludedFilePaths.Contains(f.Path);
+                                var isOwn = isChecked && _form.IncludedFileOverrides.ContainsKey(f.Path);
                                 <label class="module-card @(isChecked ? "is-selected" : "")">
                                     <input type="checkbox"
                                            checked="@isChecked"
@@ -424,15 +425,50 @@
                                     <span class="module-card__text">
                                         @(f.Scope == ALDevToolbox.Domain.ValueObjects.OrganizationFileScope.EveryExtension ? "per extension" : "workspace root")
                                         · @(f.MustacheEnabled ? "variables on" : "literal")
+                                        @if (isOwn)
+                                        {
+                                            <text> · this template's version</text>
+                                        }
                                     </span>
+                                    @if (isChecked && !isOwn)
+                                    {
+                                        <button type="button" class="btn btn--sm btn--ghost included-file__own"
+                                                @onclick="() => StartOwnVersion(f)">
+                                            <Icon Name="pencil" Width="14" Height="14" />
+                                            <span>Change for this template</span>
+                                        </button>
+                                    }
                                     <span class="module-card__check"><Icon Name="check" Width="12" Height="12" /></span>
-                                    <span class="module-card__lock"
-                                          title="The file itself is edited under Templates &middot; Files. Ticking here only decides whether this template ships it.">
-                                        <Icon Name="lock" Width="12" Height="12" />
-                                    </span>
+                                    @if (!isOwn)
+                                    {
+                                        <span class="module-card__lock"
+                                              title="Shared with other templates">
+                                            <Icon Name="lock" Width="12" Height="12" />
+                                        </span>
+                                    }
                                 </label>
+                                @if (isOwn)
+                                {
+                                    var fieldId = $"tpl-own-{f.Id}";
+                                    <div class="field included-file__editor">
+                                        <div class="included-file__head">
+                                            <label class="field__label" for="@fieldId">
+                                                <code class="code">@f.Path</code> for this template
+                                            </label>
+                                            <button type="button" class="btn btn--sm" @onclick="() => UseSharedVersion(f.Path)">
+                                                <Icon Name="rotate-ccw" Width="14" Height="14" />
+                                                <span>Use the shared file</span>
+                                            </button>
+                                        </div>
+                                        <textarea class="textarea" id="@fieldId" rows="8" spellcheck="false"
+                                                  value="@_form.IncludedFileOverrides[f.Path]"
+                                                  @oninput="e => _form.IncludedFileOverrides[f.Path] = e.Value?.ToString() ?? string.Empty"></textarea>
+                                        <span class="field__hint">Changes to the shared file no longer reach this template.</span>
+                                    </div>
+                                }
                             }
                         </div>
+                        <FieldError Field="IncludedFileOverrides" Errors="_fieldErrors" />
                         <FieldError Field="IncludedFilePaths" Errors="_fieldErrors" />
                     }
                 </div>
@@ -936,6 +972,28 @@
         // edit via TOML - same escape hatch as defaults.json today.
     }
 
+    /// <summary>
+    /// Gives this template its own body for a shared file, starting from the
+    /// shared body so the admin edits rather than retypes it.
+    /// </summary>
+    private void StartOwnVersion(ALDevToolbox.Domain.Entities.OrganizationFile file)
+    {
+        if (_form is null) return;
+        // Back to the shared file and then changing it again brings the
+        // earlier edit back, so a click to compare loses nothing before Save.
+        var start = _setAsideOverrides.Remove(file.Path, out var earlier) ? earlier : file.Content;
+        _form.IncludedFileOverrides.TryAdd(file.Path, start);
+    }
+
+    private void UseSharedVersion(string path)
+    {
+        if (_form is null) return;
+        if (_form.IncludedFileOverrides.Remove(path, out var content)) _setAsideOverrides[path] = content;
+    }
+
+    /// <summary>Edits set aside by "Use the shared file" while the page is open.</summary>
+    private readonly Dictionary<string, string> _setAsideOverrides = new(StringComparer.Ordinal);
+
     private void OnIncludedFileToggled(string path, bool isChecked)
     {
         if (_form is null) return;
@@ -987,8 +1045,9 @@
         {
             if (!file.Path.EndsWith(".gitignore", StringComparison.OrdinalIgnoreCase)) continue;
             if (!_form.IncludedFilePaths.Contains(file.Path)) continue;
+            var content = _form.IncludedFileOverrides.TryGetValue(file.Path, out var own) ? own : file.Content;
 
-            foreach (var raw in file.Content.Split('\n'))
+            foreach (var raw in content.Split('\n'))
             {
                 var line = raw.Trim();
                 if (line.Length == 0 || line.StartsWith('#') || line.StartsWith('!')) continue;

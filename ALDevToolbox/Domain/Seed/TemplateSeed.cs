@@ -41,6 +41,21 @@ public class TemplateSeed
     /// checkboxes on New Workspace.
     /// </summary>
     public List<ExtensionSeed> Extensions { get; set; } = new();
+
+    /// <summary>
+    /// This template's own body for some of its included files, one
+    /// <c>[[file_overrides]]</c> table each. Null when serialising: the blocks
+    /// are emitted by hand so the content renders as a multi-line string.
+    /// </summary>
+    [TomlPropertyName("file_overrides")]
+    public List<FileOverrideSeed>? FileOverrides { get; set; }
+}
+
+/// <summary>One <c>[[file_overrides]]</c> table: an included file's path and this template's body for it.</summary>
+public class FileOverrideSeed
+{
+    public string Path { get; set; } = string.Empty;
+    public string Content { get; set; } = string.Empty;
 }
 
 /// <summary>

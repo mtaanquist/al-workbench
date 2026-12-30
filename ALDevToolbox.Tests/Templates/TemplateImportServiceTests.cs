@@ -428,6 +428,9 @@ public sealed class TemplateImportServiceTests : IDisposable
                     RuntimeTemplateId = template.Id,
                     OrganizationFileId = systemFiles[paths[i]],
                     Ordering = i,
+                    // A body the template keeps for itself is part of the
+                    // template, so it travels with the clone.
+                    ContentOverride = paths[i] == PlatformOrganizationFiles.ReadmePath ? "# Own README for this template" : null,
                 });
             }
 
@@ -470,7 +473,12 @@ public sealed class TemplateImportServiceTests : IDisposable
         using var zip = new ZipArchive(archive.Stream, ZipArchiveMode.Read);
 
         zip.GetEntry("CronusCustomer/Core/app.json").Should().NotBeNull("each extension needs an app.json for AL to see a project");
-        zip.GetEntry("CronusCustomer/README.md").Should().NotBeNull();
+        var readme = zip.GetEntry("CronusCustomer/README.md");
+        readme.Should().NotBeNull();
+        using (var reader = new StreamReader(readme!.Open()))
+        {
+            (await reader.ReadToEndAsync()).Should().Be("# Own README for this template");
+        }
         zip.GetEntry($"CronusCustomer/{PlatformOrganizationFiles.RulesetPath}").Should().NotBeNull();
         var gitignore = zip.GetEntry("CronusCustomer/.gitignore");
         gitignore.Should().NotBeNull();
