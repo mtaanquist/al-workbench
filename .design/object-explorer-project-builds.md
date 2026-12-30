@@ -163,6 +163,8 @@ A build pipeline can publish only the extensions that changed (`OePipeline.Chang
 
 Topologically order the repo's apps by their inter-app `dependencies` and compile each with `alc` against the resolved symbol set. The compile requests **source embedded in the output symbol package** — this is the "resource-exposure policy correct" concern from the request made mechanical: the produced `.app` carries its `src/` tree, which the ingest pipeline prefers (per the Storage-policy table in `object-explorer.md`). Each produced `.app` becomes an `AppFileUpload`.
 
+**Layout paths are matched as Windows matches them.** The build runs `alc` on Linux, where a report's `LayoutFile` (or `RDLCLayout` / `WordLayout` / `ExcelLayout`) of `./src/reports/Layouts/X.docx` does not find `src/reports/layouts/X.docx`, so a repository that compiles on every developer's machine failed here with AL0709. Before each compile, `LayoutPathCaseRepair` copies a layout file whose path differs from the code only in letter case to the path the code names, in the build's own copy of the repository, and puts one line per copy at the top of that extension's compile log so the team can make the two agree. A path that matches more than one file ignoring case, matches none, or leaves the extension's folder is left for the compiler to report. Nothing is pushed back.
+
 ### 5. Ingest
 
 The `AppFileUpload` list flows into the existing `ReleaseImportService.ProcessReleaseAsync` — **zero new ingest code**.
