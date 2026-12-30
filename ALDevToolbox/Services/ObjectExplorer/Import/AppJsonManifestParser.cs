@@ -23,8 +23,12 @@ public sealed record AppJsonManifest(
 /// default to decide whether a repository is a version behind, so the parser
 /// keeps it. Null when the entry does not state one, which is a manifest the
 /// drift scan leaves alone rather than guesses at.</para>
+///
+/// <para><c>Publisher</c> is what the entry states, empty when it states none. The
+/// build reads it to tell a Microsoft app, whose version names the Business Central
+/// version it ships with, from a vendor's.</para>
 /// </summary>
-public sealed record AppJsonDependency(string Id, string Name, string? Version = null);
+public sealed record AppJsonDependency(string Id, string Name, string? Version = null, string Publisher = "");
 
 /// <summary>
 /// Reading an <c>app.json</c>, and deciding which folders holding one are a test
@@ -137,7 +141,8 @@ public static class AppJsonManifestParser
                               : d.TryGetProperty("appId", out var aidv) && aidv.ValueKind == JsonValueKind.String ? aidv.GetString() : null) ?? string.Empty;
                     var depName = d.TryGetProperty("name", out var nv) && nv.ValueKind == JsonValueKind.String ? nv.GetString()! : string.Empty;
                     var depVersion = d.TryGetProperty("version", out var vv) && vv.ValueKind == JsonValueKind.String ? vv.GetString() : null;
-                    if (depId.Length > 0) deps.Add(new AppJsonDependency(depId, depName, depVersion));
+                    var depPublisher = d.TryGetProperty("publisher", out var pv) && pv.ValueKind == JsonValueKind.String ? pv.GetString()! : string.Empty;
+                    if (depId.Length > 0) deps.Add(new AppJsonDependency(depId, depName, depVersion, depPublisher));
                 }
             }
 
