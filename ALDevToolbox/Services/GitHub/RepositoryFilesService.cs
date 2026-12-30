@@ -18,12 +18,12 @@ namespace ALDevToolbox.Services.GitHub;
 /// </param>
 internal sealed record ExpectedRepositoryFile(string Path, string Content, bool IsWorkspaceSettings = false);
 
-/// <summary>What creating or updating a workspace files pull request did.</summary>
-/// <param name="Refusal">Why nothing was opened, in words for the person who asked. Null when one was.</param>
-/// <param name="IsUpToDate">True when there was nothing to change.</param>
 /// <summary>A template a repository can be moved onto.</summary>
 public sealed record RepositoryTemplateChoice(string Key, string Name);
 
+/// <summary>What creating or updating a workspace files pull request did.</summary>
+/// <param name="Refusal">Why nothing was opened, in words for the person who asked. Null when one was.</param>
+/// <param name="IsUpToDate">True when there was nothing to change.</param>
 public sealed record WorkspaceFilesPullRequest(
     GitHubPullRequest? PullRequest, bool IsNewPullRequest, int FileCount, string? Refusal, bool IsUpToDate = false);
 
@@ -189,12 +189,20 @@ public sealed class RepositoryFilesService
         try
         {
             var repo = await OpenRepositoryAsync(t.Token, t.FullName, ct);
-            var saved = await _github.GetFileAsync(t.Token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, repo.DefaultBranch, ct);
+            // Where a change would land: a template change already waiting in the
+            // open pull request is the one to show, so it can be changed again or undone.
+            var (branch, open) = await ChooseBranchAsync(t.Token, repo, ct);
+            var saved = await _github.GetFileAsync(t.Token, repo.Owner, repo.Name, WorkspaceConfigService.FileName,
+                open is not null ? branch : repo.DefaultBranch, ct);
             return (saved is null ? null : WorkspaceConfigTemplate.Read(saved.Text), null);
         }
         catch (PlanValidationException ex)
         {
             return (null, ex.Errors.Values.FirstOrDefault());
+        }
+        catch (GitHubApiException ex) when (ex.IsRateLimited)
+        {
+            return (null, "GitHub is limiting how fast your account can make requests just now. Wait a few minutes, then try again.");
         }
         catch (GitHubApiException ex) when ((int)ex.StatusCode is >= 400 and < 500)
         {
@@ -226,7 +234,7 @@ public sealed class RepositoryFilesService
             var saved = await _github.GetFileAsync(token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, at, ct)
                 ?? throw Refuse("This repository has no AL Workbench settings file, so there is no template to change. It was not made or migrated with AL Workbench.");
             var rewritten = WorkspaceConfigTemplate.Write(saved.Text, key)
-                ?? throw Refuse("This repository's AL Workbench settings describe a single extension, not a workspace, so there is no template to change.");
+                ?? throw Refuse($"AL Workbench could not find the workspace template line in {WorkspaceConfigService.FileName}, so nothing was changed. It may describe a single extension, or have been edited by hand.");
             if ((await _configs.ParseAsync(rewritten, ct)).Workspace is null)
             {
                 throw Refuse("This repository's AL Workbench settings describe a single extension, not a workspace, so there is no template to change.");
@@ -346,7 +354,7 @@ public sealed class RepositoryFilesService
 
     private async Task<GitHubRepositoryFileCheck> ReadAsync(string token, GitHubRepositorySummary repo, CancellationToken ct)
     {
-        var expected = await ExpectedFilesAsync(token, repo, ct);
+        var expected = await ExpectedFilesAsync(token, repo, savedSettings: null, ct);
         var missing = new List<string>();
         var changed = new List<string>();
         foreach (var file in expected)
@@ -482,11 +490,11 @@ public sealed class RepositoryFilesService
     /// template opts into that have no placeholders, plus its workspace settings. A
     /// standard at the same path as an always-included file wins, as it does when the
     /// workbench creates a repository.
-    /// </summary>
     /// <para><paramref name="savedSettings"/> stands in for the saved settings on the
     /// default branch, for a template change that has not been merged yet.</para>
+    /// </summary>
     internal async Task<List<ExpectedRepositoryFile>> ExpectedFilesAsync(
-        string token, GitHubRepositorySummary repo, CancellationToken ct, string? savedSettings = null)
+        string token, GitHubRepositorySummary repo, string? savedSettings, CancellationToken ct)
     {
         var byPath = new Dictionary<string, ExpectedRepositoryFile>(StringComparer.Ordinal);
         foreach (var file in await WorkspaceFilesAsync(token, repo, savedSettings, ct)) byPath[file.Path] = file;
@@ -641,9 +649,17 @@ public sealed class RepositoryFilesService
             : await _github.GetBranchHeadShaAsync(token, repo.Owner, repo.Name, repo.DefaultBranch, ct)
                 ?? throw Refuse($"'{repo.FullName}' has no commits on {repo.DefaultBranch} yet, so there is nothing to update.");
 
+        // An open pull request may already carry a template change: compare against the
+        // template it names, or this would write the old template's files back into it.
+        var settingsChanged = savedSettings is not null;
+        if (savedSettings is null && open is not null)
+        {
+            savedSettings = (await _github.GetFileAsync(token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, parent, ct))?.Text;
+        }
+
         var blobs = new List<(string Path, string BlobSha)>();
         var written = new List<string>();
-        if (savedSettings is not null)
+        if (settingsChanged && savedSettings is not null)
         {
             var current = await _github.GetFileAsync(token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, parent, ct);
             if (current?.Text != savedSettings)
@@ -653,7 +669,7 @@ public sealed class RepositoryFilesService
                 written.Add(WorkspaceConfigService.FileName);
             }
         }
-        foreach (var file in await ExpectedFilesAsync(token, repo, ct, savedSettings))
+        foreach (var file in await ExpectedFilesAsync(token, repo, savedSettings, ct))
         {
             ct.ThrowIfCancellationRequested();
             var current = await _github.GetFileAsync(token, repo.Owner, repo.Name, file.Path, parent, ct);

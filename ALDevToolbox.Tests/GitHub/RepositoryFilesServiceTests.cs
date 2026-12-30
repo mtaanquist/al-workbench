@@ -301,9 +301,62 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         const string toml = "# kept comment\r\nschema_version = 1\r\nkind = \"workspace\"\r\n\r\n[workspace]\r\ntemplate = \"saas\"  # chosen at creation\r\nname = \"CRONUS\"\r\n\r\n[[workspace.extensions]]\r\ntemplate = \"not-this-one\"\r\n";
 
         WorkspaceConfigTemplate.Read(toml).Should().Be("saas");
-        WorkspaceConfigTemplate.Write(toml, "on-premises").Should().Be(toml.Replace("template = \"saas\"  # chosen at creation", "template = \"on-premises\""));
+        WorkspaceConfigTemplate.Write(toml, "on-premises").Should().Be(toml.Replace("template = \"saas\"  # chosen at creation", "template = \"on-premises\" # chosen at creation"));
+        WorkspaceConfigTemplate.Write("[workspace]\ntemplate = \"saas\"", "x").Should().Be("[workspace]\ntemplate = \"x\"", "a file without a final newline keeps none");
         WorkspaceConfigTemplate.Read("kind = \"extension\"\n[extension]\ntemplate = \"saas\"\n").Should().BeNull();
         WorkspaceConfigTemplate.Write("kind = \"extension\"\n[extension]\ntemplate = \"saas\"\n", "x").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Updating_the_files_pull_request_keeps_a_template_change_already_in_it()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        const string onPrem = "# on-premises: keep symbols\n";
+        await SeedOnPremisesTemplateAsync(onPrem);
+        var expected = await ExpectedAsync();
+        var onPremSettings = WorkspaceConfigTemplate.Write(SavedSettings(), "runtime-onprem")!;
+        var shared = expected.Single(f => f.Path == PlatformOrganizationFiles.GitignorePath).Content;
+        var api = WritableApi(expected, except: null)
+            .On(HttpMethod.Get, $"/repos/{Repo}/pulls", HttpStatusCode.OK,
+                $"[{{\"number\":31,\"html_url\":\"https://github.com/{Repo}/pull/31\"}}]")
+            .On(HttpMethod.Get, $"/repos/{Repo}/git/ref/heads/{RepositoryFilesService.Branch}", HttpStatusCode.OK,
+                "{\"object\":{\"sha\":\"pr-head\"}}")
+            .On(HttpMethod.Get, $"/repos/{Repo}/contents/{WorkspaceConfigService.FileName}", request =>
+                (HttpStatusCode.OK, FakeGitHubApi.FileContentsJson(WorkspaceConfigService.FileName,
+                    (request.RequestUri!.Query.Contains("pr-head") || request.RequestUri.Query.Contains("workspace-files")) ? onPremSettings : SavedSettings())))
+            .On(HttpMethod.Get, $"/repos/{Repo}/contents/{PlatformOrganizationFiles.GitignorePath}", request =>
+                (HttpStatusCode.OK, FakeGitHubApi.FileContentsJson(".gitignore",
+                    (request.RequestUri!.Query.Contains("pr-head") || request.RequestUri.Query.Contains("workspace-files")) ? onPrem : shared)));
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.GetTemplateAsync(Repo)).TemplateKey.Should().Be("runtime-onprem",
+            "the dialog shows the template the open pull request switches to");
+        var result = await service.OpenPullRequestAsync(Repo);
+
+        result.Refusal.Should().BeNull();
+        api.Calls.Should().NotContain(c => c.Contains("/git/blobs"),
+            "the pull request already matches the template it switches to, so the old template's files are not written back");
+    }
+
+    [Fact]
+    public async Task A_deprecated_template_is_not_offered_or_accepted()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedOnPremisesTemplateAsync("x\n");
+        await using (var seed = _db.NewContext())
+        {
+            (await seed.RuntimeTemplates.SingleAsync(t => t.Key == "runtime-onprem")).Deprecated = true;
+            await seed.SaveChangesAsync();
+        }
+        var api = WritableApi(await ExpectedAsync(), except: null);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.TemplateChoicesAsync()).Select(c => c.Key).Should().Equal("runtime-test");
+        (await service.ChangeTemplateAsync(Repo, "runtime-onprem")).Refusal.Should().Contain("Pick one of your organisation's templates");
     }
 
     private async Task SeedOnPremisesTemplateAsync(string gitignore)
@@ -499,7 +552,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         var (service, ctx) = NewService(RepositoryApi(codeWorkspace: codeWorkspace is null ? null : "{\"folders\":[]}"));
         await using var _ = ctx;
         return await service.ExpectedFilesAsync(
-            "token", new GitHubRepositorySummary(Repo, OrgLogin, "payment-import", "main", true, null, $"https://github.com/{Repo}", $"https://github.com/{Repo}.git"), default);
+            "token", new GitHubRepositorySummary(Repo, OrgLogin, "payment-import", "main", true, null, $"https://github.com/{Repo}", $"https://github.com/{Repo}.git"), savedSettings: null, default);
     }
 
     /// <summary>

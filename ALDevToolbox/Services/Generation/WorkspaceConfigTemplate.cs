@@ -32,7 +32,8 @@ public static partial class WorkspaceConfigTemplate
         {
             var match = TemplateLine().Match(line);
             var carriageReturn = line.EndsWith('\r') ? "\r" : string.Empty;
-            lines[index] = $"{match.Groups["indent"].Value}template = \"{templateKey}\"{carriageReturn}";
+            var comment = match.Groups["comment"].Success ? " " + match.Groups["comment"].Value : string.Empty;
+            lines[index] = $"{match.Groups["indent"].Value}template = \"{templateKey}\"{comment}{carriageReturn}";
             return string.Join('\n', lines);
         }
         return null;
@@ -57,6 +58,6 @@ public static partial class WorkspaceConfigTemplate
     [GeneratedRegex(@"^\s*\[{1,2}(?<name>[^\[\]]+)\]{1,2}\s*(#.*)?\r?$")]
     private static partial Regex HeaderLine();
 
-    [GeneratedRegex(@"^(?<indent>\s*)template\s*=\s*""(?<key>[^""\\]*)""\s*(#.*)?\r?$")]
+    [GeneratedRegex(@"^(?<indent>\s*)template\s*=\s*""(?<key>[^""\\]*)""\s*(?<comment>#[^\r]*)?\r?$")]
     private static partial Regex TemplateLine();
 }

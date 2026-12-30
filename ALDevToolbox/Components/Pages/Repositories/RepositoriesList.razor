@@ -964,7 +964,8 @@
                 _results[row.RepositoryId] = result.PullRequest is { } pull
                     ? new RowResult(
                         result.IsNewPullRequest ? $"Pull request #{pull.Number} opened to switch to {name}. Merge it to finish."
-                        : $"Switch to {name} added to open pull request #{pull.Number}.",
+                        : result.FileCount > 0 ? $"Switch to {name} added to open pull request #{pull.Number}."
+                        : $"Open pull request #{pull.Number} already switches to {name}.",
                         pull.HtmlUrl, IsProblem: false)
                     : new RowResult(result.IsUpToDate ? $"Already on {name}, nothing to change." : result.Refusal ?? "Nothing was changed.", null, IsProblem: !result.IsUpToDate);
             }
