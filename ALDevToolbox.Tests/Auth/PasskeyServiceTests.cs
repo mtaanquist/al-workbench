@@ -430,8 +430,8 @@ public sealed class PasskeyServiceTests : IDisposable
     {
         var fido2 = new Fido2(new Fido2Configuration
         {
-            ServerDomain = RpId,
-            ServerName = "Test",
+            RPID = RpId,
+            RPName = "Test",
             Origins = new HashSet<string> { Origin },
         });
         var config = new WebAuthnConfig(RpId, new[] { Origin }, "Test");
