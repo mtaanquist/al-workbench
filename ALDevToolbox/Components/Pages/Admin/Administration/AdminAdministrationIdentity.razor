@@ -80,7 +80,7 @@
                         else until they have.
                     </HintContent>
                     <ChildContent>
-                        <Switch Checked="_requireStrongAuth" CheckedChanged="OnStrongAuthChangedAsync"
+                        <Switch Name="require-strong-auth" Checked="_requireStrongAuth" CheckedChanged="OnStrongAuthChangedAsync"
                                 Disabled="@_savingStrongAuth"
                                 Label="@(_requireStrongAuth ? "Required" : "Not required")" />
                         <FeedbackLine Ok="@_strongAuthOkMessage" Error="@_strongAuthErrMessage" />
@@ -133,7 +133,7 @@
 
                 <SettingRow Name="Let them in without approval"
                             Hint="Only works once email is set up on this site, so the address can be confirmed first. Otherwise new people wait for an admin. People who sign in with Microsoft also wait for an admin unless your Microsoft registration confirms email addresses.">
-                    <Switch Checked="_autoJoinVerifiedDomainUsers" CheckedChanged="OnAutoJoinChangedAsync"
+                    <Switch Name="auto-join-verified-domain" Checked="_autoJoinVerifiedDomainUsers" CheckedChanged="OnAutoJoinChangedAsync"
                             Disabled="@_savingAutoJoin"
                             Label="@(_autoJoinVerifiedDomainUsers ? "Join straight away" : "Wait for approval")" />
                     <FeedbackLine Ok="@_autoJoinOkMessage" Error="@_autoJoinErrMessage" />
@@ -171,7 +171,7 @@
                         in - everyone else is turned away.
                     </HintContent>
                     <ChildContent>
-                        <Switch Checked="_entraEnabled"
+                        <Switch Name="entra-enabled" Checked="_entraEnabled"
                                 CheckedChanged="@(v => _entraEnabled = v)"
                                 Disabled="@(_savingEntra || (!_deploymentAppConfigured && string.IsNullOrWhiteSpace(_entraClientId)))"
                                 Label="@(_entraEnabled ? "On" : "Off")" />

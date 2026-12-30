@@ -35,8 +35,8 @@ public static class AccountRegistration
         services.AddSingleton(webAuthnConfig);
         services.AddFido2(options =>
         {
-            options.ServerDomain = string.IsNullOrEmpty(webAuthnConfig.RpId) ? "localhost" : webAuthnConfig.RpId;
-            options.ServerName = webAuthnConfig.RpName;
+            options.RPID = string.IsNullOrEmpty(webAuthnConfig.RpId) ? "localhost" : webAuthnConfig.RpId;
+            options.RPName = webAuthnConfig.RpName;
             options.Origins = webAuthnConfig.Origins.Count > 0
                 ? new HashSet<string>(webAuthnConfig.Origins)
                 : new HashSet<string> { "https://localhost" };

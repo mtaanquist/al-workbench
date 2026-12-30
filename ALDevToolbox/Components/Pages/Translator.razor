@@ -522,7 +522,7 @@ else
                                                 var n = i + 1;
                                                 <div class="tr-sugg" role="button" tabindex="0"
                                                      @onclick="() => Fill(s.TargetText)"
-                                                     @onkeydown="e => OnActivateKey(e, () => Fill(s.TargetText))">
+                                                     @onkeydown="e => OnActivateKeyAsync(e, () => Fill(s.TargetText))">
                                                     <span class="kbd tr-skey">@n</span>
                                                     <div class="tr-sugg__body">
                                                         <div class="tr-stext">@s.TargetText</div>
@@ -665,7 +665,7 @@ else
                                    buttons; these get the same keyboard contract by hand. *@
                                 <div class="trow @RowStateIcon.RowClass(DesignState(u))" role="button" tabindex="0"
                                      @onclick="() => SelectAsync(u.Id)"
-                                     @onkeydown="e => OnActivateKey(e, () => _ = SelectAsync(u.Id))">
+                                     @onkeydown="e => OnActivateKeyAsync(e, () => SelectAsync(u.Id))">
                                     <span class="trow__edge"></span>
                                     <span class="trow__key" title="@u.Short">@GridKey(u.Short)</span>
                                     <span class="trow__src">@u.Source</span>
@@ -2624,12 +2624,11 @@ else
     private int HiddenCount() => _units.Count - _filtered.Count;
 
     /// <summary>
-    /// Enter or Space on something that behaves like a button but cannot be one.
+    /// Enter or Space on something that behaves like a button but cannot be one. Awaited,
+    /// so the page re-renders afterwards and an exception reaches the circuit.
     /// </summary>
-    private static void OnActivateKey(KeyboardEventArgs e, Action activate)
-    {
-        if (e.Key is "Enter" or " ") activate();
-    }
+    private static Task OnActivateKeyAsync(KeyboardEventArgs e, Func<Task> activate) =>
+        e.Key is "Enter" or " " ? activate() : Task.CompletedTask;
 
     /// <summary>Units the user has touched and not yet written back to a file.</summary>
     private int DirtyCount() => _units.Count(u => u.Dirty);

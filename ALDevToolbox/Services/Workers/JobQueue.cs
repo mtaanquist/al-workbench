@@ -241,7 +241,7 @@ public abstract class JobQueue<TJob, TKey> : JobQueue<TJob>
     /// running. Returns <c>true</c> when enqueued, <c>false</c> when coalesced (or, on a
     /// re-running queue, held for after the running job).
     /// </summary>
-    public new async ValueTask<bool> EnqueueAsync(TJob job, CancellationToken ct = default)
+    public async ValueTask<bool> EnqueueAsync(TJob job, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(job);
         var key = _keySelector(job);

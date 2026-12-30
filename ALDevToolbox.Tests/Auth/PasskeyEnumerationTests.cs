@@ -26,8 +26,8 @@ public sealed class PasskeyEnumerationTests : IDisposable
     {
         var fido2 = new Fido2(new Fido2Configuration
         {
-            ServerDomain = "localhost",
-            ServerName = "Test",
+            RPID = "localhost",
+            RPName = "Test",
             Origins = new HashSet<string> { "https://localhost" },
         });
         var config = new WebAuthnConfig("localhost", new[] { "https://localhost" }, "Test");

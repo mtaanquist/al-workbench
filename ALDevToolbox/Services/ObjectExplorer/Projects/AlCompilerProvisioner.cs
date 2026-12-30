@@ -434,13 +434,17 @@ public sealed class AlCompilerProvisioner
                 entry.ExtractToFile(dest, overwrite: true);
             }
 
-            // The apphost binaries are extracted without the execute bit.
-            foreach (var name in new[] { "alc", "altool" })
+            // The apphost binaries are extracted without the execute bit. Windows has no
+            // such bit to set.
+            if (!OperatingSystem.IsWindows())
             {
-                var p = Path.Combine(binDir, name);
-                if (File.Exists(p))
-                    File.SetUnixFileMode(p, File.GetUnixFileMode(p)
-                        | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+                foreach (var name in new[] { "alc", "altool" })
+                {
+                    var p = Path.Combine(binDir, name);
+                    if (File.Exists(p))
+                        File.SetUnixFileMode(p, File.GetUnixFileMode(p)
+                            | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+                }
             }
 
             if (!File.Exists(Path.Combine(binDir, layout.Entry)))
