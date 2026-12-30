@@ -1424,6 +1424,13 @@ organisation has them now. `RepositoryFilesService` owns it.
   the organisation, and only a workspace settings file; a repository with none, or one made
   for a single extension, is told so. The check follows the new template once merged. A
   template keeps its own version of a shared file per `runtime_template_included_files.content_override`.
+- **The Template column and the bulk change.** Each check also records the template the
+  default branch's `workspace.aldt.toml` names (`github_repository_file_checks.template_key`),
+  so the list shows it by name, falls back to the key for a template the organisation no
+  longer has, and lets the search match it. Ticking rows (one per GitHub repository) and
+  choosing "Change template" moves them all onto one template: the same per-repository
+  change, run in turn, each row reporting its own outcome, so one refusal does not stop
+  the rest.
 - **A refusal says what GitHub said.** GitHub refuses a commit that adds or changes a file
   under `.github/workflows/` unless the GitHub App may write workflow files, and the
   default standards include one (`refresh-test.yml`), so that refusal names the files and

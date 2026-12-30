@@ -32,6 +32,11 @@
     color: var(--warning-text);
 }
 
+/* Keeps the pill off the solution name it follows. */
+.repos__shared-pill {
+    margin-left: var(--space-2);
+}
+
 .repos__problem {
     color: var(--danger-text);
 }

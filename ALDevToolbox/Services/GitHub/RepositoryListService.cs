@@ -22,11 +22,17 @@ public sealed record RepositoryListPullRequest(int Number, string HtmlUrl);
 /// <param name="Missing">Files the organisation expects that the repository does not have.</param>
 /// <param name="Changed">Files the repository has with different content.</param>
 /// <param name="PullRequest">The workspace files pull request open when it was checked, if any.</param>
+/// <param name="TemplateKey">The template its saved settings name, or null when they name none.</param>
+/// <param name="TemplateName">
+/// That template's name, or the key when the organisation has no template by it (any more).
+/// </param>
 public sealed record RepositoryListFiles(
     IReadOnlyList<string> Missing,
     IReadOnlyList<string> Changed,
     RepositoryListPullRequest? PullRequest,
-    DateTime CheckedAt)
+    DateTime CheckedAt,
+    string? TemplateKey = null,
+    string? TemplateName = null)
 {
     /// <summary>How many files an update pull request would write.</summary>
     public int Count => Missing.Count + Changed.Count;
@@ -184,6 +190,13 @@ public sealed class RepositoryListService
             .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.OpenedAt).First());
         var fileChecks = (await _db.GitHubRepositoryFileChecks.AsNoTracking().ToListAsync(ct))
             .ToDictionary(c => c.Repository, StringComparer.OrdinalIgnoreCase);
+        // Deleted ones too: a repository still naming one shows by its name, not its key.
+        var templateNames = (await _db.RuntimeTemplates.AsNoTracking()
+                .OrderBy(t => t.DeletedAt != null)
+                .Select(t => new { t.Key, t.Name })
+                .ToListAsync(ct))
+            .GroupBy(t => t.Key, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Name, StringComparer.Ordinal);
         var dependencyNames = (await _catalog.GetAllAsync(ct))
             .GroupBy(w => AppJsonValueEditor.NormaliseId(w.DepId))
             .ToDictionary(g => g.Key, g => g.First().DepName);
@@ -255,7 +268,11 @@ public sealed class RepositoryListService
                         files.PullRequestNumber is { } number && files.PullRequestUrl is { } url
                             ? new RepositoryListPullRequest(number, url)
                             : null,
-                        files.CheckedAt)
+                        files.CheckedAt,
+                        files.TemplateKey,
+                        files.TemplateKey is { } templateKey
+                            ? templateNames.GetValueOrDefault(templateKey, templateKey)
+                            : null)
                     : null,
                 offers));
         }

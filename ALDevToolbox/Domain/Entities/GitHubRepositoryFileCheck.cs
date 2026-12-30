@@ -33,6 +33,12 @@ public class GitHubRepositoryFileCheck
 
     public string? PullRequestUrl { get; set; }
 
+    /// <summary>
+    /// The template the repository's saved settings name on its default branch, when it
+    /// was read. Null for a repository with no settings file, or one made for a single extension.
+    /// </summary>
+    public string? TemplateKey { get; set; }
+
     /// <summary>When it was read (UTC).</summary>
     public DateTime CheckedAt { get; set; }
 }

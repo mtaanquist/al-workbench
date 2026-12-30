@@ -126,10 +126,10 @@
         <table class="data-table">
             <thead>
                 <tr>
-                    <th>Repository</th><th>Solution</th><th>Last build</th><th>BC version</th><th>app.json</th><th>Workspace files</th><th class="data-table__actions">Actions</th>
+                    <th>Repository</th><th>Solution</th><th>Template</th><th>Last build</th><th>BC version</th><th>app.json</th><th>Workspace files</th><th class="data-table__actions">Actions</th>
                 </tr>
             </thead>
-            <tbody><TableSkeletonRows Columns="7" StateColumn="false" /></tbody>
+            <tbody><TableSkeletonRows Columns="8" StateColumn="false" /></tbody>
         </table>
         <LoadingBlock Text="Loading repositories..." UnderTable="true" />
     </Loading>
@@ -165,9 +165,9 @@
         }
     </Empty>
     <Search>
-        <input class="input" type="search" placeholder="Repository or solution"
-               aria-label="Search repository or solution"
-               aria-keyshortcuts="F3" title="Search repository or solution (F3)"
+        <input class="input" type="search" placeholder="Repository, solution or template"
+               aria-label="Search repository, solution or template"
+               aria-keyshortcuts="F3" title="Search repository, solution or template (F3)"
                @bind="_search" @bind:event="oninput" />
     </Search>
     <Trailing>
@@ -207,12 +207,42 @@
     <ChildContent>
         @* Scrolls on its own on a narrow screen rather than pushing the page sideways;
            the build column is the one a phone drops. *@
+        @if (_selected.Count > 0)
+        {
+            <div class="bulk-bar" role="region" aria-label="Change several repositories" aria-live="polite">
+                <span class="bulk-bar__summary">
+                    @(_bulkProgress ?? $"{SelectedRows().Count} selected")
+                </span>
+                <div class="bulk-bar__actions">
+                    <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="ChangeTemplatesAsync">
+                        <Icon Name="layers" Width="14" Height="14" />
+                        <span>Change template</span>
+                    </button>
+                    <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="() => _selected.Clear()">
+                        <Icon Name="x" Width="14" Height="14" />
+                        <span>Clear</span>
+                    </button>
+                </div>
+            </div>
+        }
         <div class="repos__scroll">
         <table class="data-table">
             <thead>
                 <tr>
+                    @if (_canUseGitHub)
+                    {
+                        <th class="data-table__col-check">
+                            <label class="check">
+                                <input type="checkbox" aria-label="Select all shown"
+                                       checked="@AllShownSelected(shown)" disabled="@_busy"
+                                       @onchange="e => ToggleAllShown(shown, e)" />
+                                <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                            </label>
+                        </th>
+                    }
                     <th scope="col">Repository</th>
                     <th scope="col">Solution</th>
+                    <th scope="col">Template</th>
                     <th scope="col" class="repos__build-col">Last build</th>
                     <th scope="col">BC version</th>
                     <th scope="col">app.json</th>
@@ -224,6 +254,20 @@
                 @foreach (var row in shown)
                 {
                     <tr @key="row.RepositoryId">
+                        @if (_canUseGitHub)
+                        {
+                            <td class="data-table__col-check">
+                                @if (row.FullName is not null)
+                                {
+                                    <label class="check">
+                                        <input type="checkbox" aria-label="@($"Select {ShortName(row)}")"
+                                               checked="@_selected.Contains(row.RepositoryId)" disabled="@_busy"
+                                               @onchange="e => ToggleRow(row.RepositoryId, e)" />
+                                        <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                    </label>
+                                }
+                            </td>
+                        }
                         <td>
                             <span class="cell-stack">
                                 @* The name alone: every repository of one GitHub organisation
@@ -254,8 +298,11 @@
                             }
                             @if (_sharedIds.Contains(row.SolutionId))
                             {
-                                <StatusPill Tone="muted"><span>Shared extension</span></StatusPill>
+                                <span class="repos__shared-pill"><StatusPill Tone="muted"><span>Shared extension</span></StatusPill></span>
                             }
+                        </td>
+                        <td>
+                            @TemplateCell(row)
                         </td>
                         <td class="repos__build-col">
                             @if (row.LastBuild is { } build)
@@ -388,7 +435,7 @@
 
 @* Moves a repository onto another template through the workspace files pull request,
    so nobody has to edit the settings file by hand. *@
-<ConfirmDialog @ref="_templateDialog" Title="Change template" ConfirmLabel="Open pull request"
+<ConfirmDialog @ref="_templateDialog" Title="Change template" ConfirmLabel="@(_templateBulkCount > 1 ? $"Open {_templateBulkCount} pull requests" : "Open pull request")"
                ConfirmButtonClass="btn--primary" ConfirmIcon="git-pull-request" HeadIcon="layers"
                ConfirmDisabled="@(string.IsNullOrEmpty(_templateDraft) || _templateDraft == _templateFrom)">
     <div class="field">
@@ -406,7 +453,14 @@
             </select>
         </SelectBox>
         <span class="field__hint">
-            Opens a pull request on GitHub that switches the repository to this template and updates its shared files. The daily file check uses the new template once it is merged.
+            @if (_templateBulkCount > 1)
+            {
+                <text>Opens a pull request on GitHub in each of the @_templateBulkCount repositories to switch it to this template and update its shared files. The daily file check uses the new template once each is merged.</text>
+            }
+            else
+            {
+                <text>Opens a pull request on GitHub that switches the repository to this template and updates its shared files. The daily file check uses the new template once it is merged.</text>
+            }
         </span>
     </div>
 </ConfirmDialog>
@@ -436,6 +490,12 @@
     private List<RepositoryTemplateChoice> _templateChoices = new();
     private string? _templateFrom;
     private string _templateDraft = string.Empty;
+    // How many repositories the dialog is for: 1 from a row's menu, more from the selection.
+    private int _templateBulkCount = 1;
+
+    // The rows ticked for a bulk change, by repository id, and how far the change has got.
+    private readonly HashSet<int> _selected = new();
+    private string? _bulkProgress;
 
     // The question asked before opening when an extension numbers itself.
     private ConfirmDialog? _offerDialog;
@@ -542,6 +602,7 @@
             var services = scope.ServiceProvider;
             var list = services.GetRequiredService<RepositoryListService>();
             _rows = await list.GetAsync();
+            _selected.RemoveWhere(id => !_rows.Any(r => r.RepositoryId == id));
             _shared = (await services.GetRequiredService<ArtifactService>().ListProjectsAsync())
                 .Where(p => p.Kind == ProjectKind.SharedExtension)
                 .ToList();
@@ -609,7 +670,9 @@
             rows = rows.Where(r =>
                 r.Repository.Contains(term, StringComparison.OrdinalIgnoreCase)
                 || r.SolutionName.Contains(term, StringComparison.OrdinalIgnoreCase)
-                || (r.SolutionShortName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
+                || (r.SolutionShortName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (r.Files?.TemplateName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (r.Files?.TemplateKey?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
         }
         return rows;
     }
@@ -658,6 +721,26 @@
                     </span>
                 }
             </span>
+        }
+    };
+
+    private RenderFragment TemplateCell(RepositoryListRow row) => __builder =>
+    {
+        if (row.FullName is null)
+        {
+            <span class="u-muted">Not on GitHub</span>
+        }
+        else if (row.Files is not { } files)
+        {
+            <span class="u-muted">Not checked yet</span>
+        }
+        else if (files.TemplateName is { } name)
+        {
+            <span title="@files.TemplateKey">@name</span>
+        }
+        else
+        {
+            <span class="u-muted" title="Not made or migrated with AL Workbench as a workspace">None</span>
         }
     };
 
@@ -963,13 +1046,7 @@
                 var result = await scope.ServiceProvider.GetRequiredService<RepositoryFilesService>()
                     .ChangeTemplateAsync(row.FullName!, _templateDraft);
                 var name = _templateChoices.FirstOrDefault(c => c.Key == _templateDraft)?.Name ?? _templateDraft;
-                _results[row.RepositoryId] = result.PullRequest is { } pull
-                    ? new RowResult(
-                        result.IsNewPullRequest ? $"Pull request #{pull.Number} opened to switch to {name}. Merge it to finish."
-                        : result.FileCount > 0 ? $"Switch to {name} added to open pull request #{pull.Number}."
-                        : $"Open pull request #{pull.Number} already switches to {name}.",
-                        pull.HtmlUrl, IsProblem: false)
-                    : new RowResult(result.IsUpToDate ? $"Already on {name}, nothing to change." : result.Refusal ?? "Nothing was changed.", null, IsProblem: !result.IsUpToDate);
+                _results[row.RepositoryId] = TemplateResult(result, name);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -983,6 +1060,129 @@
         }
         await ReloadKeepingResultsAsync();
     }
+
+    /// <summary>The ticked rows still on the list, one per GitHub repository.</summary>
+    private List<RepositoryListRow> SelectedRows() =>
+        (_rows ?? [])
+            .Where(r => _selected.Contains(r.RepositoryId) && r.FullName is not null)
+            .DistinctBy(r => r.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private bool AllShownSelected(List<RepositoryListRow> shown)
+    {
+        var selectable = shown.Where(r => r.FullName is not null).ToList();
+        return selectable.Count > 0 && selectable.All(r => _selected.Contains(r.RepositoryId));
+    }
+
+    private void ToggleAllShown(List<RepositoryListRow> shown, ChangeEventArgs e)
+    {
+        var on = e.Value is true;
+        foreach (var row in shown.Where(r => r.FullName is not null))
+        {
+            if (on) _selected.Add(row.RepositoryId);
+            else _selected.Remove(row.RepositoryId);
+        }
+    }
+
+    private void ToggleRow(int repositoryId, ChangeEventArgs e)
+    {
+        if (e.Value is true) _selected.Add(repositoryId);
+        else _selected.Remove(repositoryId);
+    }
+
+    /// <summary>
+    /// Moves every ticked repository onto one template, one pull request each, in turn:
+    /// each row says how it went, as it would from its own menu. One repository GitHub
+    /// refuses does not stop the rest.
+    /// </summary>
+    private async Task ChangeTemplatesAsync()
+    {
+        if (_templateDialog is null) return;
+        var targets = SelectedRows();
+        if (targets.Count == 0) return;
+
+        _error = null;
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            _templateChoices = await scope.ServiceProvider.GetRequiredService<RepositoryFilesService>().TemplateChoicesAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not read the template choices.");
+            _error = "The templates could not be loaded just now. Try again in a moment.";
+            return;
+        }
+        if (_templateChoices.Count == 0)
+        {
+            _error = "Your organisation has no templates to move repositories onto. Add or import one under Templates first.";
+            return;
+        }
+
+        _templateFrom = null;
+        _templateDraft = string.Empty;
+        _templateBulkCount = targets.Count;
+        // The dialog reads its labels from this page's fields: render them first.
+        StateHasChanged();
+        await Task.Yield();
+        var opened = await _templateDialog.OpenAsync(
+            $"Change template for {targets.Count} {(targets.Count == 1 ? "repository" : "repositories")}", string.Empty,
+            targets.Count == 1 ? "Open pull request" : $"Open {targets.Count} pull requests", "btn--primary", "git-pull-request");
+        _templateBulkCount = 1;
+        if (!opened) return;
+
+        var key = _templateDraft;
+        var name = _templateChoices.FirstOrDefault(c => c.Key == key)?.Name ?? key;
+        _busy = true;
+        foreach (var row in targets) _results.Remove(row.RepositoryId);
+        try
+        {
+            for (var i = 0; i < targets.Count; i++)
+            {
+                var row = targets[i];
+                _bulkProgress = $"Changing {i + 1} of {targets.Count}...";
+                StateHasChanged();
+                var result = await ChangeOneTemplateAsync(row, key, name);
+                // A repository on two solutions is two rows: both say the same.
+                foreach (var same in _rows!.Where(r => string.Equals(r.FullName, row.FullName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _results[same.RepositoryId] = result;
+                }
+            }
+            _selected.Clear();
+        }
+        finally
+        {
+            _busy = false;
+            _bulkProgress = null;
+        }
+        await ReloadKeepingResultsAsync();
+    }
+
+    private async Task<RowResult> ChangeOneTemplateAsync(RepositoryListRow row, string key, string name)
+    {
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var result = await scope.ServiceProvider.GetRequiredService<RepositoryFilesService>()
+                .ChangeTemplateAsync(row.FullName!, key);
+            return TemplateResult(result, name);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not change the template of {Repository}.", row.FullName);
+            return new RowResult("AL Workbench could not reach GitHub just now, so nothing was changed. Try again in a moment.", null, IsProblem: true);
+        }
+    }
+
+    private static RowResult TemplateResult(WorkspaceFilesPullRequest result, string name) =>
+        result.PullRequest is { } pull
+            ? new RowResult(
+                result.IsNewPullRequest ? $"Pull request #{pull.Number} opened to switch to {name}. Merge it to finish."
+                : result.FileCount > 0 ? $"Switch to {name} added to open pull request #{pull.Number}."
+                : $"Open pull request #{pull.Number} already switches to {name}.",
+                pull.HtmlUrl, IsProblem: false)
+            : new RowResult(result.IsUpToDate ? $"Already on {name}, nothing to change." : result.Refusal ?? "Nothing was changed.", null, IsProblem: !result.IsUpToDate);
 
     private async Task RenameAsync(RepositoryListRow row)
     {

@@ -82,6 +82,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
             [PlatformOrganizationFiles.ReadmePath, PlatformOrganizationFiles.AppJsonPath],
             "files with placeholders are starting points the team edits");
         check.PullRequestNumber.Should().BeNull();
+        check.TemplateKey.Should().Be("runtime-test", "the list shows which template each repository is on");
     }
 
     [Fact]
@@ -99,6 +100,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
         check.MissingPaths.Should().Equal(StandardPath);
         check.ChangedPaths.Should().BeEmpty();
+        check.TemplateKey.Should().BeNull();
     }
 
     [Fact]
