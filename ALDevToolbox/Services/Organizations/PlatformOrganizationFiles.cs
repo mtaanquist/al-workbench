@@ -81,7 +81,6 @@ public static class PlatformOrganizationFiles
                 .alpackages/
                 .altestrunner/
                 .snapshots/
-                .netpackages/
                 rad.json
                 *.tmp
 

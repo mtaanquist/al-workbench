@@ -51,6 +51,84 @@ public sealed class AlCompilerProvisionerTests : IDisposable
     }
 
     [Fact]
+    public async Task An_exact_version_installs_beside_the_stable_compiler_without_replacing_it()
+    {
+        var feed = new FakeNuGet("17.0.34.45391", "18.0.41.62505");
+        var provisioner = NewProvisioner(feed);
+        (await provisioner.ResolveAsync())!.Version.Should().Be("18.0.41.62505");
+
+        using (var lease = await provisioner.UseVersionAsync("17.0.34.45391"))
+        {
+            lease!.Value.Version.Should().Be("17.0.34.45391");
+            lease.Value.AlcPath.Should().Be(Path.Combine(_root, "17.0.34.45391", "bin", "alc.dll"));
+        }
+
+        (await provisioner.ResolveAsync())!.Version.Should().Be("18.0.41.62505", "the other builds keep the newest compiler");
+        using (await provisioner.UseVersionAsync("17.0.34.45391")) { }
+        feed.Downloads.Should().Equal("18.0.41.62505", "17.0.34.45391");
+    }
+
+    [Fact]
+    public async Task An_exact_version_is_null_offline_or_under_an_explicit_compiler_path()
+    {
+        var offline = new FakeNuGet("17.0.34.45391") { Down = true };
+        (await NewProvisioner(offline).UseVersionAsync("17.0.34.45391")).Should().BeNull();
+
+        var explicitPath = new AlCompilerProvisioner(new FakeNuGet("17.0.34.45391"), NullLogger<AlCompilerProvisioner>.Instance,
+            new AlCompilerOptions { InstallDirectory = _root, ExplicitAlcPath = Path.Combine(_root, "alc") });
+        (await explicitPath.UseVersionAsync("17.0.34.45391")).Should().BeNull();
+    }
+
+    private static byte[] ReferencePackage()
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var name in new[]
+                     {
+                         "build/.NETFramework/v4.8/mscorlib.dll", "build/.NETFramework/v4.8/System.Data.dll",
+                         "build/.NETFramework/v4.8/System.Data.xml", "build/.NETFramework/v4.8/Facades/System.Runtime.dll",
+                         "build/.NETFramework/v4.8/../../evil.dll",
+                     })
+            {
+                using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                writer.Write(name);
+            }
+        }
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public async Task The_framework_reference_assemblies_install_once_and_only_the_top_level_dlls()
+    {
+        var package = ReferencePackage();
+        var feed = new FakeNuGet { FrameworkReferencePackage = package };
+        var provisioner = new AlCompilerProvisioner(feed, NullLogger<AlCompilerProvisioner>.Instance,
+            new AlCompilerOptions { InstallDirectory = _root })
+        {
+            FrameworkReferenceSha512 = Convert.ToBase64String(SHA512.HashData(package)),
+        };
+
+        var lib = await provisioner.EnsureFrameworkReferenceAssembliesAsync();
+
+        lib.Should().NotBeNull();
+        Directory.EnumerateFiles(lib!).Select(Path.GetFileName).Should().BeEquivalentTo(["mscorlib.dll", "System.Data.dll"]);
+        File.Exists(Path.Combine(lib!, "Facades", "System.Runtime.dll")).Should().BeTrue();
+        File.Exists(Path.Combine(_root, "evil.dll")).Should().BeFalse();
+        (await provisioner.EnsureFrameworkReferenceAssembliesAsync()).Should().Be(lib);
+        feed.FrameworkReferenceDownloads.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_framework_reference_package_with_another_hash_is_refused()
+    {
+        var feed = new FakeNuGet { FrameworkReferencePackage = ReferencePackage() };
+
+        (await NewProvisioner(feed).EnsureFrameworkReferenceAssembliesAsync()).Should().BeNull();
+        Directory.Exists(Path.Combine(_root, "netfx-reference")).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task An_install_at_the_root_moves_under_its_version_without_downloading()
     {
         // The layout every deployment has before #993: one compiler, at the root.
@@ -371,6 +449,12 @@ internal sealed class FakeNuGet : HttpMessageHandler, IHttpClientFactory
     /// <summary>When set, every request answers 503.</summary>
     public bool Down { get; set; }
 
+    /// <summary>What the .NET Framework reference assembly package download answers; 404 when null.</summary>
+    public byte[]? FrameworkReferencePackage { get; set; }
+
+    /// <summary>How many times the reference assembly package was downloaded.</summary>
+    public int FrameworkReferenceDownloads { get; private set; }
+
     public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -378,6 +462,12 @@ internal sealed class FakeNuGet : HttpMessageHandler, IHttpClientFactory
         if (Down) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         var url = request.RequestUri!.ToString();
         const string Package = AlCompilerProvisioner.PackageId;
+        if (url.Contains($"/{AlCompilerProvisioner.FrameworkReferencePackageId}/", StringComparison.Ordinal))
+        {
+            if (FrameworkReferencePackage is null) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            FrameworkReferenceDownloads++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(FrameworkReferencePackage) });
+        }
         if (url.EndsWith($"/{Package}/index.json", StringComparison.Ordinal))
             return Json(new { versions = Versions });
         if (url.EndsWith(".nupkg", StringComparison.Ordinal))

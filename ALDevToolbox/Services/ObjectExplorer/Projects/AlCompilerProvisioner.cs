@@ -180,6 +180,132 @@ public sealed class AlCompilerProvisioner
         return null;
     }
 
+    /// <summary>
+    /// The last AL compiler that takes a .NET Framework assembly from the probing paths
+    /// when the .NET runtime it runs on has one of the same name. From 18.0 the
+    /// compiler always prefers the runtime's own <c>System.*</c> assemblies, so an
+    /// on-premises extension declaring <c>System.Data.SqlClient.SqlConnection</c> from
+    /// <c>System.Data 4.0.0.0</c> finds the runtime's <c>System.Data</c>, which has no
+    /// <c>SqlClient</c>, and fails with AL0452 whatever the probing paths hold.
+    /// Compiles up to runtime 17.0 (Business Central 28). Remove the fallback once a
+    /// newer compiler honours the probing paths again.
+    /// </summary>
+    public const string FrameworkAssemblyCompilerVersion = "17.0.34.45391";
+
+    /// <summary>The highest <c>runtime</c> in app.json <see cref="FrameworkAssemblyCompilerVersion"/> compiles.</summary>
+    public static readonly Version FrameworkAssemblyCompilerMaxRuntime = new(17, 0);
+
+    /// <summary>
+    /// <see cref="UseAsync"/> for one exact stable version, provisioned beside the
+    /// others when missing; null when it can't be (offline, or an operator pinned an
+    /// explicit compiler path, which then answers for every build). Never replaces
+    /// the compiler the other builds use: the stable line keeps picking the newest
+    /// installed version.
+    /// </summary>
+    public async Task<InUseLease<AlCompilerInfo>?> UseVersionAsync(string version, CancellationToken ct = default)
+    {
+        if (_explicitAlcPath is not null || !IsSafeVersion(version)) return null;
+        await EnsureMigratedAsync(ct).ConfigureAwait(false);
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var compiler = Installed(version);
+            if (compiler is null)
+            {
+                try
+                {
+                    compiler = await ProvisionFirstAsync([version], lenient: false, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "Could not provision AL compiler {Version}.", version);
+                    return null;
+                }
+            }
+            if (compiler is null) return null;
+            if (_inUse.TryHold(compiler.Version, () => File.Exists(compiler.AlcPath), compiler) is { } lease) return lease;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Microsoft's .NET Framework 4.8 reference assemblies, from the
+    /// <c>Microsoft.NETFramework.ReferenceAssemblies.net48</c> package (MIT), kept on
+    /// the compiler volume beside the compilers. The build adds the folder to the
+    /// compiler's probing paths so an on-premises extension's <c>dotnet</c> block
+    /// finds <c>mscorlib</c>, <c>System.Data</c> and friends without the repository
+    /// carrying Windows DLLs. Reference assemblies hold metadata only, which is all
+    /// the compiler reads. Returns the folder, or null when it can't be provisioned;
+    /// the build then compiles without it and says so.
+    /// </summary>
+    public async Task<string?> EnsureFrameworkReferenceAssembliesAsync(CancellationToken ct = default)
+    {
+        var dir = Path.Combine(_installDir, "netfx-reference", FrameworkReferenceVersion);
+        var marker = Path.Combine(dir, "installed.txt");
+        if (File.Exists(marker)) return Path.Combine(dir, "lib");
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (File.Exists(marker)) return Path.Combine(dir, "lib");
+            var url = $"https://api.nuget.org/v3-flatcontainer/{FrameworkReferencePackageId}/{FrameworkReferenceVersion}/{FrameworkReferencePackageId}.{FrameworkReferenceVersion}.nupkg";
+            var http = _httpFactory.CreateClient();
+            _logger.LogInformation("Provisioning the .NET Framework 4.8 reference assemblies from NuGet.");
+            await using var nupkg = await http.GetStreamAsync(url, ct).ConfigureAwait(false);
+            using var buffer = await BufferAsync(nupkg, ct).ConfigureAwait(false);
+            // One exact, immutable package version, so its hash is pinned here rather
+            // than fetched: nothing a feed answers can change what gets installed.
+            var actual = Convert.ToBase64String(SHA512.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length)));
+            if (!string.Equals(actual, FrameworkReferenceSha512, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(".NET Framework reference assembly package failed its SHA-512 integrity check; refusing to install.");
+            }
+            buffer.Position = 0;
+            using var zip = new ZipArchive(buffer, ZipArchiveMode.Read);
+
+            var lib = Path.Combine(dir, "lib");
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+            Directory.CreateDirectory(lib);
+            var count = 0;
+            foreach (var entry in zip.Entries)
+            {
+                // The top-level assemblies and the Facades folder (netstandard and
+                // friends), each written by its bare file name, so no entry path can
+                // reach outside the folder.
+                if (!entry.FullName.StartsWith(FrameworkReferencePrefix, StringComparison.Ordinal)) continue;
+                var relative = entry.FullName[FrameworkReferencePrefix.Length..];
+                var facade = relative.StartsWith("Facades/", StringComparison.Ordinal);
+                var name = facade ? relative["Facades/".Length..] : relative;
+                if (name.Length == 0 || name.Contains('/') || name.Contains('\\') || name.Contains("..")
+                    || !name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || Path.GetFileName(name) != name) continue;
+                var folder = facade ? Path.Combine(lib, "Facades") : lib;
+                Directory.CreateDirectory(folder);
+                entry.ExtractToFile(Path.Combine(folder, name), overwrite: true);
+                count++;
+            }
+            if (count == 0) throw new InvalidOperationException(".NET Framework reference assembly package held no assemblies.");
+            File.WriteAllText(marker, FrameworkReferenceVersion);
+            _logger.LogInformation("Installed {Count} .NET Framework 4.8 reference assemblies.", count);
+            return lib;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not provision the .NET Framework reference assemblies; builds continue without them.");
+            return null;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal const string FrameworkReferencePackageId = "microsoft.netframework.referenceassemblies.net48";
+    private const string FrameworkReferenceVersion = "1.0.3";
+    /// <summary>The SHA-512 the reference assembly package must have; a test seam, never set in production.</summary>
+    internal string FrameworkReferenceSha512 { get; init; } = PinnedFrameworkReferenceSha512;
+
+    private const string PinnedFrameworkReferenceSha512 = "XWKgyeNadNcTQaIVvQB8BrdCNrEar6fo/de1OdQRZ9HFy0jcBSaM8IV5q64ZampsSnC8AlTsACaGZUuoFw41RA==";
+    private const string FrameworkReferencePrefix = "build/.NETFramework/v4.8/";
+
     /// <summary>The newest prerelease compiler, provisioned when needed, or null when the stable line should answer instead.</summary>
     private async Task<AlCompilerInfo?> ResolvePrereleaseAsync(CancellationToken ct)
     {
