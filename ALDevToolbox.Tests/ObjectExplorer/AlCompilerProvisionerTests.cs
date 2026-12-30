@@ -113,6 +113,7 @@ public sealed class AlCompilerProvisionerTests : IDisposable
 
         lib.Should().NotBeNull();
         Directory.EnumerateFiles(lib!).Select(Path.GetFileName).Should().BeEquivalentTo(["mscorlib.dll", "System.Data.dll"]);
+        File.Exists(Path.Combine(lib!, "Facades", "System.Runtime.dll")).Should().BeTrue();
         File.Exists(Path.Combine(_root, "evil.dll")).Should().BeFalse();
         (await provisioner.EnsureFrameworkReferenceAssembliesAsync()).Should().Be(lib);
         feed.FrameworkReferenceDownloads.Should().Be(1);

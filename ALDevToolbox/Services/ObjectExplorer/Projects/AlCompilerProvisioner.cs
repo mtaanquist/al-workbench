@@ -268,13 +268,18 @@ public sealed class AlCompilerProvisioner
             var count = 0;
             foreach (var entry in zip.Entries)
             {
-                // Only the top-level assemblies, flattened by file name, so no entry
-                // path can reach outside the folder.
+                // The top-level assemblies and the Facades folder (netstandard and
+                // friends), each written by its bare file name, so no entry path can
+                // reach outside the folder.
                 if (!entry.FullName.StartsWith(FrameworkReferencePrefix, StringComparison.Ordinal)) continue;
-                var name = entry.FullName[FrameworkReferencePrefix.Length..];
-                if (name.Contains('/') || name.Contains('\\') || !name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                    || Path.GetFileName(name) != name) continue;
-                entry.ExtractToFile(Path.Combine(lib, name), overwrite: true);
+                var relative = entry.FullName[FrameworkReferencePrefix.Length..];
+                var facade = relative.StartsWith("Facades/", StringComparison.Ordinal);
+                var name = facade ? relative["Facades/".Length..] : relative;
+                if (name.Length == 0 || name.Contains('/') || name.Contains('\\') || name.Contains("..")
+                    || !name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || Path.GetFileName(name) != name) continue;
+                var folder = facade ? Path.Combine(lib, "Facades") : lib;
+                Directory.CreateDirectory(folder);
+                entry.ExtractToFile(Path.Combine(folder, name), overwrite: true);
                 count++;
             }
             if (count == 0) throw new InvalidOperationException(".NET Framework reference assembly package held no assemblies.");

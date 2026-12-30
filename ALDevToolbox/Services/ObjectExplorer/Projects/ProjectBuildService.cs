@@ -529,10 +529,16 @@ public sealed class ProjectBuildService
             // .NET Framework reference assemblies and their repository's .netpackages on
             // the probing paths, and, where the current compiler would take the .NET
             // runtime's System.* assemblies instead, with the last compiler that does not.
-            var dotNetApps = discovered.Where(d => DotNetAssemblyProbing.DeclaresDotNet(d.ProjectDir))
+            // Only the extensions this build compiles: an unchanged one is carried as it is.
+            var dotNetApps = discovered
+                .Where(d => !(carried.TryGetValue(NormalizeAppId(d.Manifest.Id), out var c) && !c.CompileFirst))
+                .Where(d => DotNetAssemblyProbing.DeclaresDotNet(d.ProjectDir))
                 .Select(d => d.ProjectDir).ToHashSet(StringComparer.Ordinal);
             var frameworkAssemblies = dotNetApps.Count > 0 ? await _compiler.EnsureFrameworkReferenceAssembliesAsync(ct) : null;
-            using var frameworkCompilerLease = discovered.Any(d => dotNetApps.Contains(d.ProjectDir)
+            // A preview build keeps its beta compiler: the point is to compile against
+            // the next version's symbols, which the older compiler may not read.
+            var mayFallBack = options.Target == BcBuildTarget.Current;
+            using var frameworkCompilerLease = mayFallBack && discovered.Any(d => dotNetApps.Contains(d.ProjectDir)
                     && DotNetAssemblyProbing.NeedsFrameworkAssemblyCompiler(d.Manifest, compiler))
                 ? await _compiler.UseVersionAsync(AlCompilerProvisioner.FrameworkAssemblyCompilerVersion, ct)
                 : null;
@@ -559,7 +565,7 @@ public sealed class ProjectBuildService
                     if (frameworkAssemblies is not null) probingPaths.Add(frameworkAssemblies);
                     else compileNotes.Add("The .NET Framework reference assemblies could not be downloaded, so .NET types are looked up only in the repository's .netpackages folders.");
                     probingPaths.AddRange(DotNetAssemblyProbing.NetPackagesFolders(app.ProjectDir, app.Repo.Dir));
-                    if (DotNetAssemblyProbing.NeedsFrameworkAssemblyCompiler(app.Manifest, compiler))
+                    if (mayFallBack && DotNetAssemblyProbing.NeedsFrameworkAssemblyCompiler(app.Manifest, compiler))
                     {
                         if (frameworkCompilerLease is not null)
                         {
@@ -2781,10 +2787,14 @@ public sealed class ProjectBuildService
             "/packagecachepath:" + symbolsDir,
             "/out:" + outFile,
         };
-        // A comma separates the folders; none of ours holds one, since they are the
-        // compiler volume and this build's own clone under its temp root.
+        // A comma separates the folders, so a folder whose path holds one cannot be named.
         var probing = probingPaths.Where(p => !p.Contains(',')).ToList();
         if (probing.Count > 0) args.Add("/assemblyprobingpaths:" + string.Join(",", probing));
+        var dropped = probingPaths.Where(p => p.Contains(',')).Select(p => Path.GetRelativePath(app.Repo.Dir, p)).ToList();
+        if (dropped.Count > 0)
+        {
+            notes = [.. notes, $"Left out of the .NET assembly search because its path holds a comma: {string.Join(", ", dropped)}."];
+        }
         // A net8-targeted compiler needs roll-forward to run on the net10 host.
         var env = compiler.NeedsRollForward
             ? new Dictionary<string, string> { ["DOTNET_ROLL_FORWARD"] = "LatestMajor" }

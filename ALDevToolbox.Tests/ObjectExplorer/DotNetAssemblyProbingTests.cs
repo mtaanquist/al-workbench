@@ -39,6 +39,16 @@ public sealed class DotNetAssemblyProbingTests : IDisposable
     }
 
     [Fact]
+    public void A_nested_extensions_dotnet_block_is_not_the_outer_ones()
+    {
+        Write("app/nested/app.json", "{}");
+        Write("app/nested/src/DotNet.al", "dotnet\n{\n}\n");
+
+        DotNetAssemblyProbing.DeclaresDotNet(Path.Combine(_root, "app")).Should().BeFalse();
+        DotNetAssemblyProbing.DeclaresDotNet(Path.Combine(_root, "app", "nested")).Should().BeTrue();
+    }
+
+    [Fact]
     public void The_netpackages_folders_of_the_extension_and_the_repository_are_found_in_any_letter_case()
     {
         Directory.CreateDirectory(Path.Combine(_root, ".netpackages"));
@@ -52,7 +62,8 @@ public sealed class DotNetAssemblyProbingTests : IDisposable
     [Theory]
     [InlineData("OnPrem", "16.0", "18.1.43.24897", true)]
     [InlineData("onprem", null, "18.1.43.24897", true)]
-    [InlineData("OnPrem", "17.0", "30.0.47.38153-beta", true)]
+    [InlineData("OnPrem", "17.0", "30.0.47.38153-beta", false)]
+    [InlineData("OnPrem", "16", "18.1.43.24897", true)]
     [InlineData("OnPrem", "18.0", "18.1.43.24897", false)]
     [InlineData("Cloud", "16.0", "18.1.43.24897", false)]
     [InlineData(null, "16.0", "18.1.43.24897", false)]

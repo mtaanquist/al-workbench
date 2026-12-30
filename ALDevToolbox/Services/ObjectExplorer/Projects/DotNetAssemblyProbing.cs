@@ -24,7 +24,7 @@ internal static class DotNetAssemblyProbing
     {
         AttributesToSkip = FileAttributes.ReparsePoint,
         IgnoreInaccessible = true,
-        RecurseSubdirectories = true,
+        RecurseSubdirectories = false,
         MatchCasing = MatchCasing.CaseInsensitive,
     };
 
@@ -35,19 +35,39 @@ internal static class DotNetAssemblyProbing
         RecurseSubdirectories = false,
     };
 
-    /// <summary>True when an <c>.al</c> file under <paramref name="projectDir"/> declares .NET types.</summary>
+    /// <summary>
+    /// True when an <c>.al</c> file of the extension at <paramref name="projectDir"/>
+    /// declares .NET types; an extension nested inside it is its own business. Never
+    /// throws: what it cannot read, the compiler reports.
+    /// </summary>
     public static bool DeclaresDotNet(string projectDir)
     {
-        foreach (var file in Directory.EnumerateFiles(projectDir, "*.al", AlFiles))
+        try
         {
-            try
+            var pending = new Stack<string>();
+            pending.Push(projectDir);
+            while (pending.Count > 0)
             {
-                if (DotNetBlock.IsMatch(File.ReadAllText(file))) return true;
+                var dir = pending.Pop();
+                foreach (var file in Directory.EnumerateFiles(dir, "*.al", AlFiles))
+                {
+                    try
+                    {
+                        if (DotNetBlock.IsMatch(File.ReadAllText(file))) return true;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or RegexMatchTimeoutException)
+                    {
+                        // Unreadable: it cannot be compiled either, and the compiler will say so.
+                    }
+                }
+                foreach (var sub in Directory.EnumerateDirectories(dir, "*", OneLevel))
+                {
+                    if (!File.Exists(Path.Combine(sub, "app.json"))) pending.Push(sub);
+                }
             }
-            catch (IOException)
-            {
-                // Unreadable: it cannot be compiled either, and the compiler will say so.
-            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
         return false;
     }
@@ -72,16 +92,19 @@ internal static class DotNetAssemblyProbing
     /// <summary>
     /// True when <paramref name="compiler"/> would resolve this on-premises extension's
     /// .NET Framework types against the runtime it runs on instead of the probing paths
-    /// (AL compiler 18 and later), and
+    /// (a stable AL compiler 18 or later; a beta is left alone, since a preview build
+    /// compiles against symbols the older compiler may not read), and
     /// <see cref="AlCompilerProvisioner.FrameworkAssemblyCompilerVersion"/> can compile
     /// the extension's runtime instead.
     /// </summary>
     public static bool NeedsFrameworkAssemblyCompiler(AppJsonManifest manifest, AlCompilerInfo compiler)
     {
         if (!string.Equals(manifest.Target?.Trim(), "OnPrem", StringComparison.OrdinalIgnoreCase)) return false;
-        if (!Version.TryParse(compiler.Version.Split('-', 2)[0], out var current) || current.Major < 18) return false;
+        if (compiler.Version.Contains('-') || !Version.TryParse(compiler.Version, out var current) || current.Major < 18) return false;
         if (string.IsNullOrWhiteSpace(manifest.Runtime)) return true;
-        return Version.TryParse(manifest.Runtime.Trim(), out var runtime)
-            && runtime <= AlCompilerProvisioner.FrameworkAssemblyCompilerMaxRuntime;
+        var raw = manifest.Runtime.Trim();
+        // "16" is as valid in app.json as "16.0".
+        var runtime = int.TryParse(raw, out var major) ? new Version(major, 0) : Version.TryParse(raw, out var v) ? v : null;
+        return runtime is not null && runtime <= AlCompilerProvisioner.FrameworkAssemblyCompilerMaxRuntime;
     }
 }
