@@ -18,6 +18,9 @@ namespace ALDevToolbox.Services.GitHub;
 /// </param>
 internal sealed record ExpectedRepositoryFile(string Path, string Content, bool IsWorkspaceSettings = false);
 
+/// <summary>A template a repository can be moved onto.</summary>
+public sealed record RepositoryTemplateChoice(string Key, string Name);
+
 /// <summary>What creating or updating a workspace files pull request did.</summary>
 /// <param name="Refusal">Why nothing was opened, in words for the person who asked. Null when one was.</param>
 /// <param name="IsUpToDate">True when there was nothing to change.</param>
@@ -171,42 +174,100 @@ public sealed class RepositoryFilesService
     /// in step, or adds to the one already open, with the person's own GitHub account.
     /// Refusals come back as an answer rather than an exception, as the row shows them.
     /// </summary>
-    public async Task<WorkspaceFilesPullRequest> OpenPullRequestAsync(string repository, CancellationToken ct = default)
-    {
-        RequireOrganizationId();
-        var userId = RequireUserId();
-        var fullName = DependencyDriftService.ToFullName($"https://github.com/{repository}") ?? repository;
-        if (!(await _drift.VisibleRepositoryNamesAsync(ct)).Contains(fullName))
-        {
-            return new WorkspaceFilesPullRequest(null, false, 0, "This repository is not on a solution you can see.");
-        }
+    public Task<WorkspaceFilesPullRequest> OpenPullRequestAsync(string repository, CancellationToken ct = default) =>
+        WriteAsync(repository, "update the workspace files of", (token, repo) => OpenAsync(token, repo, savedSettings: null, ct), ct);
 
-        var (token, readiness) = await _drift.ResolveWriteTokenAsync(userId, ct);
-        if (token is null)
+    /// <summary>
+    /// The template <paramref name="repository"/>'s saved settings name on its default
+    /// branch, or null when it has none the workbench can read (no settings file, or one
+    /// made for a single extension). A refusal says why it could not be read at all.
+    /// </summary>
+    public async Task<(string? TemplateKey, string? Refusal)> GetTemplateAsync(string repository, CancellationToken ct = default)
+    {
+        var (target, refusal) = await ResolveWriteTargetAsync(repository, ct);
+        if (target is not { } t) return (null, refusal);
+        try
         {
-            return new WorkspaceFilesPullRequest(null, false, 0, DependencyDriftService.ReadinessRefusal(readiness));
+            var repo = await OpenRepositoryAsync(t.Token, t.FullName, ct);
+            // Where a change would land: a template change already waiting in the
+            // open pull request is the one to show, so it can be changed again or undone.
+            var (branch, open) = await ChooseBranchAsync(t.Token, repo, ct);
+            var saved = await _github.GetFileAsync(t.Token, repo.Owner, repo.Name, WorkspaceConfigService.FileName,
+                open is not null ? branch : repo.DefaultBranch, ct);
+            return (saved is null ? null : WorkspaceConfigTemplate.Read(saved.Text), null);
         }
-        // The same repositories a check reads: confirmed, and in the connected GitHub
-        // organisation. Anything else is not the organisation's to write its standards into.
-        var status = await _connection.GetStatusAsync(ct);
-        var tracked = string.IsNullOrWhiteSpace(status.OrgLogin)
-            ? []
-            : await _drift.TrackedRepositoryNamesAsync(status.OrgLogin!, ct);
-        if (!tracked.Contains(fullName, StringComparer.OrdinalIgnoreCase))
+        catch (PlanValidationException ex)
         {
-            return new WorkspaceFilesPullRequest(null, false, 0,
-                "Nobody has confirmed AL Workbench may use this repository, or it is outside your organisation's GitHub. Open the solution's Repositories tab to confirm it.");
+            return (null, ex.Errors.Values.FirstOrDefault());
         }
+        catch (GitHubApiException ex) when (ex.IsRateLimited)
+        {
+            return (null, "GitHub is limiting how fast your account can make requests just now. Wait a few minutes, then try again.");
+        }
+        catch (GitHubApiException ex) when ((int)ex.StatusCode is >= 400 and < 500)
+        {
+            _logger.LogWarning(ex, "GitHub refused reading the saved settings of {RepoFullName}.", t.FullName);
+            return (null, RefusalText(ex));
+        }
+    }
+
+    /// <summary>
+    /// Moves <paramref name="repository"/> onto another template: rewrites the template
+    /// its saved settings name, and brings in that template's files, in the workspace
+    /// files pull request (opened, or added to when one is open). The daily check
+    /// compares against the new template once the pull request is merged. Only a live,
+    /// non-deprecated template of the organisation, and only a repository whose saved
+    /// settings describe a workspace.
+    /// </summary>
+    public Task<WorkspaceFilesPullRequest> ChangeTemplateAsync(string repository, string templateKey, CancellationToken ct = default) =>
+        WriteAsync(repository, $"move to template {templateKey}", async (token, repo) =>
+        {
+            var key = templateKey?.Trim() ?? string.Empty;
+            var live = await _db.RuntimeTemplates.AsNoTracking()
+                .AnyAsync(t => t.Key == key && t.DeletedAt == null && !t.Deprecated, ct);
+            if (!live) throw Refuse("Pick one of your organisation's templates.");
+
+            // Read from where the change will land, so an edit already in the open pull
+            // request is kept rather than overwritten.
+            var (branch, open) = await ChooseBranchAsync(token, repo, ct);
+            var at = open is not null ? branch : repo.DefaultBranch;
+            var saved = await _github.GetFileAsync(token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, at, ct)
+                ?? throw Refuse("This repository has no AL Workbench settings file, so there is no template to change. It was not made or migrated with AL Workbench.");
+            var rewritten = WorkspaceConfigTemplate.Write(saved.Text, key)
+                ?? throw Refuse($"AL Workbench could not find the workspace template line in {WorkspaceConfigService.FileName}, so nothing was changed. It may describe a single extension, or have been edited by hand.");
+            if ((await _configs.ParseAsync(rewritten, ct)).Workspace is null)
+            {
+                throw Refuse("This repository's AL Workbench settings describe a single extension, not a workspace, so there is no template to change.");
+            }
+            return await OpenAsync(token, repo, rewritten, ct);
+        }, ct);
+
+    /// <summary>The templates a repository can be moved onto, by name: live and not deprecated.</summary>
+    public async Task<List<RepositoryTemplateChoice>> TemplateChoicesAsync(CancellationToken ct = default) =>
+        await _db.RuntimeTemplates.AsNoTracking()
+            .Where(t => t.DeletedAt == null && !t.Deprecated)
+            .OrderBy(t => t.Name).ThenBy(t => t.Key)
+            .Select(t => new RepositoryTemplateChoice(t.Key, t.Name))
+            .ToListAsync(ct);
+
+    /// <summary>
+    /// Runs one write against a repository with the person's own GitHub account: the
+    /// checks that it is theirs to write, then <paramref name="write"/>, then the row's
+    /// record of the pull request. Refusals come back as an answer.
+    /// </summary>
+    private async Task<WorkspaceFilesPullRequest> WriteAsync(
+        string repository, string what,
+        Func<string, GitHubRepositorySummary, Task<WorkspaceFilesPullRequest>> write, CancellationToken ct)
+    {
+        var userId = RequireUserId();
+        var (target, refusal) = await ResolveWriteTargetAsync(repository, ct);
+        if (target is not { } t) return new WorkspaceFilesPullRequest(null, false, 0, refusal);
+        var fullName = t.FullName;
 
         try
         {
-            var parts = fullName.Split('/');
-            if (await _github.GetRepositoryAsync(token, parts[0], parts[1], ct) is not { } repo)
-            {
-                return new WorkspaceFilesPullRequest(null, false, 0,
-                    "Your GitHub account cannot open this repository. Ask its owner to give you write access.");
-            }
-            var result = await OpenAsync(token, repo, ct);
+            var repo = await OpenRepositoryAsync(t.Token, fullName, ct);
+            var result = await write(t.Token, repo);
 
             // What the row shows comes from the check, so it is read again from where the
             // pull request now leaves it.
@@ -215,8 +276,8 @@ public sealed class RepositoryFilesService
                 await RecordPullRequestAsync(fullName, result.PullRequest, ct);
             }
             _logger.LogInformation(
-                "User {UserId} asked for the workspace files of {RepoFullName} to be updated: {FileCount} files, pull request {PullRequestNumber}.",
-                userId, fullName, result.FileCount, result.PullRequest?.Number);
+                "User {UserId} asked to {What} {RepoFullName}: {FileCount} files, pull request {PullRequestNumber}.",
+                userId, what, fullName, result.FileCount, result.PullRequest?.Number);
             return result;
         }
         catch (GitHubApiException ex) when (ex.IsRateLimited)
@@ -240,6 +301,46 @@ public sealed class RepositoryFilesService
         }
     }
 
+    /// <summary>
+    /// The person's write token and the repository's full name, or why they may not
+    /// write to it: it must be on a solution they can see, confirmed, and in the
+    /// connected GitHub organisation.
+    /// </summary>
+    private async Task<((string Token, string FullName)? Target, string? Refusal)> ResolveWriteTargetAsync(
+        string repository, CancellationToken ct)
+    {
+        RequireOrganizationId();
+        var userId = RequireUserId();
+        var fullName = DependencyDriftService.ToFullName($"https://github.com/{repository}") ?? repository;
+        if (!(await _drift.VisibleRepositoryNamesAsync(ct)).Contains(fullName))
+        {
+            return (null, "This repository is not on a solution you can see.");
+        }
+
+        var (token, readiness) = await _drift.ResolveWriteTokenAsync(userId, ct);
+        if (token is null) return (null, DependencyDriftService.ReadinessRefusal(readiness));
+
+        // The same repositories a check reads: confirmed, and in the connected GitHub
+        // organisation. Anything else is not the organisation's to write its standards into.
+        var status = await _connection.GetStatusAsync(ct);
+        var tracked = string.IsNullOrWhiteSpace(status.OrgLogin)
+            ? []
+            : await _drift.TrackedRepositoryNamesAsync(status.OrgLogin!, ct);
+        if (!tracked.Contains(fullName, StringComparer.OrdinalIgnoreCase))
+        {
+            return (null,
+                "Nobody has confirmed AL Workbench may use this repository, or it is outside your organisation's GitHub. Open the solution's Repositories tab to confirm it.");
+        }
+        return ((token, fullName), null);
+    }
+
+    private async Task<GitHubRepositorySummary> OpenRepositoryAsync(string token, string fullName, CancellationToken ct)
+    {
+        var parts = fullName.Split('/');
+        return await _github.GetRepositoryAsync(token, parts[0], parts[1], ct)
+            ?? throw Refuse("Your GitHub account cannot open this repository. Ask its owner to give you write access.");
+    }
+
     /// <summary>What to tell the person when GitHub refused a write, in words they can act on.</summary>
     private static string RefusalText(GitHubApiException ex) => ex.StatusCode switch
     {
@@ -253,7 +354,7 @@ public sealed class RepositoryFilesService
 
     private async Task<GitHubRepositoryFileCheck> ReadAsync(string token, GitHubRepositorySummary repo, CancellationToken ct)
     {
-        var expected = await ExpectedFilesAsync(token, repo, ct);
+        var expected = await ExpectedFilesAsync(token, repo, savedSettings: null, ct);
         var missing = new List<string>();
         var changed = new List<string>();
         foreach (var file in expected)
@@ -389,12 +490,14 @@ public sealed class RepositoryFilesService
     /// template opts into that have no placeholders, plus its workspace settings. A
     /// standard at the same path as an always-included file wins, as it does when the
     /// workbench creates a repository.
+    /// <para><paramref name="savedSettings"/> stands in for the saved settings on the
+    /// default branch, for a template change that has not been merged yet.</para>
     /// </summary>
     internal async Task<List<ExpectedRepositoryFile>> ExpectedFilesAsync(
-        string token, GitHubRepositorySummary repo, CancellationToken ct)
+        string token, GitHubRepositorySummary repo, string? savedSettings, CancellationToken ct)
     {
         var byPath = new Dictionary<string, ExpectedRepositoryFile>(StringComparer.Ordinal);
-        foreach (var file in await WorkspaceFilesAsync(token, repo, ct)) byPath[file.Path] = file;
+        foreach (var file in await WorkspaceFilesAsync(token, repo, savedSettings, ct)) byPath[file.Path] = file;
 
         var standards = await _db.GitHubRepositoryStandardFiles.AsNoTracking()
             .OrderBy(f => f.Ordering).ThenBy(f => f.Id)
@@ -406,16 +509,16 @@ public sealed class RepositoryFilesService
     }
 
     private async Task<List<ExpectedRepositoryFile>> WorkspaceFilesAsync(
-        string token, GitHubRepositorySummary repo, CancellationToken ct)
+        string token, GitHubRepositorySummary repo, string? savedSettings, CancellationToken ct)
     {
-        var saved = await _github.GetFileAsync(
-            token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, repo.DefaultBranch, ct);
-        if (saved is null) return [];
+        savedSettings ??= (await _github.GetFileAsync(
+            token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, repo.DefaultBranch, ct))?.Text;
+        if (savedSettings is null) return [];
 
         WorkspaceConfigImport import;
         try
         {
-            import = await _configs.ParseAsync(saved.Text, ct);
+            import = await _configs.ParseAsync(savedSettings, ct);
         }
         catch (PlanValidationException ex)
         {
@@ -531,7 +634,13 @@ public sealed class RepositoryFilesService
 
     // ===== Writing =====
 
-    private async Task<WorkspaceFilesPullRequest> OpenAsync(string token, GitHubRepositorySummary repo, CancellationToken ct)
+    /// <summary>
+    /// Writes what differs into the workspace files pull request. With
+    /// <paramref name="savedSettings"/>, the settings file is written too and the files
+    /// expected are the ones those settings ask for (a template change).
+    /// </summary>
+    private async Task<WorkspaceFilesPullRequest> OpenAsync(
+        string token, GitHubRepositorySummary repo, string? savedSettings, CancellationToken ct)
     {
         var (branch, open) = await ChooseBranchAsync(token, repo, ct);
         var parent = open is not null
@@ -540,9 +649,27 @@ public sealed class RepositoryFilesService
             : await _github.GetBranchHeadShaAsync(token, repo.Owner, repo.Name, repo.DefaultBranch, ct)
                 ?? throw Refuse($"'{repo.FullName}' has no commits on {repo.DefaultBranch} yet, so there is nothing to update.");
 
+        // An open pull request may already carry a template change: compare against the
+        // template it names, or this would write the old template's files back into it.
+        var settingsChanged = savedSettings is not null;
+        if (savedSettings is null && open is not null)
+        {
+            savedSettings = (await _github.GetFileAsync(token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, parent, ct))?.Text;
+        }
+
         var blobs = new List<(string Path, string BlobSha)>();
         var written = new List<string>();
-        foreach (var file in await ExpectedFilesAsync(token, repo, ct))
+        if (settingsChanged && savedSettings is not null)
+        {
+            var current = await _github.GetFileAsync(token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, parent, ct);
+            if (current?.Text != savedSettings)
+            {
+                blobs.Add((WorkspaceConfigService.FileName,
+                    await _github.CreateBlobAsync(token, repo.Owner, repo.Name, Encoding.UTF8.GetBytes(savedSettings), ct)));
+                written.Add(WorkspaceConfigService.FileName);
+            }
+        }
+        foreach (var file in await ExpectedFilesAsync(token, repo, savedSettings, ct))
         {
             ct.ThrowIfCancellationRequested();
             var current = await _github.GetFileAsync(token, repo.Owner, repo.Name, file.Path, parent, ct);

@@ -48,6 +48,10 @@ public static class TemplateTomlMapper
 
         var sb = new StringBuilder(head);
         AppendWorkspaceSettings(sb, template.CodeWorkspaceJson);
+        AppendFileOverrides(sb, template.IncludedFiles
+            .OrderBy(j => j.Ordering)
+            .Where(j => j.OrganizationFile is not null && j.ContentOverride is not null)
+            .Select(j => (j.OrganizationFile!.Path, j.ContentOverride!)));
         foreach (var ext in template.WorkspaceExtensions.OrderBy(e => e.Ordering))
         {
             AppendExtension(sb, ext);
@@ -77,6 +81,10 @@ public static class TemplateTomlMapper
 
         var sb = new StringBuilder(head);
         AppendWorkspaceSettings(sb, authoring.CodeWorkspaceJson);
+        AppendFileOverrides(sb, (authoring.IncludedFilePaths ?? [])
+            .Distinct(StringComparer.Ordinal)
+            .Where(p => authoring.IncludedFileOverrides?.ContainsKey(p) == true)
+            .Select(p => (p, authoring.IncludedFileOverrides![p])));
         foreach (var ext in authoring.Extensions)
         {
             AppendExtension(sb, ext);
@@ -108,6 +116,22 @@ public static class TemplateTomlMapper
         sb.Append("json = '''").AppendLine();
         sb.Append(json.TrimEnd('\r', '\n', ' ', '\t')).AppendLine();
         sb.Append("'''");
+    }
+
+    /// <summary>
+    /// Hand-emits one <c>[[file_overrides]]</c> table per included file this
+    /// template has its own body for, in the template's file order.
+    /// </summary>
+    private static void AppendFileOverrides(StringBuilder sb, IEnumerable<(string Path, string Content)> overrides)
+    {
+        foreach (var (path, content) in overrides)
+        {
+            sb.AppendLine();
+            sb.AppendLine();
+            sb.AppendLine("[[file_overrides]]");
+            sb.Append("path = ").AppendLine(TomlBasicString(path));
+            sb.Append("content = ").Append(TomlMultilineBasic(content));
+        }
     }
 
     private static TemplateSeed BuildHeaderSeed(TemplateAuthoring authoring, TemplateDefaults defaults, AppSourceCopSettings appSourceCop) => new()
@@ -444,12 +468,36 @@ public static class TemplateTomlMapper
             CodeWorkspaceJson: string.IsNullOrWhiteSpace(seed.WorkspaceSettings?.Json)
                 ? null
                 : seed.WorkspaceSettings.Json,
-            IncludedFilePaths: seed.Template.IncludedFiles.ToList(),
+            // Trimmed here as the service does, so an override (whose path is
+            // trimmed too) still pairs with its file on a TOML to form switch.
+            IncludedFilePaths: seed.Template.IncludedFiles
+                .Select(p => p?.Trim() ?? string.Empty)
+                .Where(p => p.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
             RootFolderPaths: seed.Template.RootFolders.ToList(),
+            IncludedFileOverrides: MapFileOverrides(seed.FileOverrides),
             DefaultApplicationVersionLatest: string.Equals(
                 seed.Template.DefaultApplicationVersion,
                 ApplicationVersionService.LatestSentinel,
                 StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The <c>[[file_overrides]]</c> tables keyed by path. A path given twice
+    /// keeps the last body, as a later assignment would; the service refuses
+    /// any path the template does not include.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string>? MapFileOverrides(List<FileOverrideSeed>? seeds)
+    {
+        if (seeds is null || seeds.Count == 0) return null;
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var seed in seeds)
+        {
+            var path = seed.Path?.Trim();
+            if (!string.IsNullOrEmpty(path)) result[path] = seed.Content ?? string.Empty;
+        }
+        return result;
     }
 
     private static ExtensionAuthoring MapExtension(ExtensionSeed seed) => new(
@@ -738,9 +786,26 @@ path = "translations"
 
     private static string TomlMultilineBasic(string content)
     {
-        var escaped = content
-            .Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("\"\"\"", "\\\"\\\"\\\"", StringComparison.Ordinal);
-        return $"\"\"\"\n{escaped}\"\"\"";
+        var sb = new StringBuilder(content.Length + 8);
+        for (var i = 0; i < content.Length; i++)
+        {
+            var c = content[i];
+            if (c == '\\') sb.Append("\\\\");
+            else if (c == '"' && i + 2 < content.Length && content[i + 1] == '"' && content[i + 2] == '"')
+            {
+                sb.Append("\\\"\\\"\\\"");
+                i += 2;
+            }
+            // TOML refuses raw control characters (a lone carriage return
+            // included) inside a string, so write them as escapes and the
+            // document still parses.
+            else if ((c < 0x20 && c != '\t' && c != '\n' && !(c == '\r' && i + 1 < content.Length && content[i + 1] == '\n'))
+                     || c == '\u007f')
+            {
+                sb.Append("\\u").Append(((int)c).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            else sb.Append(c);
+        }
+        return $"\"\"\"\n{sb}\"\"\"";
     }
 }

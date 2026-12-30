@@ -7000,6 +7000,10 @@ namespace ALDevToolbox.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("ContentOverride")
+                        .HasColumnType("text")
+                        .HasColumnName("content_override");
+
                     b.Property<int>("Ordering")
                         .HasColumnType("integer")
                         .HasColumnName("ordering");
