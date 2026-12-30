@@ -301,6 +301,35 @@ public sealed class ProjectBuildServiceTests
     }
 
     [Fact]
+    public void SelectBuildTarget_reads_the_floor_from_one_manifest_and_application_from_another()
+    {
+        var core = new AppJsonManifest("11111111-0000-0000-0000-00000000000a", "Core", "CRONUS", "1.0.0.0", "28.1.0.0", null, null, []);
+        var einvoice = new AppJsonManifest("11111111-0000-0000-0000-00000000000b", "E-Invoice", "CRONUS", "1.0.0.0", "28.0.0.0", null, null,
+            [new AppJsonDependency("ac762be1-e90f-4a72-b519-612a5e3ddc2e", "OIOUBL", "28.4.0.0", " Microsoft ")]);
+
+        var target = ProjectBuildService.SelectBuildTarget([core, einvoice]);
+
+        target.Should().NotBeNull();
+        target!.MajorMinor.Should().Be("28.4");
+        target.DeclaredMajorMinor.Should().Be("28.1");
+        target.RaisedBy!.Name.Should().Be("OIOUBL");
+    }
+
+    [Fact]
+    public void SelectBuildTarget_is_not_raised_by_an_extension_the_build_compiles_itself()
+    {
+        const string siblingId = "11111111-0000-0000-0000-00000000000c";
+        var sibling = new AppJsonManifest(siblingId, "Base", "Microsoft", "28.6.0.0", "28.0.0.0", null, null, []);
+        var dependent = new AppJsonManifest("11111111-0000-0000-0000-00000000000d", "Ext", "CRONUS", "1.0.0.0", "28.0.0.0", null, null,
+            [new AppJsonDependency(siblingId.ToUpperInvariant(), "Base", "28.6.0.0", "Microsoft")]);
+
+        var target = ProjectBuildService.SelectBuildTarget([sibling, dependent]);
+
+        target!.MajorMinor.Should().Be("28.0");
+        target.RaisedBy.Should().BeNull();
+    }
+
+    [Fact]
     public void The_manifest_parser_keeps_each_dependency_publisher()
     {
         var manifest = AppJsonManifestParser.Parse("""
