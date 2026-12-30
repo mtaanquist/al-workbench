@@ -36,7 +36,7 @@
                autocomplete="off" spellcheck="false"
                placeholder="@Placeholder" maxlength="@MaxLength"
                required="@Required" disabled="@Disabled"
-               value="@Value"
+               value="@Value" @ref="_input"
                @oninput="OnInputAsync" @onfocus="OnFocusAsync" @onkeydown="OnKeyDownAsync"
                @onkeydown:preventDefault="_swallowKey" />
     }
@@ -180,6 +180,7 @@
     [Parameter] public bool Required { get; set; }
     [Parameter] public bool Disabled { get; set; }
 
+    private ElementReference _input;
     private List<SolutionOption> _matches = new();
     private bool _open;
     private bool _loaded;
@@ -213,6 +214,12 @@
         1 => "1 repository",
         var n => $"{n} repositories",
     };
+
+    /// <summary>Puts the cursor in the box, for a page that brings the user back to this field. Does nothing once a solution is picked.</summary>
+    public async Task FocusAsync()
+    {
+        if (Selected is null) await _input.FocusAsync();
+    }
 
     public void Dispose()
     {
