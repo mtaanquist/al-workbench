@@ -156,9 +156,9 @@
     [Parameter] public string? PrimaryNote { get; set; }
 
     /// <summary>
-    /// Cards under the button: other ways to start or take delivery, and what to do next.
-    /// Everything optional goes here rather than above the preview, so Generate stays in
-    /// view at laptop height.
+    /// Cards under the button: other ways to start, and what to do next. The GitHub
+    /// delivery card goes in <see cref="Delivery"/> instead; anything else optional goes
+    /// here, so Generate stays in view at laptop height.
     /// </summary>
     [Parameter] public RenderFragment? AsideCards { get; set; }
 }

@@ -815,6 +815,7 @@ public sealed class NewWorkspaceTests : IDisposable
 
         cut.FindAll("input[name='SelectedModuleKeys']").Select(i => i.GetAttribute("value"))
             .Should().Equal(new[] { "banking", "document-capture" }, "the form posts in list order");
+        cut.Find(".preview__toggle").Click();
         cut.WaitForAssertion(() =>
         {
             string? MetaOf(string folder) => cut.FindAll(".tree__row")
@@ -823,5 +824,28 @@ public sealed class NewWorkspaceTests : IDisposable
             MetaOf("Banking").Should().Be("ID 91000-91199");
             MetaOf("DocumentCapture").Should().Be("ID 91200-91399");
         });
+    }
+
+    [Fact]
+    public async Task The_preview_starts_folded_and_opens_on_its_header()
+    {
+        await using (var seed = _db.NewContext())
+        {
+            seed.RuntimeTemplates.Add(TemplateBuilder.Default());
+            await seed.SaveChangesAsync();
+        }
+
+        var cut = _ctx.Render<NewWorkspace>();
+        var toggle = cut.WaitForElement(".preview__toggle");
+
+        toggle.GetAttribute("aria-expanded").Should().Be("false");
+        cut.FindAll(".tree__row").Should().BeEmpty("the tree is folded away until asked for");
+        cut.Find(".preview__head-tools .switch").Should().NotBeNull(
+            because: "the example-files option stays reachable while the card is folded");
+
+        toggle.Click();
+
+        cut.Find(".preview__toggle").GetAttribute("aria-expanded").Should().Be("true");
+        cut.FindAll(".tree__row").Should().NotBeEmpty();
     }
 }

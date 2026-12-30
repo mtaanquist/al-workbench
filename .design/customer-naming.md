@@ -289,7 +289,7 @@ thing the fresh-eyes review of the page settled. **Include example AL files**
 moves from the Options section at the bottom of the form into the header of
 the preview card, as a toggle in its head. The preview tree
 responds to it at once by greying and striking out the files that would be
-left out, so the option explains itself and needs no caption. The card has
+left out, so the option explains itself once the tree is open. The card has
 since become collapsible and starts folded (the Live badge went with that
 change); the toggle stays in the head so it is reachable either way.
 

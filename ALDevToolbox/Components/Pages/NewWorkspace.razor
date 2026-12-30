@@ -446,14 +446,20 @@
         }
     </Form>
     <Preview>
-        @* Collapsed by default: the form is what people come for, and the
-           tree is there for those who want to check it before generating. *@
-        <details class="card card--collapsible">
-            <summary class="card__head">
-                <div>
-                    <h4 class="card__title">Preview</h4>
-                    <p class="card__sub">@PreviewRootName</p>
-                </div>
+        @* Folded by default: the form is what people come for, and the
+           tree is there for those who want to check it before generating.
+           A button rather than <details>: the switch beside it is a
+           control of its own, and a <summary> may not hold one. *@
+        <div class="card@(_previewOpen ? "" : " preview--folded")">
+            <div class="card__head">
+                <button type="button" class="preview__toggle" aria-expanded="@(_previewOpen ? "true" : "false")"
+                        aria-controls="gen-preview-tree" @onclick="() => _previewOpen = !_previewOpen">
+                    <Icon Name="chevron-right" Width="16" Height="16" Css="preview__chevron" />
+                    <span>
+                        <span class="card__title">Preview</span>
+                        <span class="card__sub">@PreviewRootName</span>
+                    </span>
+                </button>
                 @* The example-files switch lives here, not in the form
                    below: flipping it strikes the affected rows out of
                    the tree beside it, which is the whole explanation
@@ -462,12 +468,17 @@
                     <Switch Name="IncludeExamples" Label="Include example files"
                             @bind-Checked="_includeExamples" />
                 </div>
-            </summary>
+            </div>
             @* Switch drives component state, so it posts nothing of its
                own - this carries the value into the form post. *@
             <input type="hidden" name="IncludeExamples" value="@(_includeExamples ? "true" : "false")" />
-            <FolderTreePreview Root="BuildPreview()" />
-        </details>
+            @if (_previewOpen)
+            {
+                <div id="gen-preview-tree">
+                    <FolderTreePreview Root="BuildPreview()" />
+                </div>
+            }
+        </div>
     </Preview>
     <Delivery>
         @* The second way to take delivery (issue #622), above the ZIP
@@ -792,6 +803,9 @@
 </GeneratorPage>
 
 @code {
+    /// <summary>Whether the preview card is unfolded. Starts folded.</summary>
+    private bool _previewOpen;
+
     /// <summary>The line under Generate, saying what it is about to produce.</summary>
     private string GenerateNote
     {
