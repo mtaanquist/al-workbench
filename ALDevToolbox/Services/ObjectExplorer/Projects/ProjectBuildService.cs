@@ -525,6 +525,18 @@ public sealed class ProjectBuildService
                 return true;
             }
 
+            // Extensions that declare .NET types (on-premises only) compile with the
+            // .NET Framework reference assemblies and their repository's .netpackages on
+            // the probing paths, and, where the current compiler would take the .NET
+            // runtime's System.* assemblies instead, with the last compiler that does not.
+            var dotNetApps = discovered.Where(d => DotNetAssemblyProbing.DeclaresDotNet(d.ProjectDir))
+                .Select(d => d.ProjectDir).ToHashSet(StringComparer.Ordinal);
+            var frameworkAssemblies = dotNetApps.Count > 0 ? await _compiler.EnsureFrameworkReferenceAssembliesAsync(ct) : null;
+            using var frameworkCompilerLease = discovered.Any(d => dotNetApps.Contains(d.ProjectDir)
+                    && DotNetAssemblyProbing.NeedsFrameworkAssemblyCompiler(d.Manifest, compiler))
+                ? await _compiler.UseVersionAsync(AlCompilerProvisioner.FrameworkAssemblyCompilerVersion, ct)
+                : null;
+
             foreach (var app in TopologicalOrder(discovered))
             {
                 ct.ThrowIfCancellationRequested();
@@ -539,7 +551,30 @@ public sealed class ProjectBuildService
                     continue;
                 }
 
-                var (compiled, compileLog) = await CompileAsync(app, symbolsDir, compiler, ct);
+                var appCompiler = compiler;
+                var probingPaths = new List<string>();
+                var compileNotes = new List<string>();
+                if (dotNetApps.Contains(app.ProjectDir))
+                {
+                    if (frameworkAssemblies is not null) probingPaths.Add(frameworkAssemblies);
+                    else compileNotes.Add("The .NET Framework reference assemblies could not be downloaded, so .NET types are looked up only in the repository's .netpackages folders.");
+                    probingPaths.AddRange(DotNetAssemblyProbing.NetPackagesFolders(app.ProjectDir, app.Repo.Dir));
+                    if (DotNetAssemblyProbing.NeedsFrameworkAssemblyCompiler(app.Manifest, compiler))
+                    {
+                        if (frameworkCompilerLease is not null)
+                        {
+                            appCompiler = frameworkCompilerLease.Value;
+                            compileNotes.Add($"Compiled with AL compiler {appCompiler.Version} rather than {compiler.Version}, "
+                                + "because the newer compiler cannot find .NET Framework types such as System.Data.SqlClient.");
+                        }
+                        else
+                        {
+                            compileNotes.Add($"AL compiler {AlCompilerProvisioner.FrameworkAssemblyCompilerVersion} could not be installed, so this used {compiler.Version}, "
+                                + "which cannot find some .NET Framework types such as System.Data.SqlClient.");
+                        }
+                    }
+                }
+                var (compiled, compileLog) = await CompileAsync(app, symbolsDir, appCompiler, probingPaths, compileNotes, ct);
                 // A check's compiler output shares its section with the note on what was
                 // carried (below), so the log has one section per extension.
                 if (!string.IsNullOrWhiteSpace(compileLog) && (earlier is null || compiled is null))
@@ -2736,7 +2771,8 @@ public sealed class ProjectBuildService
     /// compiler output for the build log. The output lands in the symbol dir so
     /// apps later in the order can depend on it.
     /// </summary>
-    private async Task<(string? OutFile, string Log)> CompileAsync(DiscoveredApp app, string symbolsDir, AlCompilerInfo compiler, CancellationToken ct)
+    private async Task<(string? OutFile, string Log)> CompileAsync(DiscoveredApp app, string symbolsDir, AlCompilerInfo compiler,
+        IReadOnlyList<string> probingPaths, IReadOnlyList<string> notes, CancellationToken ct)
     {
         var outFile = Path.Combine(symbolsDir, SafeAppFileName(app.Manifest));
         var args = new List<string>(compiler.LeadingArguments)
@@ -2745,6 +2781,10 @@ public sealed class ProjectBuildService
             "/packagecachepath:" + symbolsDir,
             "/out:" + outFile,
         };
+        // A comma separates the folders; none of ours holds one, since they are the
+        // compiler volume and this build's own clone under its temp root.
+        var probing = probingPaths.Where(p => !p.Contains(',')).ToList();
+        if (probing.Count > 0) args.Add("/assemblyprobingpaths:" + string.Join(",", probing));
         // A net8-targeted compiler needs roll-forward to run on the net10 host.
         var env = compiler.NeedsRollForward
             ? new Dictionary<string, string> { ["DOTNET_ROLL_FORWARD"] = "LatestMajor" }
@@ -2752,7 +2792,7 @@ public sealed class ProjectBuildService
 
         var result = await _processRunner.RunAsync(new ProcessRunRequest(compiler.FileName, args, app.ProjectDir, env, CompileTimeout()), ct);
         // alc writes diagnostics to stdout; keep both streams for the build log.
-        var log = string.Join("\n", new[] { result.StdOut, result.StdErr }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+        var log = string.Join("\n", notes.Concat(new[] { result.StdOut, result.StdErr }).Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
         if (result.Succeeded && File.Exists(outFile))
         {
             return (outFile, log);

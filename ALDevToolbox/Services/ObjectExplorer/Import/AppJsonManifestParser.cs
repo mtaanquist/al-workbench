@@ -12,7 +12,8 @@ public sealed record AppJsonManifest(
     string? Application,
     string? Platform,
     string? Runtime,
-    IReadOnlyList<AppJsonDependency> Dependencies);
+    IReadOnlyList<AppJsonDependency> Dependencies,
+    string? Target = null);
 
 /// <summary>
 /// One inter-app dependency declared in <c>app.json</c>.
@@ -143,7 +144,7 @@ public static class AppJsonManifestParser
 
             var id = Str("id");
             if (id.Length == 0) id = Str("appId");
-            return new AppJsonManifest(id, Str("name"), Str("publisher"), Str("version"), StrOrNull("application"), StrOrNull("platform"), StrOrNull("runtime"), deps);
+            return new AppJsonManifest(id, Str("name"), Str("publisher"), Str("version"), StrOrNull("application"), StrOrNull("platform"), StrOrNull("runtime"), deps, StrOrNull("target"));
         }
         catch (JsonException)
         {
