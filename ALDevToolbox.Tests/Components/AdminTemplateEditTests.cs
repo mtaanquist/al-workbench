@@ -288,4 +288,69 @@ public sealed class AdminTemplateEditTests : IDisposable
         refetched.Name.Should().Be("Renamed",
             "the save round-tripped through TemplateService.UpdateAsync into the DB");
     }
+
+    [Fact]
+    public async Task Changing_a_shared_file_for_this_template_saves_its_own_version()
+    {
+        // The on-premises case: the shared .gitignore leaves .alpackages out,
+        // and this template wants to keep it.
+        int gitignoreId;
+        await using (var seed = _db.NewContext())
+        {
+            var template = TemplateBuilder.Default(key: "runtime-onprem", runtime: "15");
+            template.RootFolders.Add(new ALDevToolbox.Domain.Entities.RuntimeTemplateRootFolder
+            {
+                OrganizationId = template.OrganizationId,
+                Path = ".alpackages",
+                Ordering = 0,
+            });
+            seed.RuntimeTemplates.Add(template);
+            await seed.SaveChangesAsync();
+
+            var gitignore = await seed.OrganizationFiles.FirstAsync(f => f.Path == ".gitignore");
+            gitignoreId = gitignore.Id;
+            seed.Set<ALDevToolbox.Domain.Entities.RuntimeTemplateIncludedFile>().Add(
+                new ALDevToolbox.Domain.Entities.RuntimeTemplateIncludedFile
+                {
+                    OrganizationId = template.OrganizationId,
+                    RuntimeTemplateId = template.Id,
+                    OrganizationFileId = gitignore.Id,
+                    Ordering = 0,
+                });
+            await seed.SaveChangesAsync();
+        }
+
+        var cut = _ctx.Render<AdminTemplateEdit>(p => p
+            .Add(c => c.Key, "runtime-onprem"));
+        cut.WaitForAssertion(() =>
+        {
+            cut.Markup.Should().Contain("excludes this with", "the shared file ignores .alpackages");
+            cut.Markup.Should().NotContain("Loading history...");
+        });
+
+        cut.FindAll("button").Single(b => b.TextContent.Contains("Change for this template")).Click();
+        var editor = cut.Find($"#tpl-own-{gitignoreId}");
+        editor.GetAttribute("value").Should().Contain(".alpackages", "the template's version starts as a copy of the shared file");
+
+        editor.Input("# on-premises: keep symbols\n.vscode/\n");
+        cut.Markup.Should().NotContain("excludes this with", "the template's own version no longer ignores the folder");
+
+        // Going back to the shared file and changing it again keeps the edit.
+        cut.FindAll("button").Single(b => b.TextContent.Contains("Use the shared file")).Click();
+        cut.FindAll($"#tpl-own-{gitignoreId}").Should().BeEmpty();
+        cut.FindAll("button").Single(b => b.TextContent.Contains("Change for this template")).Click();
+        cut.Find($"#tpl-own-{gitignoreId}").GetAttribute("value").Should().Be("# on-premises: keep symbols\n.vscode/\n");
+
+        cut.Find("form").Submit();
+        cut.WaitForAssertion(() => cut.Markup.Should().Match(
+            m => m.Contains("Saved.") || m.Contains("The change was not saved.")));
+        cut.Markup.Should().Contain("Saved.", _logs.ErrorsForFailureMessage());
+
+        await using var read = _db.NewContext();
+        var join = await read.RuntimeTemplateIncludedFiles.AsNoTracking()
+            .SingleAsync(j => j.OrganizationFileId == gitignoreId && j.RuntimeTemplate!.Key == "runtime-onprem");
+        join.ContentOverride.Should().Be("# on-premises: keep symbols\n.vscode/\n");
+        (await read.OrganizationFiles.AsNoTracking().SingleAsync(f => f.Id == gitignoreId)).Content
+            .Should().Contain(".alpackages", "the shared file is left as it was");
+    }
 }

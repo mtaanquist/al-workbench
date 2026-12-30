@@ -258,7 +258,10 @@ public class TemplateService
             RootFolderPaths: template.RootFolders
                 .OrderBy(f => f.Ordering)
                 .Select(f => f.Path)
-                .ToList());
+                .ToList(),
+            IncludedFileOverrides: template.IncludedFiles
+                .Where(j => j.OrganizationFile is not null && j.ContentOverride is not null)
+                .ToDictionary(j => j.OrganizationFile!.Path, j => j.ContentOverride!, StringComparer.Ordinal));
     }
 
     public Task<List<Module>> GetModulesAsync(bool includeDeprecated = true, CancellationToken ct = default)
@@ -294,7 +297,7 @@ public class TemplateService
     public async Task<RuntimeTemplate> CreateAsync(TemplateAuthoring input, CancellationToken ct = default)
     {
         await _quotaGuard.EnsureCanWriteAsync(ct);
-        var (defaults, appSourceCop, defaultModuleIds, appVersionId, includedFileIds) =
+        var (defaults, appSourceCop, defaultModuleIds, appVersionId, includedFileIds, overrides) =
             await ValidateAsync(input, existingId: null, savedModuleKeys: NoModuleKeys, ct);
 
         // Auto-include the canonical app.json for every new template so the
@@ -342,6 +345,7 @@ public class TemplateService
                     OrganizationId = orgId,
                     OrganizationFileId = fileId,
                     Ordering = i,
+                    ContentOverride = overrides.GetValueOrDefault(fileId),
                 })
                 .ToList(),
             RootFolders = NormaliseRootFolderPaths(input)
@@ -410,7 +414,7 @@ public class TemplateService
             .Where(d => d.RefModuleKey is not null)
             .Select(d => d.RefModuleKey!)
             .ToHashSet(StringComparer.Ordinal);
-        var (defaults, appSourceCop, defaultModuleIds, appVersionId, includedFileIds) =
+        var (defaults, appSourceCop, defaultModuleIds, appVersionId, includedFileIds, overrides) =
             await ValidateAsync(validatable, existingId: id, savedModuleKeys, ct);
 
         existing.Runtime = input.Runtime.Trim();
@@ -443,7 +447,7 @@ public class TemplateService
 
         var retiredModuleIds = await RetiredDefaultModuleIdsAsync(existing, ct);
         ReconcileDefaultModules(existing, defaultModuleIds, orgId, retiredModuleIds);
-        ReconcileIncludedFiles(existing, includedFileIds, orgId);
+        ReconcileIncludedFiles(existing, includedFileIds, overrides, orgId);
         ReconcileRootFolders(existing, NormaliseRootFolderPaths(input), orgId);
 
         await _db.SaveChangesAsync(ct);
@@ -540,7 +544,8 @@ public class TemplateService
     /// <c>(runtime_template_id, organization_file_id)</c> prevents the swap-cycle
     /// case the same way.
     /// </summary>
-    private static void ReconcileIncludedFiles(RuntimeTemplate existing, IReadOnlyList<int> fileIds, int orgId)
+    private static void ReconcileIncludedFiles(
+        RuntimeTemplate existing, IReadOnlyList<int> fileIds, IReadOnlyDictionary<int, string> overrides, int orgId)
     {
         var existingByFileId = existing.IncludedFiles.ToDictionary(d => d.OrganizationFileId);
 
@@ -550,6 +555,8 @@ public class TemplateService
             if (existingByFileId.TryGetValue(fileId, out var row))
             {
                 if (row.Ordering != i) row.Ordering = i;
+                var content = overrides.GetValueOrDefault(fileId);
+                if (!string.Equals(row.ContentOverride, content, StringComparison.Ordinal)) row.ContentOverride = content;
                 row.OrganizationFile = null;
             }
             else
@@ -559,6 +566,7 @@ public class TemplateService
                     OrganizationId = orgId,
                     Ordering = i,
                     OrganizationFileId = fileId,
+                    ContentOverride = overrides.GetValueOrDefault(fileId),
                 });
             }
         }
@@ -796,7 +804,7 @@ public class TemplateService
     /// aggregated <see cref="PlanValidationException"/> with one entry per
     /// problem so the editor can highlight everything at once.
     /// </summary>
-    private async Task<(TemplateDefaults Defaults, AppSourceCopSettings AppSourceCop, IReadOnlyList<int> DefaultModuleIds, int? DefaultApplicationVersionId, IReadOnlyList<int> IncludedFileIds)>
+    private async Task<(TemplateDefaults Defaults, AppSourceCopSettings AppSourceCop, IReadOnlyList<int> DefaultModuleIds, int? DefaultApplicationVersionId, IReadOnlyList<int> IncludedFileIds, IReadOnlyDictionary<int, string> OverridesByFileId)>
         ValidateAsync(TemplateAuthoring input, int? existingId, IReadOnlySet<string> savedModuleKeys, CancellationToken ct)
     {
         var errors = new Dictionary<string, string>();
@@ -807,7 +815,7 @@ public class TemplateService
         await ValidateDependencyModuleKeysAsync(input, savedModuleKeys, errors, ct);
         var defaultModuleIds = await ResolveDefaultModuleIdsAsync(input, errors, ct);
         var defaultApplicationVersionId = await ResolveApplicationVersionIdAsync(input, errors, ct);
-        var (includedFileIds, workspaceRootPaths) = await ResolveIncludedFileIdsAsync(input, errors, ct);
+        var (includedFileIds, workspaceRootPaths, overridesByFileId) = await ResolveIncludedFileIdsAsync(input, errors, ct);
         // The root-folder rules need to know which included files land at the
         // workspace root, because a file there fills a folder the template
         // would otherwise be declaring as empty.
@@ -815,7 +823,7 @@ public class TemplateService
             input.RootFolderPaths ?? Array.Empty<string>(), input.Extensions, workspaceRootPaths, errors);
 
         if (errors.Count > 0) throw new PlanValidationException(errors);
-        return (defaults, appSourceCop, defaultModuleIds, defaultApplicationVersionId, includedFileIds);
+        return (defaults, appSourceCop, defaultModuleIds, defaultApplicationVersionId, includedFileIds, overridesByFileId);
     }
 
     /// <summary>
@@ -826,12 +834,12 @@ public class TemplateService
     /// rules need — a per-extension-scoped row lands inside an extension
     /// folder and so can never fill a workspace-root folder.
     /// </summary>
-    private async Task<(IReadOnlyList<int> Ids, IReadOnlyList<string> WorkspaceRootPaths)> ResolveIncludedFileIdsAsync(
+    private async Task<(IReadOnlyList<int> Ids, IReadOnlyList<string> WorkspaceRootPaths, IReadOnlyDictionary<int, string> OverridesByFileId)> ResolveIncludedFileIdsAsync(
         TemplateAuthoring input, Dictionary<string, string> errors, CancellationToken ct)
     {
-        var empty = (Array.Empty<int>(), (IReadOnlyList<string>)Array.Empty<string>());
-        var paths = input.IncludedFilePaths;
-        if (paths is null || paths.Count == 0) return empty;
+        IReadOnlyDictionary<int, string> noOverrides = new Dictionary<int, string>();
+        var empty = (Array.Empty<int>(), (IReadOnlyList<string>)Array.Empty<string>(), noOverrides);
+        var paths = input.IncludedFilePaths ?? Array.Empty<string>();
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var orderedUnique = new List<string>();
@@ -839,6 +847,16 @@ public class TemplateService
         {
             var trimmed = p?.Trim();
             if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed)) orderedUnique.Add(trimmed);
+        }
+
+        // An override for a file the template does not ship would be kept
+        // nowhere and silently lost, so refuse it instead.
+        var overrides = input.IncludedFileOverrides ?? new Dictionary<string, string>();
+        var stray = overrides.Keys.Where(k => !seen.Contains(k.Trim())).ToList();
+        if (stray.Count > 0)
+        {
+            errors[nameof(input.IncludedFileOverrides)] =
+                $"Tick {string.Join(", ", stray)} under Always-included files, or remove this template's version of it.";
         }
         if (orderedUnique.Count == 0) return empty;
 
@@ -859,7 +877,12 @@ public class TemplateService
             .Where(m => m.Scope == OrganizationFileScope.WorkspaceRoot)
             .Select(m => m.Path)
             .ToList();
-        return (orderedUnique.Select(p => idByPath[p]).ToList(), workspaceRootPaths);
+        var overridesByFileId = new Dictionary<int, string>();
+        foreach (var (path, content) in overrides)
+        {
+            if (idByPath.TryGetValue(path.Trim(), out var fileId)) overridesByFileId[fileId] = content ?? string.Empty;
+        }
+        return (orderedUnique.Select(p => idByPath[p]).ToList(), workspaceRootPaths, overridesByFileId);
     }
 
     /// <summary>

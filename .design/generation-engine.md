@@ -139,7 +139,8 @@ Root-level folders come from two places: every emitted extension contributes one
         into the files that belong with it. Each row's `path` is
         workspace-root-relative; mustache substitution runs when
         `mustache_enabled` is true, using the same context as per-extension
-        files. The New Workspace live preview folds the same set into the
+        files. A join row's `content_override`, when set, replaces the
+        shared body for that template only. The New Workspace live preview folds the same set into the
         workspace-root tree so what the user sees matches the ZIP.
 5b. Emit the template's declared empty root folders
      (`runtime_template_root_folders`, WorkspaceZipBuilder.WriteRootFolders).

@@ -268,11 +268,12 @@ public sealed class TemplateImportService
                 })
                 .ToList(),
             IncludedFiles = includedFileIds
-                .Select((fileId, i) => new RuntimeTemplateIncludedFile
+                .Select((file, i) => new RuntimeTemplateIncludedFile
                 {
                     OrganizationId = actingOrgId,
-                    OrganizationFileId = fileId,
+                    OrganizationFileId = file.Id,
                     Ordering = i,
+                    ContentOverride = file.ContentOverride,
                 })
                 .ToList(),
         };
@@ -314,9 +315,11 @@ public sealed class TemplateImportService
     /// A path the acting org doesn't have is skipped with a warning. The
     /// org's app.json is put first when the source didn't include it, as a
     /// template created from scratch does, because without it AL does not
-    /// recognise the generated folders as projects.
+    /// recognise the generated folders as projects. A body the source template
+    /// keeps for itself travels with it: it is part of the template, not of
+    /// the organisation's file.
     /// </summary>
-    private async Task<List<int>> MapIncludedFilesAsync(
+    private async Task<List<(int Id, string? ContentOverride)>> MapIncludedFilesAsync(
         RuntimeTemplate source, int actingOrgId, CancellationToken ct)
     {
         // Normal query filter applies (acting org); the predicate pins it too.
@@ -327,14 +330,14 @@ public sealed class TemplateImportService
             .ToListAsync(ct);
         var idByPath = localFiles.ToDictionary(f => f.Path, f => f.Id, StringComparer.Ordinal);
 
-        var ids = new List<int>();
+        var ids = new List<(int Id, string? ContentOverride)>();
         foreach (var join in source.IncludedFiles.OrderBy(j => j.Ordering))
         {
             var path = join.OrganizationFile?.Path;
             if (path is null) continue;
             if (idByPath.TryGetValue(path, out var id))
             {
-                if (!ids.Contains(id)) ids.Add(id);
+                if (!ids.Any(f => f.Id == id)) ids.Add((id, join.ContentOverride));
             }
             else
             {
@@ -344,9 +347,9 @@ public sealed class TemplateImportService
             }
         }
 
-        if (idByPath.TryGetValue(PlatformOrganizationFiles.AppJsonPath, out var appJsonId) && !ids.Contains(appJsonId))
+        if (idByPath.TryGetValue(PlatformOrganizationFiles.AppJsonPath, out var appJsonId) && !ids.Any(f => f.Id == appJsonId))
         {
-            ids.Insert(0, appJsonId);
+            ids.Insert(0, (appJsonId, null));
         }
         return ids;
     }
