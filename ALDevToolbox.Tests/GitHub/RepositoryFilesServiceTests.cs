@@ -235,6 +235,102 @@ public sealed class RepositoryFilesServiceTests : IDisposable
             """{"folders":[{"path":"Payments"}],"settings":{}}""").Should().BeNull();
     }
 
+    // ── Changing the template ───────────────────────────────────────────
+
+    [Fact]
+    public async Task Changing_the_template_rewrites_the_settings_and_brings_in_that_templates_files()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedOnPremisesTemplateAsync("# on-premises: keep symbols\n");
+        var expected = await ExpectedAsync();
+        var api = WritableApi(expected, except: null);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.GetTemplateAsync(Repo)).TemplateKey.Should().Be("runtime-test");
+        var result = await service.ChangeTemplateAsync(Repo, "runtime-onprem");
+
+        result.Refusal.Should().BeNull();
+        result.IsNewPullRequest.Should().BeTrue();
+        var blobs = api.Bodies.Where(b => b.Call.Contains("/git/blobs")).Select(b => DecodeBlob(b.Body)).ToList();
+        blobs.Should().Contain(b => b.Contains("template = \"runtime-onprem\"") && b.Contains("CRO Core"),
+            "the settings file names the new template and keeps everything else in it");
+        blobs.Should().Contain("# on-premises: keep symbols\n");
+        api.Bodies.Single(b => b.Call.StartsWith("POST") && b.Call.EndsWith("/pulls")).Body
+            .Should().Contain(WorkspaceConfigService.FileName);
+    }
+
+    [Fact]
+    public async Task A_template_that_is_not_the_organisations_is_refused_and_nothing_is_written()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = WritableApi(await ExpectedAsync(), except: null);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var result = await service.ChangeTemplateAsync(Repo, "nonsense");
+
+        result.PullRequest.Should().BeNull();
+        result.Refusal.Should().Contain("Pick one of your organisation's templates");
+        api.Calls.Should().NotContain(c => c.StartsWith("POST") && c.Contains("/git/"));
+    }
+
+    [Fact]
+    public async Task A_repository_without_saved_settings_has_no_template_to_change()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedOnPremisesTemplateAsync("x\n");
+        var api = RepositoryApi(withSavedSettings: false)
+            .On(HttpMethod.Get, $"/repos/{Repo}/git/ref/heads/{RepositoryFilesService.Branch}", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.GetTemplateAsync(Repo)).Should().Be(((string?)null, (string?)null));
+        var result = await service.ChangeTemplateAsync(Repo, "runtime-onprem");
+
+        result.Refusal.Should().Contain("no AL Workbench settings file");
+        api.Calls.Should().NotContain(c => c.StartsWith("POST") && c.Contains("/git/"));
+    }
+
+    [Fact]
+    public void The_template_line_is_the_only_line_rewritten()
+    {
+        const string toml = "# kept comment\r\nschema_version = 1\r\nkind = \"workspace\"\r\n\r\n[workspace]\r\ntemplate = \"saas\"  # chosen at creation\r\nname = \"CRONUS\"\r\n\r\n[[workspace.extensions]]\r\ntemplate = \"not-this-one\"\r\n";
+
+        WorkspaceConfigTemplate.Read(toml).Should().Be("saas");
+        WorkspaceConfigTemplate.Write(toml, "on-premises").Should().Be(toml.Replace("template = \"saas\"  # chosen at creation", "template = \"on-premises\""));
+        WorkspaceConfigTemplate.Read("kind = \"extension\"\n[extension]\ntemplate = \"saas\"\n").Should().BeNull();
+        WorkspaceConfigTemplate.Write("kind = \"extension\"\n[extension]\ntemplate = \"saas\"\n", "x").Should().BeNull();
+    }
+
+    private async Task SeedOnPremisesTemplateAsync(string gitignore)
+    {
+        await using var ctx = _db.NewContext();
+        var template = TemplateBuilder.Default(key: "runtime-onprem");
+        ctx.RuntimeTemplates.Add(template);
+        await ctx.SaveChangesAsync();
+        var fileIds = await ctx.OrganizationFiles.OrderBy(f => f.Ordering).Select(f => new { f.Id, f.Path }).ToListAsync();
+        for (var i = 0; i < fileIds.Count; i++)
+        {
+            ctx.RuntimeTemplateIncludedFiles.Add(new RuntimeTemplateIncludedFile
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                RuntimeTemplateId = template.Id,
+                OrganizationFileId = fileIds[i].Id,
+                Ordering = i,
+                ContentOverride = fileIds[i].Path == PlatformOrganizationFiles.GitignorePath ? gitignore : null,
+            });
+        }
+        await ctx.SaveChangesAsync();
+    }
+
+    private static string DecodeBlob(string body) =>
+        System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(
+            System.Text.Json.JsonDocument.Parse(body).RootElement.GetProperty("content").GetString()!));
+
     // ── The pull request ─────────────────────────────────────────────────
 
     [Fact]

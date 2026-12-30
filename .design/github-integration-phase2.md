@@ -1417,6 +1417,13 @@ organisation has them now. `RepositoryFilesService` owns it.
 - **The pull request** is opened with the person's own account on `aldt/workspace-files`,
   added to while open, and started again from the default branch once merged or closed. It
   writes only the files that differ.
+- **Changing a repository's template** ("Change template" in the row's menu, #1913) goes
+  through the same pull request: it rewrites only the `template = "..."` line of the
+  `[workspace]` table in `workspace.aldt.toml` (comments and unknown keys survive) and
+  writes what the new template's files differ by. Only a live, non-deprecated template of
+  the organisation, and only a workspace settings file; a repository with none, or one made
+  for a single extension, is told so. The check follows the new template once merged. A
+  template keeps its own version of a shared file per `runtime_template_included_files.content_override`.
 - **A refusal says what GitHub said.** GitHub refuses a commit that adds or changes a file
   under `.github/workflows/` unless the GitHub App may write workflow files, and the
   default standards include one (`refresh-test.yml`), so that refusal names the files and

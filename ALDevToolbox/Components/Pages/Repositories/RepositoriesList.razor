@@ -310,6 +310,8 @@
                                     {
                                         <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
                                                 @onclick="() => CheckAsync(row)">Check again</button>
+                                        <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
+                                                @onclick="() => ChangeTemplateAsync(row)">Change template</button>
                                     }
                                     @if (_canRename && _canUseGitHub && row.FullName is not null)
                                     {
@@ -384,6 +386,29 @@
     </div>
 </ConfirmDialog>
 
+@* Moves a repository onto another template through the workspace files pull request,
+   so nobody has to edit the settings file by hand. *@
+<ConfirmDialog @ref="_templateDialog" Title="Change template" ConfirmLabel="Open pull request"
+               ConfirmButtonClass="btn--primary" ConfirmIcon="git-pull-request" HeadIcon="layers"
+               ConfirmDisabled="@(string.IsNullOrEmpty(_templateDraft) || _templateDraft == _templateFrom)">
+    <div class="field">
+        <label class="field__label" for="repo-template">Template</label>
+        <select class="select" id="repo-template" @bind="_templateDraft" required>
+            @if (_templateFrom is null || !_templateChoices.Any(c => c.Key == _templateFrom))
+            {
+                <option value="">@(_templateFrom is null ? "Pick a template" : $"{_templateFrom} (current, no longer available)")</option>
+            }
+            @foreach (var choice in _templateChoices)
+            {
+                <option value="@choice.Key">@(choice.Key == _templateFrom ? $"{choice.Name} (current)" : choice.Name)</option>
+            }
+        </select>
+        <span class="field__hint">
+            Opens a pull request on GitHub that switches the repository to this template and updates its shared files. The daily file check uses the new template once it is merged.
+        </span>
+    </div>
+</ConfirmDialog>
+
 @code {
     [CascadingParameter] private Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState>? AuthState { get; set; }
 
@@ -403,6 +428,12 @@
     private bool _onlyUpdates;
     private string _search = string.Empty;
     private string? _error;
+
+    // Change template: the dialog, its choices, and the template the repository names now.
+    private ConfirmDialog? _templateDialog;
+    private List<RepositoryTemplateChoice> _templateChoices = new();
+    private string? _templateFrom;
+    private string _templateDraft = string.Empty;
 
     // The question asked before opening when an extension numbers itself.
     private ConfirmDialog? _offerDialog;
@@ -888,6 +919,66 @@
         return name.Length > 0
             && !string.Equals(name, _renameFrom, StringComparison.Ordinal)
             && System.Text.RegularExpressions.Regex.IsMatch(name, GitHubWorkspaceRepositoryService.NamePattern);
+    }
+
+    private async Task ChangeTemplateAsync(RepositoryListRow row)
+    {
+        if (_templateDialog is null) return;
+        _busy = true;
+        _error = null;
+        _results[row.RepositoryId] = new RowResult("Reading the current template...", null, IsProblem: false);
+        StateHasChanged();
+        try
+        {
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                var files = scope.ServiceProvider.GetRequiredService<RepositoryFilesService>();
+                var (current, refusal) = await files.GetTemplateAsync(row.FullName!);
+                _results.Remove(row.RepositoryId);
+                if (refusal is not null)
+                {
+                    _results[row.RepositoryId] = new RowResult(refusal, null, IsProblem: true);
+                    return;
+                }
+                if (current is null)
+                {
+                    _results[row.RepositoryId] = new RowResult(
+                        "This repository was not made or migrated with AL Workbench as a workspace, so it has no template to change.", null, IsProblem: true);
+                    return;
+                }
+                _templateChoices = await files.TemplateChoicesAsync();
+                _templateFrom = current;
+                _templateDraft = _templateChoices.Any(c => c.Key == current) ? current : string.Empty;
+            }
+            _busy = false;
+            var shortName = row.FullName![(row.FullName!.IndexOf('/') + 1)..];
+            if (!await _templateDialog.OpenAsync($"Change template for {shortName}", string.Empty, "Open pull request", "btn--primary", "git-pull-request")) return;
+
+            _busy = true;
+            StateHasChanged();
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                var result = await scope.ServiceProvider.GetRequiredService<RepositoryFilesService>()
+                    .ChangeTemplateAsync(row.FullName!, _templateDraft);
+                var name = _templateChoices.FirstOrDefault(c => c.Key == _templateDraft)?.Name ?? _templateDraft;
+                _results[row.RepositoryId] = result.PullRequest is { } pull
+                    ? new RowResult(
+                        result.IsNewPullRequest ? $"Pull request #{pull.Number} opened to switch to {name}. Merge it to finish."
+                        : $"Switch to {name} added to open pull request #{pull.Number}.",
+                        pull.HtmlUrl, IsProblem: false)
+                    : new RowResult(result.IsUpToDate ? $"Already on {name}, nothing to change." : result.Refusal ?? "Nothing was changed.", null, IsProblem: !result.IsUpToDate);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not change the template of {Repository}.", row.FullName);
+            _results[row.RepositoryId] = new RowResult("AL Workbench could not reach GitHub just now, so nothing was changed. Try again in a moment.", null, IsProblem: true);
+        }
+        finally
+        {
+            _busy = false;
+        }
+        await ReloadKeepingResultsAsync();
     }
 
     private async Task RenameAsync(RepositoryListRow row)
