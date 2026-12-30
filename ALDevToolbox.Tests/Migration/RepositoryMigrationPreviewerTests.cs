@@ -16,9 +16,10 @@ namespace ALDevToolbox.Tests.Migration;
 
 /// <summary>
 /// A Migrate repositories preview run end to end against real git and local
-/// repositories (#1699): main is cloned without any .alpackages folder, the
-/// commit read is recorded, a repository without main is reported rather than
-/// failing the run, and the clones are removed afterwards.
+/// repositories (#1699): each repository's default branch is cloned without any
+/// .alpackages folder, the commit read is recorded, an empty repository or a
+/// default branch that is gone is reported rather than failing the run, and the
+/// clones are removed afterwards.
 /// </summary>
 public sealed class RepositoryMigrationPreviewerTests : IDisposable
 {
@@ -35,7 +36,7 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
     }
 
     [Fact]
-    public async Task Clones_main_without_alpackages_and_reports_a_repository_without_main()
+    public async Task Clones_each_default_branch_without_alpackages_and_reports_what_cannot_be_read()
     {
         if (!GitAvailable()) return;
         var userId = await SeedUserWithTokenAsync();
@@ -48,11 +49,21 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
         WriteFile(Path.Combine(withMain, "Test", "TestCodeunit.al"), "codeunit 50200 T { }");
         var commit = CommitAll(withMain, "main");
 
-        var withoutMain = _temp.Sub("origin-old");
-        WriteApp(withoutMain, "22222222-2222-2222-2222-222222222222", "CRONUS Old");
-        CommitAll(withoutMain, "master");
+        // Made before Azure DevOps switched to main: its default branch is master.
+        var withMaster = _temp.Sub("origin-old");
+        WriteApp(withMaster, "22222222-2222-2222-2222-222222222222", "CRONUS Old");
+        var masterCommit = CommitAll(withMaster, "master");
 
-        var job = Job(userId, Repo("r1", "cronus-base", withMain), Repo("r2", "cronus-old", withoutMain));
+        // Azure DevOps still names main, but the branch is not there.
+        var gone = _temp.Sub("origin-gone");
+        WriteApp(gone, "33333333-3333-3333-3333-333333333333", "CRONUS Gone");
+        CommitAll(gone, "develop");
+
+        var job = Job(userId,
+            Repo("r1", "cronus-base", withMain),
+            Repo("r2", "cronus-old", withMaster, "master"),
+            Repo("r3", "cronus-empty", _temp.Sub("origin-empty"), defaultBranch: null),
+            Repo("r4", "cronus-gone", gone));
         _queue.TryStart(job, "cronus/Sales", "https://dev.azure.com/cronus/Sales", out _).Should().NotBeNull();
         var workRoot = _temp.Sub("work");
         var checkedOut = new List<string>();
@@ -76,15 +87,19 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
         preview.Repositories.Should().BeEquivalentTo(new[]
         {
             new { Name = "cronus-base", Status = MigrationRepositoryStatus.Cloned, Commit = (string?)commit },
-            new { Name = "cronus-old", Status = MigrationRepositoryStatus.Failed, Commit = (string?)null },
+            new { Name = "cronus-old", Status = MigrationRepositoryStatus.Cloned, Commit = (string?)masterCommit },
+            new { Name = "cronus-empty", Status = MigrationRepositoryStatus.Failed, Commit = (string?)null },
+            new { Name = "cronus-gone", Status = MigrationRepositoryStatus.Failed, Commit = (string?)null },
         }, o => o.ExcludingMissingMembers());
-        preview.Repositories[1].Message.Should().Contain("has no main branch");
+        preview.Repositories[2].Message.Should().Contain("empty");
+        preview.Repositories[3].Message.Should().Contain("default branch, main, is gone");
 
-        checkedOut.Should().BeEquivalentTo("app.json", "src/Codeunit.al", "Test/TestCodeunit.al");
+        checkedOut.Should().BeEquivalentTo("app.json", "src/Codeunit.al", "Test/TestCodeunit.al", "app.json");
 
         var analysis = preview.Analysis!;
-        analysis.Extensions.Select(e => e.Folder).Should().Equal("cronus-base");
-        analysis.Findings.Should().ContainSingle(f => f.Severity == MigrationFindingSeverity.Blocking && f.RepositoryName == "cronus-old");
+        analysis.Extensions.Select(e => e.Folder).Should().BeEquivalentTo("cronus-base", "cronus-old");
+        analysis.Findings.Where(f => f.Severity == MigrationFindingSeverity.Blocking).Select(f => f.RepositoryName)
+            .Should().BeEquivalentTo("cronus-empty", "cronus-gone");
         analysis.CanMigrate.Should().BeFalse();
 
         Directory.EnumerateFileSystemEntries(workRoot).Should().BeEmpty("the clones are removed when the preview ends");
@@ -158,7 +173,7 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
     }
 
     [Fact]
-    public async Task A_migration_stops_before_creating_anything_when_main_moved_since_the_preview()
+    public async Task A_migration_stops_before_creating_anything_when_the_default_branch_moved_since_the_preview()
     {
         if (!GitAvailable()) return;
         var userId = await SeedUserWithTokenAsync();
@@ -186,14 +201,14 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
         var run = _queue.Get(job.Id, TestDb.DefaultOrgId, userId)!;
         run.IsMigration.Should().BeTrue();
         run.Status.Should().Be(MigrationPreviewStatus.Failed);
-        run.Error.Should().Contain("main has changed in cronus-base").And.Contain("Nothing was created");
+        run.Error.Should().Contain("The default branch has changed in cronus-base").And.Contain("Nothing was created");
         run.Outcome.Should().BeNull();
 
         await using var check = _db.NewContext();
         var row = await check.RepositoryMigrations.AsNoTracking().SingleAsync();
         row.Succeeded.Should().BeFalse("a run that stopped is still listed under Earlier migrations");
         row.RepositoryFullName.Should().BeNull();
-        row.Message.Should().Contain("main has changed");
+        row.Message.Should().Contain("default branch has changed");
     }
 
     [Fact]
@@ -232,8 +247,8 @@ public sealed class RepositoryMigrationPreviewerTests : IDisposable
         repositories,
         MigrationTestServices.Target());
 
-    private static AzureDevOpsRepository Repo(string id, string name, string originDir) =>
-        new(id, name, new Uri(originDir).AbsoluteUri, "https://dev.azure.com/cronus/Sales/_git/" + name, "main", 1, false);
+    private static AzureDevOpsRepository Repo(string id, string name, string originDir, string? defaultBranch = "main") =>
+        new(id, name, new Uri(originDir).AbsoluteUri, "https://dev.azure.com/cronus/Sales/_git/" + name, defaultBranch, 1, false);
 
     private static string CommitAll(string dir, string branch)
     {

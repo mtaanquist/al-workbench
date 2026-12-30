@@ -6,14 +6,14 @@ using ALDevToolbox.Services.ObjectExplorer.Projects;
 namespace ALDevToolbox.Services.Migration;
 
 /// <summary>
-/// Runs one Migrate Repositories preview (issues #1699, #1700): clones <c>main</c>
-/// of each source repository with the Admin's own Azure DevOps token, reads what
+/// Runs one Migrate Repositories preview (issues #1699, #1700): clones the default
+/// branch of each source repository with the Admin's own Azure DevOps token, reads what
 /// the clones hold, builds the new workspace from them with
 /// <see cref="MigrationWorkspaceBuilder"/>, and records the outcome on
 /// <see cref="RepositoryMigrationQueue"/>.
 /// A preview writes nothing anywhere but a temporary folder, which is removed at
 /// the end. A migration run (#1701) does the same reading again, checks that
-/// <c>main</c> has not moved since the preview, and then hands the workspace to
+/// the default branch has not moved since the preview, and then hands the workspace to
 /// <see cref="RepositoryMigrationPublisher"/>.
 ///
 /// <para><strong>The clone never downloads <c>.alpackages</c>.</strong> Some
@@ -28,9 +28,6 @@ namespace ALDevToolbox.Services.Migration;
 /// </summary>
 public sealed class RepositoryMigrationPreviewer
 {
-    /// <summary>The only branch a migration takes (decided on #1698).</summary>
-    public const string Branch = "main";
-
     /// <summary>Prefix of the temporary folder each preview clones into.</summary>
     public const string TempPrefix = "aldt-migrate-";
 
@@ -132,7 +129,7 @@ public sealed class RepositoryMigrationPreviewer
                     .ToList();
                 if (moved.Count > 0)
                 {
-                    var message = $"main has changed in {string.Join(", ", moved)} since the preview. Nothing was created. Preview again to see what would move now.";
+                    var message = $"The default branch has changed in {string.Join(", ", moved)} since the preview. Nothing was created. Preview again to see what would move now.";
                     _queue.MarkFailed(job.Id, message);
                     await _publisher.RecordStoppedAsync(job, commits, message, ct);
                     return;
@@ -226,7 +223,7 @@ public sealed class RepositoryMigrationPreviewer
     }
 
     /// <summary>
-    /// Clones <c>main</c> of <paramref name="repository"/> into <paramref name="dest"/>
+    /// Clones the default branch of <paramref name="repository"/> into <paramref name="dest"/>
     /// without <c>.alpackages</c>. Returns the commit read, or why it could not be.
     /// </summary>
     private async Task<(string? Commit, string? Failure)> CloneAsync(
@@ -238,10 +235,18 @@ public sealed class RepositoryMigrationPreviewer
             return (null, "This repository is switched off in Azure DevOps, so it can't be read. Switch it on there, or leave it out.");
         }
 
-        // Asking for main first turns "no such branch" into its own answer rather
-        // than a clone failure in git's words.
+        // Only the default branch moves, whatever it is called: repositories made
+        // before Azure DevOps switched to main still use master. The new GitHub
+        // repository gets the template's own default branch either way.
+        if (repository.DefaultBranch is not { Length: > 0 } branch)
+        {
+            return (null, "This repository is empty, so there is nothing to move. Leave it out.");
+        }
+
+        // Asking for the branch first turns "no such branch" into its own answer
+        // rather than a clone failure in git's words.
         var probe = await _processes.RunAsync(new ProcessRunRequest(gitPath,
-            ["ls-remote", "--heads", repository.CloneUrl, "refs/heads/" + Branch], Path.GetDirectoryName(dest), env, ProbeTimeout), ct);
+            ["ls-remote", "--heads", repository.CloneUrl, "refs/heads/" + branch], Path.GetDirectoryName(dest), env, ProbeTimeout), ct);
         if (!probe.Succeeded)
         {
             _logger.LogWarning("Migration: could not reach {Repository} (exit {Exit}).", repository.CloneUrl, probe.ExitCode);
@@ -249,12 +254,12 @@ public sealed class RepositoryMigrationPreviewer
         }
         if (string.IsNullOrWhiteSpace(probe.StdOut))
         {
-            return (null, $"This repository has no {Branch} branch. Only {Branch} is moved, so merge the work into it first.");
+            return (null, $"This repository's default branch, {branch}, is gone. Set another default branch in Azure DevOps, then preview again.");
         }
 
         var steps = new (string[] Args, string What)[]
         {
-            (["clone", "--filter=blob:none", "--no-checkout", "--depth", "1", "--single-branch", "--branch", Branch,
+            (["clone", "--filter=blob:none", "--no-checkout", "--depth", "1", "--single-branch", "--branch", branch,
               "--no-tags", "--quiet", repository.CloneUrl, dest], "clone"),
             (["-C", dest, "sparse-checkout", "set", "--no-cone", .. SparsePatterns], "read"),
             (["-C", dest, "checkout", "--quiet"], "read"),

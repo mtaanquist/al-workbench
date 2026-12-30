@@ -37,7 +37,7 @@
           Trail='@([new("Administration", "/admin/administration"), new("Repositories", "/admin/administration/repositories"), new("Migrate repositories")])'>
     <SubtitleContent>
         Move a customer's repositories from an Azure DevOps project into one new GitHub repository.
-        Only the newest commit on main is copied, without history. Nothing in Azure DevOps is changed.
+        Only the newest commit on each repository's default branch is copied, without history. Nothing in Azure DevOps is changed.
     </SubtitleContent>
     <ChildContent>
         <div class="u-stack mig">
@@ -130,10 +130,6 @@
                                                     @if (repo.IsDisabled)
                                                     {
                                                         <span class="u-muted"> · switched off in Azure DevOps</span>
-                                                    }
-                                                    else if (repo.DefaultBranch is not null && repo.DefaultBranch != RepositoryMigrationPreviewer.Branch)
-                                                    {
-                                                        <span class="u-muted"> · needs a main branch to be moved</span>
                                                     }
                                                 </td>
                                                 <td>
@@ -364,7 +360,7 @@
                         <div class="mig__scroll">
                             <table class="data-table">
                                 <thead>
-                                    <tr><th>Repository</th><th>Commit on main</th><th>Status</th></tr>
+                                    <tr><th>Repository</th><th>Commit copied</th><th>Status</th></tr>
                                 </thead>
                                 <tbody>
                                     @foreach (var repo in _preview.Repositories)

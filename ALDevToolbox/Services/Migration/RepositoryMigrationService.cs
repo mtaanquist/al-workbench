@@ -175,7 +175,7 @@ public sealed class RepositoryMigrationService
     /// <summary>
     /// Queues the migration of what the finished preview <paramref name="previewId"/>
     /// read: the same repositories, template and customer. The run reads the
-    /// repositories again and stops if <c>main</c> moved since the preview, so what
+    /// repositories again and stops if a default branch moved since the preview, so what
     /// is created is what the Admin looked at. Everything that would refuse the
     /// creation before it starts (the name, GitHub, a solution of the same name) is
     /// checked here, on the request.

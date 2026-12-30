@@ -16,9 +16,9 @@ namespace ALDevToolbox.Services.Migration;
 /// it. Only ever one that came from an earlier migration whose repository is gone.
 /// </param>
 /// <param name="PinnedCommits">
-/// The commit of <c>main</c> the preview read in each repository, by Azure
-/// DevOps repository id (a name can change in between). A run that finds
-/// <c>main</c> has moved since, or a repository the preview did not read, stops,
+/// The commit of the default branch the preview read in each repository, by
+/// Azure DevOps repository id (a name can change in between). A run that finds
+/// that branch has moved since, or a repository the preview did not read, stops,
 /// so what is pushed is what was previewed.
 /// </param>
 /// <param name="Companions">
@@ -373,7 +373,7 @@ public sealed class RepositoryMigrationPublisher
     /// <summary>
     /// Gives each repository with no extension that the Admin kept a plain
     /// repository of its own (#1827): created beside the main one with the same
-    /// visibility, holding <c>main</c> as it was plus an <c>ARCHIVE.md</c>, in one
+    /// visibility, holding the source's default branch as it was plus an <c>ARCHIVE.md</c>, in one
     /// commit by the same person.
     ///
     /// <para>Nothing else a new repository gets here: no template, solution,
@@ -466,7 +466,7 @@ public sealed class RepositoryMigrationPublisher
         var message = new StringBuilder();
         message.Append("Move ").Append(source.RepositoryName).AppendLine(" from Azure DevOps");
         message.AppendLine();
-        message.Append("From ").Append(job.Project.WebUrl).Append(", main of ").Append(source.RepositoryName);
+        message.Append("From ").Append(job.Project.WebUrl).Append(", the default branch of ").Append(source.RepositoryName);
         if (commits.TryGetValue(source.RepositoryName, out var commit)) message.Append(" at ").Append(commit);
         message.AppendLine(".");
         message.AppendLine();
@@ -745,7 +745,7 @@ public sealed class RepositoryMigrationPublisher
         var message = new StringBuilder();
         message.Append("Move ").Append(job.Target.CustomerName).AppendLine(" from Azure DevOps");
         message.AppendLine();
-        message.Append("From ").Append(job.Project.WebUrl).AppendLine(", main of:");
+        message.Append("From ").Append(job.Project.WebUrl).AppendLine(", the default branch of:");
         foreach (var repository in job.Repositories.Where(r => !notHere.Contains(r.Name)))
         {
             message.Append("- ").Append(repository.Name);

@@ -150,7 +150,7 @@ public sealed class MigrationWorkspaceBuilder
         text.Append("This repository was moved from Azure DevOps on ")
             .Append(movedOn.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))
             .AppendLine(" with AL Workbench.");
-        text.AppendLine("Only the newest commit on main of each repository below was copied, without its history.");
+        text.AppendLine("Only the newest commit on the default branch of each repository below was copied, without its history.");
         text.AppendLine("The full history is still in Azure DevOps.").AppendLine();
         if (project is not null)
         {
