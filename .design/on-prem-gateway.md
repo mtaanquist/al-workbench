@@ -330,14 +330,15 @@ with "Not allowed by the customer's gateway settings".
 | `licence` | Import a licence file |
 | `scripts` | Run the before and after scripts named for its database |
 
-Three per-tier settings narrow what `publish` may publish, and are not permissions in `allow`
-because they qualify one rather than grant one:
+Three per-tier settings narrow what `publish` may publish, and `change_settings` names what may be
+changed; none is a permission in `allow`, because they qualify one rather than grant one:
 
 | Setting | Means |
 | --- | --- |
 | `publishers` | Only apps from these publishers, compared ignoring case. Left out: any publisher |
 | `allow_unsigned` | `true` takes apps without a signature (published with `-SkipVerification`). Off unless set |
 | `signers` | Only signatures from these certificates, each a thumbprint (case and spaces ignored) or a subject (case ignored). Left out: any signature Windows calls valid. When set, a signed app from anyone else is refused even where `allow_unsigned = true` |
+| `change_settings` | The server settings AL Workbench may change on the tier, by key (#1796). Needs `server_settings` in `allow` (the change starts from the value it showed), and `service_control` to restart with the change. A key that holds a secret (`GatewayServerSettingSecrets`) is a mistake in the file. Reported with the policy (`changeSettings`); left out, nothing can be changed. See "Changing server settings, as built" |
 | `allow_force_sync` | `true` lets a deployment sync with `ForceSync`, which can delete tables and fields with their data. Off unless set: a ForceSync command is refused by the policy check before its files download, and again by the verb before any cmdlet runs. Reported with the policy (`allowForceSync`) so AL Workbench can hide ForceSync for a tier that does not allow it (#1367) |
 
 `change_hours` (per kind or per tier) limits every permission except `inventory` to a local time window, on top of the
@@ -550,7 +551,8 @@ it could not read them (`unavailable["settings"]`, which a tier that failed outr
 where it shares them) keeps the last copy, or stores an empty list so the page says "not read yet"
 rather than "not shared"; a report without that word clears it, and so does the tier leaving the
 settings file. It shows read only on the environment page's Server settings tab and through
-`get_environment(includeServerSettings)`. Changing settings stays out of scope (#1796);
+`get_environment(includeServerSettings)`. Changing them is the tier's own opt-in, `change_settings`
+("Changing server settings, as built", #1796);
 its tenants (`Get-NAVTenant`; a single-tenant tier gets one tenant, `default`, with no cmdlet
 needed); each tenant's apps (`Get-NAVAppInfo -Tenant`, with `-TenantSpecificProperties` where the
 cmdlet has it, which adds data version and sync state); session counts per tenant
@@ -1758,7 +1760,8 @@ pinned to the screen and the table scrolls inside its own card.
 Restart, stop and start a tier, or restart the whole group, from the environment page. The
 confirmation shows the open sessions across the database's tiers; Production asks again, as online
 Production deliveries do. Manage rights only, audited, and the policy file still decides. Changing
-server configuration (`Set-NAVServerConfiguration`) is out of scope. **Before it sends a
+server configuration (`Set-NAVServerConfiguration`) came later, one listed key at a time
+("Changing server settings, as built", #1796). **Before it sends a
 `restart-group` command, AL Workbench must refuse a group that `RestartGroupPlan.Refusal` refuses
 (`shared_restart`)**: the gateway does not check it ("The restart group, as built").
 
@@ -1876,6 +1879,52 @@ tier and outcome ("MCP parity").
   (deployments and licence imports do not take the per-gateway lock); whether it runs them one
   after the other or both at once.
 
+### Changing server settings, as built (#1796)
+
+**Who and where.** The named user is a consultant who would otherwise remote into the customer's
+server and open the Business Central Server Administration tool to change, say, the SQL command
+timeout. On an on-premises environment's Server settings tab, each setting the customer's IT has
+listed under the tier's `change_settings` gets a **Change...** button, for people who manage the
+Solution. Nothing else changes; a setting that is not listed has no button, and one that holds a
+secret can never be listed (the parser refuses it, and its value is never sent to AL Workbench to
+begin with).
+
+**The dialog** (`ServerSettingChangeDialog`) shows the value as the gateway last read it and asks
+for the new one: one line, at most 1,000 characters, never something that reads as a secret
+(`GatewayServerSettingParameters.Problem`, which the app, the policy check and the verb all apply).
+**Restart the service tier afterwards** is off by default: the change is written to the tier's
+configuration (`Set-NAVServerConfiguration -ApplyTo ConfigFile`) and takes effect at its next
+restart, and restarting signs everyone out. Ticking it needs `service_control` and passes the same
+rules as a single-tier restart (nothing else running on the tier, `shared_restart`). Production asks
+again, as a restart does. The decision recorded here: always the file, never `-ApplyTo Memory` or
+`All`, because which settings Business Central applies while running differs by version, and a
+write that half applied would be harder to explain than "takes effect after a restart".
+
+**Changed since read.** The command carries the value the person saw (`expected`). AL Workbench
+refuses when the tier has been read with another value since the dialog opened; the gateway reads
+the key again just before writing and changes nothing when it differs, saying so. Either way the
+person is told to look again, never that it was changed.
+
+**The command** is `change-server-setting`, one key on one tier, through the same lock, history
+line and audit row as the tier actions (`OnPremisesTierActionService.SendCommandAsync`). The audit
+row carries the key and the old and new value; secrets never reach it because they can never be
+changed. The history line (`ChangeServerSetting`) reads its outcome from the command: "SqlCommandTimeout:
+'00:30:00' to '01:00:00'", and whether it is in effect yet. The verb reads the tier again afterwards,
+so the tab shows the new value at once. Only tiers on the gateway's own computer, as for licences.
+
+**Older gateways.** A gateway that does not know the verb never reports `changeSettings`, and its
+parser refuses the key, so AL Workbench offers no button there; nothing is sent that it cannot run.
+
+**MCP.** No write tool, as for the tier actions: an AI assistant cannot change settings. The
+history tools list the changes with the other service tier actions.
+
+**To verify on real servers:**
+
+- That `Set-NAVServerConfiguration -ApplyTo ConfigFile` exists and behaves the same on BC 14 and
+  current versions, and what it says for a value of the wrong type (a number for a timespan).
+- That a value the inventory read back after the change matches what was written, for settings
+  Business Central normalises (true/True, timespans).
+
 ## MCP parity
 
 - **Reads:** `list_environments`, `get_environment`, `get_solution` and the deployment reads include
@@ -1895,7 +1944,7 @@ tier and outcome ("MCP parity").
 - **No write tools** for licences or tier actions in this milestone, as environment actions are
   web-only today. As built (#1371): `list_environment_history` and `get_environment`'s recent
   history carry the service tier actions (`RestartServiceTier`, `RestartServiceTiers`,
-  `StopServiceTier`, `StartServiceTier`) with the tier in `serviceTier`, `Pending` until the gateway
+  `StopServiceTier`, `StartServiceTier`, and from #1796 `ChangeServerSetting`) with the tier in `serviceTier`, `Pending` until the gateway
   has finished, then `Sent` or `Failed` with the outcome. As built (#1369): `get_environment` carries an on-premises environment's
   `licence` (licensee, serial number, expiry, object ranges and the last upload with its import
   state), and `onPremisesTier` its licensee. As built (#1370): `get_solution_build` carries the build's
@@ -2424,7 +2473,8 @@ stated conservatively as Windows Server 2016, the first with Windows PowerShell 
 
 - Platform (cumulative update) upgrades and database conversion. A different, riskier job.
 - Any verb that runs a script or command line from the server.
-- Changing server configuration keys; company management; user and permission management.
+- Changing server configuration keys beyond the ones customer IT lists in `change_settings` (#1796);
+  company management; user and permission management.
 - C/AL object delivery. Deploy is for AL apps (BC 14 and later, including hybrid). Older NAV servers
   may report inventory only.
 - An MSI installer and gateway self-update.

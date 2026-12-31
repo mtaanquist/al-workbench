@@ -7,6 +7,7 @@ using ALWorkbench.Gateway.Core.Policy;
 using ALWorkbench.Gateway.Core.PowerShell;
 using ALWorkbench.Gateway.Core.PublishInstall;
 using ALWorkbench.Gateway.Core.RestartGroup;
+using ALWorkbench.Gateway.Core.Settings;
 
 namespace ALDevToolbox.Tests.Gateways;
 
@@ -149,6 +150,31 @@ internal sealed class FakeBusinessCentral : IProcessRunner
                 AfterLicenceImport?.Invoke();
             }
             output = [new JsonObject { ["ok"] = LicenceImportError is null, ["error"] = LicenceImportError }];
+        }
+        else if (script == ServerSettingScript.Change.Script)
+        {
+            Runs.Add(("change-server-setting", parameters));
+            var key = parameters["key"]!.GetValue<string>();
+            var expected = parameters["expected"]!.GetValue<string>();
+            var value = parameters["value"]!.GetValue<string>();
+            if (!Settings.TryGetValue(key, out var before))
+            {
+                output = [new JsonObject { ["ok"] = false, ["found"] = false, ["error"] = $"The service tier has no setting called {key}." }];
+            }
+            else if (before != expected)
+            {
+                output = [new JsonObject { ["ok"] = false, ["found"] = true, ["conflict"] = true, ["before"] = before }];
+            }
+            else if (SettingError is { } error)
+            {
+                output = [new JsonObject { ["ok"] = false, ["found"] = true, ["before"] = before, ["error"] = error }];
+            }
+            else
+            {
+                Settings[key] = value;
+                Timeline.Add($"set {key} {value}");
+                output = [new JsonObject { ["ok"] = true, ["found"] = true, ["before"] = before, ["after"] = value }];
+            }
         }
         else
         {
@@ -423,6 +449,12 @@ internal sealed class FakeBusinessCentral : IProcessRunner
 
     /// <summary>Called after a licence import went through, e.g. to change the settings before the restart.</summary>
     public Action? AfterLicenceImport { get; set; }
+
+    /// <summary>The tier's server settings, by key, for <c>change-server-setting</c> (#1796).</summary>
+    public Dictionary<string, string> Settings { get; } = new() { ["SqlCommandTimeout"] = "00:30:00" };
+
+    /// <summary>Makes <c>Set-NAVServerConfiguration</c> fail with this error.</summary>
+    public string? SettingError { get; set; }
 
     /// <summary>App ids by name, for apps not published yet.</summary>
     public Dictionary<string, Guid> AppIds { get; } = [];

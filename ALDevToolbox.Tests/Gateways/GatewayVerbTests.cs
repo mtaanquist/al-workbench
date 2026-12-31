@@ -16,7 +16,7 @@ public sealed class GatewayVerbTests
     {
         GatewayVerbs.All.Should().Equal(
             "refresh-inventory", "publish-install", "restart-group", "restart-instance",
-            "stop-instance", "start-instance", "import-licence");
+            "stop-instance", "start-instance", "import-licence", "change-server-setting");
         foreach (var verb in Enum.GetValues<GatewayVerb>())
         {
             GatewayVerbs.Parse(GatewayVerbs.ToWire(verb)).Should().Be(verb);

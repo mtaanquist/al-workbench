@@ -227,6 +227,44 @@ public sealed class GatewayPolicyParserTests
     }
 
     [Fact]
+    public void Change_settings_is_read_reported_and_dropped_when_read_only()
+    {
+        var policy = Valid("""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "BC140"
+            allow = ["inventory", "server_settings"]
+            change_settings = ["SqlCommandTimeout", "EnableTaskScheduler", "sqlcommandtimeout"]
+            """);
+
+        var tier = policy.Instances.Single();
+        tier.ChangeSettings.Should().Equal("SqlCommandTimeout", "EnableTaskScheduler");
+        tier.AllowsChangeOf("SQLCOMMANDTIMEOUT").Should().BeTrue();
+        tier.AllowsChangeOf("DatabaseName").Should().BeFalse();
+        tier.ToReport().ChangeSettings.Should().Equal("SqlCommandTimeout", "EnableTaskScheduler");
+        policy.ReadOnly().Instances.Single().ChangeSettings.Should().BeEmpty("a file with mistakes changes nothing");
+        Valid("""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "BC140"
+            """).Instances.Single().ToReport().ChangeSettings.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("change_settings = [\"DatabasePassword\"]\nallow = [\"server_settings\"]", "change_settings: DatabasePassword holds a secret, and AL Workbench never changes secrets. Remove it from the list.")]
+    [InlineData("change_settings = [\"Sql Command\"]\nallow = [\"server_settings\"]", "change_settings: \"Sql Command\" is not a server setting's name. Write the key as Business Central spells it, for example \"EnableTaskScheduler\".")]
+    [InlineData("change_settings = [\"SqlCommandTimeout\"]\nallow = [\"inventory\"]", "CRONUS-BC01 / BC140 lists change_settings but does not allow \"server_settings\". Add \"server_settings\" to its allow list, so AL Workbench can show the current values, or remove change_settings.")]
+    public void Change_settings_mistakes_are_named(string lines, string mistake)
+    {
+        Errors($"""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "BC140"
+            {lines}
+            """).Should().ContainSingle().Which.Should().EndWith(mistake);
+    }
+
+    [Fact]
     public void A_file_kept_in_force_read_only_keeps_its_signers()
     {
         var policy = Valid("""

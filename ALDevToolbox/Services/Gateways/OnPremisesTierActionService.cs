@@ -135,6 +135,7 @@ public sealed partial class OnPremisesTierActionService
     [
         GatewayVerb.PublishInstall, GatewayVerb.ImportLicence, GatewayVerb.RestartGroup,
         GatewayVerb.RestartInstance, GatewayVerb.StopInstance, GatewayVerb.StartInstance,
+        GatewayVerb.ChangeServerSetting,
     ];
 
     private readonly AppDbContext _db;
@@ -267,11 +268,28 @@ public sealed partial class OnPremisesTierActionService
     private async Task<int> SendAsync(int orgId, EnvironmentRow env, OnPremisesDeployFacts facts, ServiceTierActionPlan plan,
         ServiceTierAction action, int? bookedRowId, CancellationToken ct)
     {
-        var environmentId = facts.EnvironmentId;
         var (verb, kind, words) = Describe(action);
         // The command names the environment's own tier; for the group the gateway finds the
         // rest in its own settings, never in the command.
         var parameters = new GatewayServiceTierParameters { Machine = facts.Machine!, Instance = facts.InstanceName! }.ToParameters();
+        var id = await SendCommandAsync(orgId, env, facts, verb, kind, words, parameters, plan.Tiers, plan.SolutionName, audit: null, bookedRowId, ct);
+        _logger.LogInformation(
+            "{Action} asked for on environment {EnvironmentId} ({Tier}): {Verb} command queued, history row {ActionId}.",
+            action, facts.EnvironmentId, facts.TierName, GatewayVerbs.ToWire(verb), id);
+        return id;
+    }
+
+    /// <summary>
+    /// The send itself, shared by the tier actions and a settings change (#1796): queues
+    /// <paramref name="verb"/>'s command and writes its history line and audit row together,
+    /// under the gateway's lock, after checking nothing else is working on
+    /// <paramref name="touched"/>. <paramref name="audit"/> adds to the audit row's snapshot.
+    /// </summary>
+    private async Task<int> SendCommandAsync(int orgId, EnvironmentRow env, OnPremisesDeployFacts facts, GatewayVerb verb,
+        UpgradeActionKind kind, string words, JsonObject parameters, IReadOnlyList<string> touched, string solutionName,
+        IReadOnlyDictionary<string, object?>? audit, int? bookedRowId, CancellationToken ct)
+    {
+        var environmentId = facts.EnvironmentId;
         var userId = _orgContext.CurrentUserId;
         var actor = await AuditActor.ResolveAsync(_db, userId, ct);
         var gatewayId = facts.GatewayId!.Value;
@@ -279,8 +297,23 @@ public sealed partial class OnPremisesTierActionService
 
         // The command, the history line and the audit row become visible together: a crash
         // in between leaves none of them, so nothing reaches a server that the page cannot name.
-        long commandId;
+        long commandId = 0;
         OeEnvironmentUpgradeAction row;
+        Dictionary<string, object?> Snapshot()
+        {
+            var snapshot = new Dictionary<string, object?>
+            {
+                ["Action"] = bookedRowId is null ? words : words + " (booked)",
+                ["Project"] = solutionName,
+                ["Name"] = env.Name,
+                ["ServiceTier"] = facts.TierName,
+                ["ServiceTiers"] = touched,
+                ["GatewayCommandId"] = commandId,
+            };
+            foreach (var (key, value) in audit ?? new Dictionary<string, object?>()) snapshot[key] = value;
+            return snapshot;
+        }
+
         await using (var tx = await _db.Database.BeginTransactionAsync(ct))
         {
             try
@@ -289,7 +322,7 @@ public sealed partial class OnPremisesTierActionService
                 // before it committed: two people pressing Restart at once send one restart,
                 // and the second is told what is already running.
                 await LockTierActionsAsync(gatewayId, ct);
-                var busy = Busy(plan.Tiers, await GroupTiersAsync(facts, ct), await PendingAsync(facts, ct));
+                var busy = Busy(touched, await GroupTiersAsync(facts, ct), await PendingAsync(facts, ct));
                 if (busy is not null)
                 {
                     // A booking tells "wait" from "refused" by the key; a person reads the sentence either way.
@@ -358,15 +391,7 @@ public sealed partial class OnPremisesTierActionService
                     EntityId = environmentId,
                     Action = AuditAction.Updated,
                     EntityName = env.Name,
-                    SnapshotJson = JsonSerializer.Serialize(new Dictionary<string, object?>
-                    {
-                        ["Action"] = booked is null ? words : words + " (booked)",
-                        ["Project"] = plan.SolutionName,
-                        ["Name"] = env.Name,
-                        ["ServiceTier"] = facts.TierName,
-                        ["ServiceTiers"] = plan.Tiers,
-                        ["GatewayCommandId"] = commandId,
-                    }, PersistenceJson.Options),
+                    SnapshotJson = JsonSerializer.Serialize(Snapshot(), PersistenceJson.Options),
                 });
                 await _db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
@@ -383,8 +408,8 @@ public sealed partial class OnPremisesTierActionService
         _commands.Wake(gatewayId);
 
         _logger.LogInformation(
-            "{Action} asked for on environment {EnvironmentId} ({Tier}) by user {UserId}: {Verb} command {CommandId} queued, history row {ActionId}.",
-            action, environmentId, facts.TierName, userId, GatewayVerbs.ToWire(verb), commandId, row.Id);
+            "Gateway command {CommandId} ({Verb}) queued for environment {EnvironmentId} by user {UserId}.",
+            commandId, GatewayVerbs.ToWire(verb), environmentId, userId);
         return row.Id;
     }
 
@@ -408,7 +433,7 @@ public sealed partial class OnPremisesTierActionService
         _ => (GatewayVerb.StartInstance, UpgradeActionKind.StartServiceTier, "Start service tier"),
     };
 
-    private sealed record EnvironmentRow(int ProjectId, string Name, int? CreatedBy, string ProjectName);
+    internal sealed record EnvironmentRow(int ProjectId, string Name, int? CreatedBy, string ProjectName);
 
     /// <summary>A command on the gateway that stops, starts or restarts tiers and has not finished.</summary>
     private sealed record PendingCommand(GatewayVerb Verb, GatewayCommandStatus Status, string? Tier);
@@ -593,6 +618,7 @@ public sealed partial class OnPremisesTierActionService
                 GatewayVerb.RestartGroup => "A restart of every service tier on this database",
                 GatewayVerb.StopInstance => $"A stop of {tier}",
                 GatewayVerb.StartInstance => $"A start of {tier}",
+                GatewayVerb.ChangeServerSetting => $"A settings change on {tier}",
                 _ => $"A restart of {tier}",
             };
             var where = command.Status == GatewayCommandStatus.Running ? "is still running" : "is still waiting for the gateway";

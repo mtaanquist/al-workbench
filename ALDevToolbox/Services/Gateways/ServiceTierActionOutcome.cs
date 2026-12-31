@@ -75,7 +75,11 @@ public static class ServiceTierActionOutcome
                 // when it came due) has no command; its own row says how it stands.
                 if (r.GatewayCommandId is null && r.SentAt is null) return r;
                 var command = r.GatewayCommandId is { } id ? commands.GetValueOrDefault(id) : null;
-                return Apply(r, command) with { TierDatabase = DatabaseOf(command, instances) };
+                return Apply(r, command) with
+                {
+                    TierDatabase = DatabaseOf(command, instances),
+                    SettingKey = r.Kind == UpgradeActionKind.ChangeServerSetting ? SettingOf(command?.ParametersJson) : null,
+                };
             })
             .ToList();
     }
@@ -141,6 +145,13 @@ public static class ServiceTierActionOutcome
                 ? $"Restarted {Count(group.Tiers.Count)}: {string.Join(", ", group.Tiers.Select(t => $"{t.Machine} / {t.Instance}"))}."
                 : null;
         }
+        if (kind == UpgradeActionKind.ChangeServerSetting)
+        {
+            var change = GatewayServerSettingResult.FromJson(Parse(resultJson));
+            if (change is null) return null;
+            var restarted = change.Restart is { Done: true } ? " The service tier was restarted, so the change is in effect." : change.Restart is null ? " It takes effect when the service tier restarts." : null;
+            return $"{change.Key}: {Value(change.Before)} to {Value(change.After)}.{restarted}";
+        }
         var result = GatewayServiceTierResult.FromJson(Parse(resultJson));
         var before = result?.Before;
         return kind switch
@@ -174,6 +185,8 @@ public static class ServiceTierActionOutcome
             : GatewayStepText.Cap(failure, 1_000)!;
     }
 
+    private static string Value(string? value) => string.IsNullOrEmpty(value) ? "empty" : $"'{GatewayStepText.Cap(value, 200)}'";
+
     private static string Count(int tiers) => tiers == 1 ? "1 service tier" : $"{tiers} service tiers";
 
     /// <summary>The tier a command names, <c>SERVER / INSTANCE</c>; null when it cannot be read.</summary>
@@ -183,6 +196,14 @@ public static class ServiceTierActionOutcome
         var machine = (parameters[GatewayCommandParameters.Machine] as JsonValue)?.TryGetValue<string>(out var m) == true ? m : null;
         var instance = (parameters[GatewayCommandParameters.Instance] as JsonValue)?.TryGetValue<string>(out var i) == true ? i : null;
         return string.IsNullOrWhiteSpace(machine) || string.IsNullOrWhiteSpace(instance) ? null : $"{machine} / {instance}";
+    }
+
+    /// <summary>The setting a settings change named (#1796), read from its command; null when unreadable.</summary>
+    internal static string? SettingOf(string? parametersJson)
+    {
+        if (Parse(parametersJson) is not { } parameters) return null;
+        return (parameters[GatewayServerSettingParameters.KeyParameter] as JsonValue)?.TryGetValue<string>(out var k) == true
+               && !string.IsNullOrWhiteSpace(k) ? k : null;
     }
 
     private static JsonObject? Parse(string? json)

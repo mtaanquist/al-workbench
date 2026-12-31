@@ -1,0 +1,6 @@
+/* The server setting change dialog (#1796). The warning matches the service tier action dialog's. */
+.setting-dialog { min-width: 0; display: grid; gap: var(--space-3); }
+.setting-dialog__now { margin: 0; display: grid; gap: var(--space-1); }
+.setting-dialog__now dt { font-size: var(--text-sm); font-weight: 500; }
+.setting-dialog__now dd { margin: 0; font-family: var(--font-mono); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.setting-dialog ::deep .setting-dialog__alert { margin: 0; }

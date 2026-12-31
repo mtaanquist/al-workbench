@@ -173,6 +173,163 @@ public sealed class OnPremisesTierActionServiceTests : IDisposable
         await RequestAsync(ServiceTierAction.Stop);
     }
 
+    // ---------------------------------------------------------------- changing a server setting (#1796)
+
+    private static readonly string[] SettingsAllow = ["inventory", "server_settings", "restart", "service_control"];
+
+    /// <summary>BC01's settings as the gateway last read them.</summary>
+    private async Task SetStoredSettingsAsync(params GatewayServerSetting[] settings)
+    {
+        await using var ctx = _db.NewContext();
+        await ctx.GatewayInstances.Where(i => i.Id == _bc01).ExecuteUpdateAsync(s => s
+            .SetProperty(i => i.ServerSettingsJson, JsonSerializer.Serialize(settings.ToList())));
+    }
+
+    private async Task<int> ChangeAsync(string key = "SqlCommandTimeout", string expected = "00:30:00", string value = "01:00:00", bool restart = false)
+    {
+        await using var ctx = _db.NewContext();
+        return await Service(ctx).RequestSettingChangeAsync(_environmentId, key, expected, value, restart);
+    }
+
+    private async Task<PlanValidationException> ChangeRefusedAsync(string key = "SqlCommandTimeout", string expected = "00:30:00", string value = "01:00:00", bool restart = false)
+    {
+        var act = () => ChangeAsync(key, expected, value, restart);
+        var refused = await act.Should().ThrowAsync<PlanValidationException>();
+        await NothingSentAsync();
+        return refused.Which;
+    }
+
+    private async Task SetUpSettingsAsync(string[]? allow = null)
+    {
+        await SetPolicyAsync(bc01Allow: allow ?? SettingsAllow, bc01ChangeSettings: ["SqlCommandTimeout"]);
+        await SetStoredSettingsAsync(
+            new GatewayServerSetting { Key = "SqlCommandTimeout", Value = "00:30:00" },
+            new GatewayServerSetting { Key = "DatabaseName", Value = "CRONUS" },
+            new GatewayServerSetting { Key = "ProtectedDatabasePassword", Withheld = true });
+    }
+
+    [Fact]
+    public async Task A_setting_change_queues_its_command_and_audits_the_old_and_new_value()
+    {
+        await SetUpSettingsAsync();
+
+        var id = await ChangeAsync(restart: true);
+
+        await using var ctx = _db.NewContext();
+        var command = await ctx.GatewayCommands.AsNoTracking().SingleAsync();
+        command.Verb.Should().Be(GatewayVerb.ChangeServerSetting);
+        var parameters = GatewayServerSettingParameters.From(JsonNode.Parse(command.ParametersJson)!.AsObject(), out var problem);
+        problem.Should().BeNull();
+        parameters.Should().Be(new GatewayServerSettingParameters
+        {
+            Machine = "CRONUS-BC01", Instance = "BC250", Key = "SqlCommandTimeout", Expected = "00:30:00", Value = "01:00:00", Restart = true,
+        });
+        var row = await ctx.OeEnvironmentUpgradeActions.AsNoTracking().SingleAsync();
+        row.Id.Should().Be(id);
+        row.Kind.Should().Be(UpgradeActionKind.ChangeServerSetting);
+        var snapshot = JsonNode.Parse((await ctx.AuditLog.AsNoTracking().SingleAsync(a => a.EntityType == AuditEntityType.ProjectEnvironment)).SnapshotJson!)!.AsObject();
+        snapshot["Setting"]!.GetValue<string>().Should().Be("SqlCommandTimeout");
+        snapshot["OldValue"]!.GetValue<string>().Should().Be("00:30:00");
+        snapshot["NewValue"]!.GetValue<string>().Should().Be("01:00:00");
+        snapshot["Restart"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_view_lists_what_may_be_changed_and_whether_it_reaches_production()
+    {
+        await SetUpSettingsAsync();
+
+        await using var ctx = _db.NewContext();
+        var view = await Service(ctx).GetSettingChangeViewAsync(_environmentId);
+
+        view!.CanManage.Should().BeTrue();
+        view.Changeable.Should().BeEquivalentTo(["SqlCommandTimeout"]);
+        view.Unavailable.Should().BeNull();
+        view.RestartUnavailable.Should().BeNull();
+        view.IsProduction.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Without_server_settings_shared_nothing_is_changeable()
+    {
+        await SetUpSettingsAsync(allow: ["inventory", "service_control"]);
+
+        await using (var ctx = _db.NewContext())
+        {
+            (await Service(ctx).GetSettingChangeViewAsync(_environmentId))!.Changeable.Should().BeEmpty();
+        }
+        (await ChangeRefusedAsync()).Errors["environment"].Should().Contain("is not one of the settings AL Workbench may change");
+    }
+
+    [Fact]
+    public async Task A_setting_the_customer_did_not_list_is_refused()
+    {
+        await SetUpSettingsAsync();
+
+        (await ChangeRefusedAsync(key: "DatabaseName", expected: "CRONUS", value: "CRONUS2")).Errors["environment"]
+            .Should().Be($"{OnPremisesDeployFacts.NotAllowed}: DatabaseName is not one of the settings AL Workbench may change on CRONUS-BC01 / BC250. Ask the customer's IT to add it.");
+    }
+
+    [Fact]
+    public async Task A_value_read_again_since_the_form_opened_is_refused()
+    {
+        await SetUpSettingsAsync();
+
+        (await ChangeRefusedAsync(expected: "00:10:00")).Errors["expected"]
+            .Should().Be("SqlCommandTimeout has been read again since you opened this, and is now '00:30:00'. Look at the value again, then try again.");
+    }
+
+    [Theory]
+    [InlineData("00:30:00", "That is the value it already has.")]
+    [InlineData("two\nlines", "The value must be one line of text.")]
+    [InlineData("Server=x;Password=hunter2", "The value looks like it holds a password or a key, and AL Workbench never sends secrets to a service tier.")]
+    public async Task A_value_that_cannot_be_set_is_refused_by_the_field(string value, string message)
+    {
+        await SetUpSettingsAsync();
+
+        (await ChangeRefusedAsync(value: value)).Errors["value"].Should().Be(message);
+    }
+
+    [Fact]
+    public async Task A_restart_needs_service_control_but_the_change_alone_does_not()
+    {
+        await SetUpSettingsAsync(allow: ["inventory", "server_settings"]);
+
+        (await ChangeRefusedAsync(restart: true)).Errors["restart"].Should().Contain("may not be stopped, started or restarted");
+        await ChangeAsync(restart: false);
+    }
+
+    [Fact]
+    public async Task Someone_who_cannot_manage_the_solution_cannot_change_a_setting()
+    {
+        await SetUpSettingsAsync();
+        await SetVisibilityAsync(ProjectVisibility.ReadOnly);
+        ActAs(_stranger);
+
+        var act = () => ChangeAsync();
+
+        await act.Should().ThrowAsync<ProjectAccessDeniedException>();
+        await NothingSentAsync();
+    }
+
+    [Fact]
+    public async Task The_history_reads_how_the_change_went_from_its_command()
+    {
+        await SetUpSettingsAsync();
+        await ChangeAsync();
+        await FinishCommandAsync(GatewayCommandStatus.Succeeded, null,
+            new GatewayServerSettingResult { Key = "SqlCommandTimeout", Before = "00:30:00", After = "01:00:00", Changed = true }.ToJson());
+
+        await using var ctx = _db.NewContext();
+        var row = (await new UpgradeActionService(ctx, _db.OrgContext, new ProjectAccess(ctx, _db.OrgContext), null!, _clock,
+                NullLogger<UpgradeActionService>.Instance)
+            .ListEnvironmentActivityAsync(_projectId, _environmentId)).Single();
+        row.Status.Should().Be(UpgradeActionStatus.Sent);
+        row.TierName.Should().Be("CRONUS-BC01 / BC250");
+        row.SettingKey.Should().Be("SqlCommandTimeout", "the history names the setting, so two changes can be told apart");
+        row.Outcome.Should().Be("SqlCommandTimeout: '00:30:00' to '01:00:00'. It takes effect when the service tier restarts.");
+    }
+
     // ---------------------------------------------------------------- shared_restart
 
     [Fact]
@@ -879,7 +1036,8 @@ public sealed class OnPremisesTierActionServiceTests : IDisposable
 
     /// <summary>The customer's settings: one database published on BC01 that restarts BC01 and BC02.</summary>
     private async Task SetPolicyAsync(string[]? bc01Allow = null, string[]? bc02Allow = null, bool shared = false,
-        string bc01Environment = "production", string bc02Environment = "production", string? changeHours = null, string? timeZone = null)
+        string bc01Environment = "production", string bc02Environment = "production", string? changeHours = null, string? timeZone = null,
+        string[]? bc01ChangeSettings = null)
     {
         var policy = new GatewayPolicyReport
         {
@@ -892,6 +1050,7 @@ public sealed class OnPremisesTierActionServiceTests : IDisposable
                     Machine = "CRONUS-BC01", Name = "BC250", Environment = bc01Environment,
                     Allow = bc01Allow ?? ["inventory", "publish", "restart", "service_control"], Tenants = ["default"],
                     ChangeHours = changeHours,
+                    ChangeSettings = bc01ChangeSettings,
                 },
                 new GatewayPolicyInstance
                 {
