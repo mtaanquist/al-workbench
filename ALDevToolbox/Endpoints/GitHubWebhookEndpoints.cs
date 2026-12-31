@@ -545,7 +545,9 @@ public static class GitHubWebhookEndpoints
                            && DateTimeOffset.TryParse(updated, System.Globalization.CultureInfo.InvariantCulture,
                                System.Globalization.DateTimeStyles.None, out var updatedAt)
                     ? updatedAt
-                    : null);
+                    : null,
+                // Opened or reopened changes how many are open on the Repositories list (#1944).
+                IsOpened: !string.Equals(action, "synchronize", StringComparison.OrdinalIgnoreCase));
         }
         catch (JsonException ex)
         {

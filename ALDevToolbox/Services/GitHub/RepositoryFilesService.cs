@@ -478,6 +478,7 @@ public sealed class RepositoryFilesService
         }
 
         var open = await FindOpenAsync(token, repo, ct);
+        var (openPullRequests, branches) = await CountAsync(token, repo.Owner, repo.Name, ct);
         return new GitHubRepositoryFileCheck
         {
             OrganizationId = RequireOrganizationId(),
@@ -486,9 +487,66 @@ public sealed class RepositoryFilesService
             ChangedPaths = changed,
             PullRequestNumber = open?.Number,
             PullRequestUrl = open?.HtmlUrl,
+            OpenPullRequestCount = openPullRequests,
+            BranchCount = branches,
             TemplateKey = (saved is null ? null : WorkspaceConfigTemplate.Read(saved)?.Trim()) ?? string.Empty,
             CheckedAt = _clock.GetUtcNow().UtcDateTime,
         };
+    }
+
+    /// <summary>
+    /// The open pull requests and branches of a repository, for the Repositories list's
+    /// two count columns (#1944). Either is null when GitHub would not say: a count is
+    /// a convenience, so it never fails the check it rides along with.
+    /// </summary>
+    private async Task<(int? OpenPullRequests, int? Branches)> CountAsync(
+        string token, string owner, string name, CancellationToken ct)
+    {
+        try
+        {
+            var openPullRequests = await _github.CountOpenPullRequestsAsync(token, owner, name, ct);
+            var branches = await _github.CountBranchesAsync(token, owner, name, ct);
+            return (openPullRequests, branches);
+        }
+        catch (Exception ex) when (ex is GitHubApiException or HttpRequestException
+                                   || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            _logger.LogWarning(ex, "Could not count the pull requests and branches of {Owner}/{Repo}.", owner, name);
+            return (null, null);
+        }
+    }
+
+    /// <summary>
+    /// Reads <paramref name="repository"/>'s open pull request and branch counts again and
+    /// stores them on its row, leaving the rest of the row as the last check found it.
+    /// Called from the webhook worker when a delivery says either changed: a pull request
+    /// opened, reopened or closed, or a branch created or deleted (#1944). A repository
+    /// with no row yet is left alone: the next check writes the whole row.
+    ///
+    /// <para>Runs under the organisation that connected the installation with no person
+    /// in scope; nothing is shown to anyone, and the row written is the organisation's own.</para>
+    /// </summary>
+    public async Task RecountAsync(string repository, CancellationToken ct = default)
+    {
+        RequireOrganizationId();
+        var fullName = DependencyDriftService.ToFullName($"https://github.com/{repository}") ?? repository;
+        var key = fullName.ToLowerInvariant();
+        if (!await _db.GitHubRepositoryFileChecks.AsNoTracking().AnyAsync(c => c.Repository == key, ct)) return;
+
+        var status = await _connection.GetStatusAsync(ct);
+        if (status.InstallationId is not { } installationId) return;
+        var token = await _github.GetInstallationTokenAsync(installationId, ct);
+        var parts = fullName.Split('/');
+        var (openPullRequests, branches) = await CountAsync(token, parts[0], parts[1], ct);
+        if (openPullRequests is null && branches is null) return;
+
+        // An update rather than a read-modify-write: a check replacing the row at the
+        // same moment wins, and its counts are as fresh as these.
+        await _db.GitHubRepositoryFileChecks
+            .Where(c => c.Repository == key)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(c => c.OpenPullRequestCount, c => openPullRequests ?? c.OpenPullRequestCount)
+                .SetProperty(c => c.BranchCount, c => branches ?? c.BranchCount), ct);
     }
 
     /// <summary>

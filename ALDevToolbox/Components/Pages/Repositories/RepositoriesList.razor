@@ -126,10 +126,10 @@
         <table class="data-table">
             <thead>
                 <tr>
-                    <th>Repository</th><th>Solution</th><th>Template</th><th>Last build</th><th>BC version</th><th>app.json</th><th>Workspace files</th><th class="data-table__actions">Actions</th>
+                    <th>Repository</th><th class="repos__count-col"><span class="u-sr-only">Open pull requests</span></th><th class="repos__count-col"><span class="u-sr-only">Branches</span></th><th>Solution</th><th>Template</th><th>Last build</th><th>BC version</th><th>app.json</th><th>Workspace files</th><th class="data-table__actions">Actions</th>
                 </tr>
             </thead>
-            <tbody><TableSkeletonRows Columns="8" StateColumn="false" /></tbody>
+            <tbody><TableSkeletonRows Columns="10" StateColumn="false" /></tbody>
         </table>
         <LoadingBlock Text="Loading repositories..." UnderTable="true" />
     </Loading>
@@ -241,6 +241,12 @@
                         </th>
                     }
                     <th scope="col">Repository</th>
+                    <th scope="col" class="u-num repos__count-col" title="Open pull requests">
+                        <Icon Name="git-pull-request" Width="14" Height="14" /><span class="u-sr-only">Open pull requests</span>
+                    </th>
+                    <th scope="col" class="u-num repos__count-col" title="Branches">
+                        <Icon Name="git-branch" Width="14" Height="14" /><span class="u-sr-only">Branches</span>
+                    </th>
                     <th scope="col">Solution</th>
                     <th scope="col">Template</th>
                     <th scope="col" class="repos__build-col">Last build</th>
@@ -289,6 +295,12 @@
                                     </span>
                                 }
                             </span>
+                        </td>
+                        <td class="u-num repos__count-col">
+                            @CountCell(row, row.Files?.OpenPullRequestCount, "pulls", "git-pull-request", "open pull request", "open pull requests")
+                        </td>
+                        <td class="u-num repos__count-col">
+                            @CountCell(row, row.Files?.BranchCount, "branches", "git-branch", "branch", "branches")
                         </td>
                         <td>
                             <a href="@row.SolutionHref">@row.SolutionName</a>
@@ -741,6 +753,27 @@
         else
         {
             <span class="u-muted" title="Not made or migrated with AL Workbench as a workspace">None</span>
+        }
+    };
+
+    /// <summary>
+    /// A glyph and a number linking to that page of the repository on GitHub (#1944),
+    /// or a dash when it is not on GitHub or has not been counted yet.
+    /// </summary>
+    private RenderFragment CountCell(RepositoryListRow row, int? count, string page, string icon, string one, string many) => __builder =>
+    {
+        if (row.FullName is null || count is not { } value)
+        {
+            <span class="u-muted" title="@(row.FullName is null ? "Not on GitHub" : "Not counted yet")">-</span>
+        }
+        else
+        {
+            var label = $"{value}{(value >= GitHubAppClient.MaxCount ? "+" : "")} {(value == 1 ? one : many)}";
+            <a class="repos__count @(value == 0 ? "u-muted" : "")" href="@($"{row.HtmlUrl}/{page}")" target="_blank" rel="noopener"
+               title="@label" aria-label="@($"{label} on {row.Repository}")">
+                <Icon Name="@icon" Width="13" Height="13" />
+                <span>@value@(value >= GitHubAppClient.MaxCount ? "+" : "")</span>
+            </a>
         }
     };
 

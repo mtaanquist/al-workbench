@@ -18,6 +18,8 @@ internal sealed class GitHubRepositoryFileCheckConfiguration : IEntityTypeConfig
         entity.Property(e => e.PullRequestNumber).HasColumnName("pull_request_number");
         entity.Property(e => e.PullRequestUrl).HasColumnName("pull_request_url").HasMaxLength(500);
         entity.Property(e => e.TemplateKey).HasColumnName("template_key");
+        entity.Property(e => e.OpenPullRequestCount).HasColumnName("open_pull_request_count");
+        entity.Property(e => e.BranchCount).HasColumnName("branch_count");
         entity.Property(e => e.CheckedAt).HasColumnName("checked_at").IsRequired();
 
         entity.HasOne(e => e.Organization)

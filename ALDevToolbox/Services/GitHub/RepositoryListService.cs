@@ -29,13 +29,17 @@ public sealed record RepositoryListPullRequest(int Number, string HtmlUrl);
 /// <param name="TemplateName">
 /// That template's name, or the key when the organisation has no template by it (any more).
 /// </param>
+/// <param name="OpenPullRequestCount">How many pull requests are open on it, when known (#1944).</param>
+/// <param name="BranchCount">How many branches it has, when known.</param>
 public sealed record RepositoryListFiles(
     IReadOnlyList<string> Missing,
     IReadOnlyList<string> Changed,
     RepositoryListPullRequest? PullRequest,
     DateTime CheckedAt,
     string? TemplateKey = null,
-    string? TemplateName = null)
+    string? TemplateName = null,
+    int? OpenPullRequestCount = null,
+    int? BranchCount = null)
 {
     /// <summary>How many files an update pull request would write.</summary>
     public int Count => Missing.Count + Changed.Count;
@@ -275,7 +279,9 @@ public sealed class RepositoryListService
                         files.TemplateKey,
                         files.TemplateKey is { Length: > 0 } templateKey
                             ? templateNames.GetValueOrDefault(templateKey, templateKey)
-                            : null)
+                            : null,
+                        files.OpenPullRequestCount,
+                        files.BranchCount)
                     : null,
                 offers));
         }
