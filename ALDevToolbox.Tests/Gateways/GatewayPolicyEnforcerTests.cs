@@ -25,7 +25,8 @@ public sealed class GatewayPolicyEnforcerTests
         machine = "CRONUS-BC01"
         name = "BC140"
         environment = "test"
-        allow = ["inventory", "publish", "unpublish", "restart", "service_control", "licence", "scripts"]
+        allow = ["inventory", "server_settings", "publish", "unpublish", "restart", "service_control", "licence", "scripts"]
+        change_settings = ["SqlCommandTimeout"]
         tenants = ["default", "cronus"]
         publishers = ["CRONUS Partner"]
         allow_unsigned = true
@@ -76,6 +77,7 @@ public sealed class GatewayPolicyEnforcerTests
         if (machine is not null) parameters[GatewayCommandParameters.Machine] = machine;
         if (instance is not null) parameters[GatewayCommandParameters.Instance] = instance;
         if (verb == GatewayVerb.PublishInstall) parameters[GatewayCommandParameters.Apps] = Apps(("CRONUS Partner", null));
+        if (verb == GatewayVerb.ChangeServerSetting) Setting("SqlCommandTimeout", restart: false)(parameters);
         more?.Invoke(parameters);
         files ??= parameters[GatewayCommandParameters.Apps] is JsonArray apps
             ? apps.Select(a => (a as JsonObject)?[GatewayCommandParameters.AppFile]?.GetValue<string>()).OfType<string>().ToArray()
@@ -90,6 +92,15 @@ public sealed class GatewayPolicyEnforcerTests
             Files = files.Select((name, i) => new GatewayCommandFileMessage { Id = i + 1, Name = name, Sha256 = new string('0', 64), Size = 1 }).ToList(),
         };
     }
+
+    /// <summary>A <c>change-server-setting</c>'s key, values and restart flag.</summary>
+    private static Action<JsonObject> Setting(string key, bool restart) => p =>
+    {
+        p[GatewayServerSettingParameters.KeyParameter] = key;
+        p[GatewayServerSettingParameters.ExpectedParameter] = "00:30:00";
+        p[GatewayServerSettingParameters.ValueParameter] = "01:00:00";
+        p[GatewayServerSettingParameters.RestartParameter] = restart;
+    };
 
     private static PolicyDecision Check(GatewayCommandMessage command, DateTimeOffset? at = null, GatewayPolicy? policy = null)
     {
@@ -216,6 +227,7 @@ public sealed class GatewayPolicyEnforcerTests
     [InlineData(GatewayVerb.StopInstance, "service_control")]
     [InlineData(GatewayVerb.StartInstance, "service_control")]
     [InlineData(GatewayVerb.RestartGroup, "service_control")]
+    [InlineData(GatewayVerb.ChangeServerSetting, "server_settings")]
     public void Each_verb_is_refused_without_its_permission(GatewayVerb verb, string permission)
     {
         var policy = GatewayPolicyParser.Parse("""
@@ -239,6 +251,39 @@ public sealed class GatewayPolicyEnforcerTests
             Check(Command(verb, "CRONUS-BC01", "BC140", more: WithApps(("CRONUS Partner", null))))
                 .Should().Be(PolicyDecision.Allow, verb.ToString());
         }
+    }
+
+    [Fact]
+    public void Changing_a_setting_needs_it_listed_and_service_control_to_restart()
+    {
+        var policy = GatewayPolicyParser.Parse("""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "BC140"
+            environment = "test"
+            allow = ["inventory", "server_settings"]
+            change_settings = ["SqlCommandTimeout"]
+            """, "CRONUS-BC01").Policy!;
+
+        Check(Command(GatewayVerb.ChangeServerSetting, "CRONUS-BC01", "BC140", more: Setting("sqlcommandtimeout", restart: false)), policy: policy)
+            .Allowed.Should().BeTrue("Business Central's keys ignore case");
+        Check(Command(GatewayVerb.ChangeServerSetting, "CRONUS-BC01", "BC140", more: Setting("EnableTaskScheduler", restart: false)), policy: policy)
+            .Reason.Should().Be("Not allowed by the customer's gateway settings: CRONUS-BC01 / BC140 does not list EnableTaskScheduler under change_settings.");
+        Check(Command(GatewayVerb.ChangeServerSetting, "CRONUS-BC01", "BC140", more: Setting("SqlCommandTimeout", restart: true)), policy: policy)
+            .Reason.Should().Be("Not allowed by the customer's gateway settings: CRONUS-BC01 / BC140 does not allow 'service_control'.");
+    }
+
+    [Fact]
+    public void A_setting_change_is_refused_when_it_reaches_for_a_secret_or_reads_badly()
+    {
+        Check(Command(GatewayVerb.ChangeServerSetting, "CRONUS-BC01", "BC140", more: Setting("DatabasePassword", restart: false)))
+            .Reason.Should().Be("DatabasePassword holds a secret, and AL Workbench never changes secrets.");
+        Check(Command(GatewayVerb.ChangeServerSetting, "CRONUS-BC01", "BC140", more: p => p[GatewayServerSettingParameters.ValueParameter] = "Server=x;Password=hunter2"))
+            .Reason.Should().Contain("never sends secrets");
+        Check(Command(GatewayVerb.ChangeServerSetting, "CRONUS-BC01", "BC140", more: p => p.Remove(GatewayServerSettingParameters.ExpectedParameter)))
+            .Reason.Should().Be("The command's 'expected' is missing or is not text.");
+        Check(Command(GatewayVerb.ChangeServerSetting, "CRONUS-BC01", "BC140", more: p => p[GatewayServerSettingParameters.ValueParameter] = "two\nlines"))
+            .Reason.Should().Be("The value must be one line of text.");
     }
 
     [Fact]

@@ -215,6 +215,17 @@
                                 </div>
                             }
 
+                            @if (tier.Allow.Contains(GatewaySettingsBuilder.ServerSettings))
+                            {
+                                <div class="field">
+                                    <label class="field__label" for="@($"gws-{index}-change-settings")">Server settings consultants may change</label>
+                                    <textarea class="textarea" id="@($"gws-{index}-change-settings")" rows="2" placeholder="@("e.g. SqlCommandTimeout\nMaxConcurrentCalls")"
+                                              @bind="tier.ChangeSettings" @bind:event="oninput" @bind:after="Changed"></textarea>
+                                    <span class="field__hint">One setting name per line, spelled as on the environment's Server settings tab. Leave empty to keep all settings read only.</span>
+                                    <FieldError Field="@($"{at}.changeSettings")" Errors="_errors" />
+                                </div>
+                            }
+
                             <details class="gws-more">
                                 <summary>More</summary>
                                 <div class="field">

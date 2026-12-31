@@ -135,6 +135,7 @@
                 - import any licence;<br />
                 - stop and restart the tiers that allow it;<br />
                 - delete tables and fields with their data, where <code>allow_force_sync = true</code>;<br />
+                - change the server settings named in <code>change_settings</code>;<br />
                 - remove apps' previous versions, where <code>unpublish</code> is allowed;<br />
                 - restart tiers shared with other customers, ignoring <code>shared_restart</code>;<br />
                 - claim that a person, not an AI assistant, started a request;<br />
@@ -540,7 +541,8 @@ ALWorkbench.Gateway init</pre>
         are removed, and <code>scripts</code> when the database names a script. A licence import
         needs <code>licence</code> on the publishing tier and <code>restart</code> on every tier of
         the group. A restart, stop or start from AL Workbench needs <code>service_control</code> on
-        every tier it touches.
+        every tier it touches. Changing a server setting needs <code>server_settings</code> and the
+        setting listed in the tier's <code>change_settings</code>.
     </p>
 
     <h3 id="gs-defaults">Defaults per kind of environment</h3>
@@ -606,12 +608,13 @@ ALWorkbench.Gateway init</pre>
             <tr><td><code>allow_unsigned</code></td><td><code>true</code> to accept apps that are not signed. Left out: <code>false</code>. Apps your partner builds in AL Workbench are not signed today, so deploying them needs this.</td></tr>
             <tr><td><code>signers</code></td><td>Only accept signatures from these certificates, each a thumbprint or the certificate's full subject exactly as Windows shows it, such as <code>"CN=CRONUS Partner A/S, O=CRONUS Partner A/S, C=DK"</code>. Left out: any signature Windows calls valid. When set, a signed app from anyone else is refused, even with <code>allow_unsigned = true</code>.</td></tr>
             <tr><td><code>allow_force_sync</code></td><td><code>true</code> lets a deployment synchronise with ForceSync, which can delete tables and fields with their data. Left out: <code>false</code>, and only the normal synchronisation is allowed.</td></tr>
+            <tr><td><code>change_settings</code></td><td>The server settings consultants may change from AL Workbench, by name as Get-NAVServerConfiguration lists them, for example <code>["SqlCommandTimeout", "EnableTaskScheduler"]</code>. Needs <code>server_settings</code> in <code>allow</code>, and <code>service_control</code> too if they should be able to restart the tier with the change. Settings that hold passwords, keys or connection strings cannot be listed. A change is written to the tier's configuration and takes effect when the tier restarts. Left out: nothing can be changed.</td></tr>
             <tr><td><code>scope</code></td><td><code>tenant</code> publishes an app for one tenant only; <code>global</code> publishes it for the whole server. Left out: <code>tenant</code>.</td></tr>
             <tr><td><code>powershell</code></td><td><code>"5.1"</code> or <code>"7"</code>, with the quotes, to choose the PowerShell for this tier's administration module. Left out: the gateway chooses from the tier's version.</td></tr>
         </tbody>
     </table>
     <p class="prose__cap">
-        <code>tenants</code>, <code>publishers</code> and <code>signers</code> may not be empty lists:
+        <code>tenants</code>, <code>publishers</code>, <code>signers</code> and <code>change_settings</code> may not be empty lists:
         leave the line out instead. Requiring signed apps relies on Windows checking an app's
         signature through a component Business Central installs. That has not yet been tried on
         every Business Central version; where Windows cannot check it, the app is refused, never

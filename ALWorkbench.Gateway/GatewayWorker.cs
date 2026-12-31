@@ -8,6 +8,7 @@ using ALWorkbench.Gateway.Core.Policy;
 using ALWorkbench.Gateway.Core.PowerShell;
 using ALWorkbench.Gateway.Core.PublishInstall;
 using ALWorkbench.Gateway.Core.RestartGroup;
+using ALWorkbench.Gateway.Core.Settings;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -83,6 +84,8 @@ internal sealed class GatewayWorker : BackgroundService
             [ALWorkbench.Gateway.Contracts.GatewayVerb.RestartInstance] = new ServiceTierVerb(policy, restarts),
             [ALWorkbench.Gateway.Contracts.GatewayVerb.StopInstance] = new ServiceTierVerb(policy, restarts),
             [ALWorkbench.Gateway.Contracts.GatewayVerb.StartInstance] = new ServiceTierVerb(policy, restarts),
+            // Change one server setting from the environment page's Server settings tab (#1796).
+            [ALWorkbench.Gateway.Contracts.GatewayVerb.ChangeServerSetting] = new ChangeServerSettingVerb(policy, powerShell, locator, Environment.MachineName, restarts),
         });
         var runner = new GatewayRunner(
             http,

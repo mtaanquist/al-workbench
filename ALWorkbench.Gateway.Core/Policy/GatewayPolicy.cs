@@ -56,6 +56,15 @@ public sealed record EffectiveInstance(
     public bool AllowForceSync { get; init; }
 
     /// <summary>
+    /// <c>change_settings</c>: the server settings AL Workbench may change on this tier, by
+    /// Business Central's key (#1796). Empty unless customer IT lists them; never a secret.
+    /// </summary>
+    public IReadOnlyList<string> ChangeSettings { get; init; } = [];
+
+    /// <summary>Whether <paramref name="key"/> is listed in <see cref="ChangeSettings"/>, ignoring case as Business Central does.</summary>
+    public bool AllowsChangeOf(string key) => ChangeSettings.Contains(key.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Whether a signature by this certificate is accepted: any when <see cref="Signers"/>
     /// is null; otherwise its thumbprint (ignoring case and spaces) or its subject (ignoring
     /// case) must be listed.
@@ -81,6 +90,7 @@ public sealed record EffectiveInstance(
         AllowUnsigned = AllowUnsigned,
         Signers = Signers,
         AllowForceSync = AllowForceSync,
+        ChangeSettings = ChangeSettings.Count == 0 ? null : ChangeSettings,
         Scope = PolicyWords.Scopes[Scope],
         PowerShell = PowerShell is { } edition ? PolicyWords.PowerShellEditions[edition] : null,
     };
@@ -172,6 +182,7 @@ public sealed class GatewayPolicy
         Instances.Select(i => i with
         {
             Allow = i.Allows(PolicyPermission.Inventory) ? new HashSet<PolicyPermission> { PolicyPermission.Inventory } : new HashSet<PolicyPermission>(),
+            ChangeSettings = [],
         }).ToList(),
         Databases,
         Machines) { ReportMetrics = ReportMetrics };

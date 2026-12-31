@@ -179,6 +179,32 @@ public sealed class GatewaySettingsBuilderTests
     }
 
     [Fact]
+    public void Changeable_settings_round_trip_and_are_checked_as_the_gateway_checks_them()
+    {
+        var report = Report("""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "BC250"
+            allow = ["inventory", "server_settings"]
+            change_settings = ["SqlCommandTimeout", "EnableTaskScheduler"]
+            """);
+
+        var draft = GatewaySettingsBuilder.FromReport(Local, report, []);
+        draft.Tiers[0].ChangeSettings.Should().Be("SqlCommandTimeout\nEnableTaskScheduler");
+        Json(Report(GatewaySettingsBuilder.Write(draft))).Should().Be(Json(report));
+
+        draft.Tiers[0].ChangeSettings = "DatabasePassword";
+        GatewaySettingsBuilder.Validate(draft)["tiers[0].changeSettings"].Should().Be("DatabasePassword holds a secret, and AL Workbench never changes secrets.");
+        draft.Tiers[0].ChangeSettings = "Sql Command Timeout";
+        GatewaySettingsBuilder.Validate(draft)["tiers[0].changeSettings"].Should().Contain("is not a setting's name");
+
+        // Without server_settings the list is not written, so the file never asks for what the gateway refuses.
+        draft.Tiers[0].Allow.Remove(GatewaySettingsBuilder.ServerSettings);
+        GatewaySettingsBuilder.Validate(draft).Should().BeEmpty();
+        GatewaySettingsBuilder.Write(draft).Should().NotContain("change_settings");
+    }
+
+    [Fact]
     public void An_empty_form_asks_for_a_tier()
     {
         GatewaySettingsBuilder.Validate(new GatewaySettingsDraft { GatewayMachine = Local })

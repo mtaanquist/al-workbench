@@ -348,6 +348,7 @@ public sealed class GatewayCommandService
     [
         GatewayVerb.PublishInstall, GatewayVerb.ImportLicence, GatewayVerb.RestartGroup,
         GatewayVerb.RestartInstance, GatewayVerb.StopInstance, GatewayVerb.StartInstance,
+        GatewayVerb.ChangeServerSetting,
     ];
 
     /// <summary>
