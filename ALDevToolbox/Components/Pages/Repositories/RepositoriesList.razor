@@ -881,11 +881,11 @@
         }
         else
         {
-            var label = $"{value}{(value >= GitHubAppClient.MaxCount ? "+" : "")} {(value == 1 ? one : many)}";
+            var label = $"{value} {(value == 1 ? one : many)}";
             <a class="@CountClass(count.GetValueOrDefault())" href="@($"{row.HtmlUrl}/{page}")" target="_blank" rel="noopener"
                title="@label" aria-label="@($"{label} on {row.Repository}")">
                 <Icon Name="@icon" Width="13" Height="13" />
-                <span>@value@(value >= GitHubAppClient.MaxCount ? "+" : "")</span>
+                <span>@value</span>
             </a>
         }
     };

@@ -751,6 +751,46 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         check.BranchCount.Should().Be(9);
     }
 
+    [Fact]
+    public async Task A_count_is_read_from_the_last_page_GitHub_names_in_one_call()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = RepositoryApi()
+            .OnWithHeaders(HttpMethod.Get, $"/repos/{Repo}/pulls", request => IsCount(request)
+                ? (HttpStatusCode.OK, "[{\"number\":4}]",
+                [
+                    ("Link", "<https://api.github.com/repositories/1/pulls?state=open&per_page=1&page=2>; rel=\"next\", "
+                             + "<https://api.github.com/repositories/1/pulls?state=open&per_page=1&page=2345>; rel=\"last\""),
+                ])
+                : (HttpStatusCode.OK, "[]", []))
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.OK, "[{\"name\":\"main\"}]");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckRepositoryAsync(Repo)).Should().Be(RepositoryCheckOutcome.Checked);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.OpenPullRequestCount.Should().Be(2345, "no cap: the last page's number is the count");
+        check.BranchCount.Should().Be(1, "a single page carries no Link header, so its body is the count");
+        api.Calls.Where(c => c.Contains("/pulls?") && !c.Contains("head=")).Should().ContainSingle()
+            .Which.Should().Contain("per_page=1");
+        api.Calls.Where(c => c.Contains("/branches")).Should().ContainSingle()
+            .Which.Should().Contain("per_page=1");
+    }
+
+    [Theory]
+    [InlineData("<https://api.github.com/repositories/1/branches?per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/1/branches?per_page=1&page=17>; rel=\"last\"", 17)]
+    [InlineData("<https://api.github.com/repositories/1/pulls?page=3&state=open&per_page=1>; rel=\"last\"", 3)]
+    [InlineData("<https://api.github.com/repositories/1/pulls?per_page=1&page=1>; rel=\"prev\", <https://api.github.com/repositories/1/pulls?per_page=1&page=1>; rel=\"first\"", null)]
+    [InlineData("<https://api.github.com/repositories/1/pulls?per_page=1>; rel=\"last\"", null)]
+    [InlineData("", null)]
+    public void The_last_page_is_read_from_the_link_header(string header, int? expected)
+    {
+        GitHubAppClient.LastPage(header).Should().Be(expected);
+    }
+
     /// <summary>The open pull request count, as against the search for the workbench's own branch.</summary>
     private static bool IsCount(HttpRequestMessage request) =>
         !(request.RequestUri?.Query.Contains("head=", StringComparison.Ordinal) ?? false);

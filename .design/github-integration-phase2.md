@@ -1401,7 +1401,9 @@ than `/solutions/repositories`, which `/solutions/{slug}` would have claimed.
   (`open_pull_request_count`, `branch_count`), read with every check of it, and recounted
   by the webhook worker when a pull request opens, reopens or closes, or a branch is
   created or deleted. A count GitHub refuses leaves the check standing with that count
-  unknown. Counting stops at 1,000 and shows "1000+". A pull request from a non-member's
+  unknown. Each count is one call asking for one item a page: the `rel="last"` link's page
+  number is the count, and with no `Link` header the body's length (0 or 1) is, so there is
+  no cap. A pull request from a non-member's
   fork is not delivered to the worker when it opens, so it is counted at the next check;
   a whole-organisation check can write back counts it read before a recount, until the
   next delivery or check.
