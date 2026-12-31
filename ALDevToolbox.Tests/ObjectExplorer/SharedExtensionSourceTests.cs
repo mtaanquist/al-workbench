@@ -86,6 +86,7 @@ public sealed class SharedExtensionSourceTests : IDisposable
     [InlineData("src/Profiles", "CRONUS Profiles", "Profiles")]
     [InlineData("", "CRONUS Profiles", "CRONUSProfiles")]
     [InlineData("App", "CRONUS Profiles", "CRONUSProfiles")]
+    [InlineData("", "---", "SharedExtension")]
     public void The_copy_is_named_after_its_folder_or_else_its_app(string folder, string appName, string expected) =>
         SharedExtensionSource.FolderName(folder, appName).Should().Be(expected);
 }

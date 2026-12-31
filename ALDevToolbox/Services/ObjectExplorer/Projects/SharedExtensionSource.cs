@@ -49,9 +49,15 @@ public static class SharedExtensionSource
         return string.IsNullOrWhiteSpace(last) || GenericFolderNames.Contains(last) ? AppFolderName(appName) : last;
     }
 
-    /// <summary>The app's name in PascalCase, the folder name a copy falls back to.</summary>
-    public static string AppFolderName(string appName) =>
-        Generation.CustomerNaming.Apply(appName, Domain.ValueObjects.NamingStyle.PascalCase);
+    /// <summary>
+    /// The app's name in PascalCase, the folder name a copy falls back to. A name with no
+    /// letters or digits gives a fixed name, so the copy never lands in the workspace root.
+    /// </summary>
+    public static string AppFolderName(string appName)
+    {
+        var name = Generation.CustomerNaming.Apply(appName, Domain.ValueObjects.NamingStyle.PascalCase);
+        return string.IsNullOrEmpty(name) ? "SharedExtension" : name;
+    }
 
     /// <summary>
     /// Zips <paramref name="appDir"/>, paths relative to it with forward slashes. Returns

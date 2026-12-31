@@ -13,25 +13,9 @@ namespace ALDevToolbox.Startup;
 /// </summary>
 public static class AuthenticationRegistration
 {
-    /// <summary>
-    /// ASP.NET Core 11 fails an OpenID Connect sign-in whose request carried
-    /// <c>max_age</c> when the ID token has no <c>auth_time</c>. The Microsoft step-up
-    /// sends <c>max_age=0</c>, and Entra only includes <c>auth_time</c> when the app
-    /// registration lists it as an optional claim, which most don't: with the check on,
-    /// every such step-up would fail, the lockout the callback was relaxed for.
-    /// <c>EntraAuthEndpoints.StepUpReauthenticated</c> already enforces the claim when it
-    /// is there and accepts <c>prompt=login</c> alone when it isn't, so the framework's
-    /// check is switched off and ours stays the one rule (#1748). Process-wide, but the
-    /// step-up is the only request that sends <c>max_age</c>.
-    /// </summary>
-    internal const string DisableOidcMaxAgeValidationSwitch =
-        "Microsoft.AspNetCore.Authentication.OpenIdConnect.DisableMaxAgeValidation";
-
     /// <summary>Registers every authentication scheme and authorisation policy.</summary>
     public static IServiceCollection AddAppAuthentication(this IServiceCollection services)
     {
-        AppContext.SetSwitch(DisableOidcMaxAgeValidationSwitch, true);
-
         // Cookie auth — Milestone P3.13 replaces the single shared password with
         // real accounts. The cookie carries user_id, org_id and the user's role as
         // claims; <c>HttpOrganizationContext</c> reads them to scope EF queries.
