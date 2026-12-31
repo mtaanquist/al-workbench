@@ -94,3 +94,8 @@
    create action for them is the page's New shared extension. */
 .repos-shared { margin-top: var(--space-6); display: grid; gap: var(--space-3); }
 .repos-shared__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+
+/* A queued or running build (#1939): the progress line is the link, without the underline. */
+.repos__build--running:hover {
+    text-decoration: none;
+}

@@ -127,6 +127,95 @@ public sealed class RepositoryListService
     }
 
     /// <summary>
+    /// Only the "Last build" of every repository <see cref="GetAsync"/> lists, by repository
+    /// id: what the Repositories page reads again while a build is queued or running
+    /// (#1939), without the GitHub checks and drift the full list reads.
+    /// </summary>
+    public async Task<Dictionary<int, RepositoryListBuild>> GetLastBuildsAsync(CancellationToken ct = default)
+    {
+        _ = _orgContext.CurrentOrganizationId
+            ?? throw new InvalidOperationException("No organization in scope; the repository list was read outside an authenticated request.");
+
+        var snapshot = await _projectAccess.GetSnapshotAsync(ct);
+        var repositories = await _db.OeProjectRepositories.AsNoTracking()
+            .Where(r => _db.OeProjects
+                .Where(ProjectAccess.VisibleProjectPredicate(snapshot))
+                .Any(p => p.Id == r.ProjectId && p.DeletedAt == null))
+            .Select(r => new RepositoryBuildKey(r.Id, r.ProjectId, r.Project!.Slug))
+            .ToListAsync(ct);
+        return await LastBuildsAsync(repositories, ct);
+    }
+
+    private sealed record RepositoryBuildKey(int RepositoryId, int ProjectId, string? Slug);
+
+    /// <summary>
+    /// The newest build per repository. Pull request builds and preview checks are left
+    /// out: the column answers "does what is on the branch build", not "did somebody's pull
+    /// request". A finished build is found by the commits it recorded; a queued or running
+    /// one has not cloned yet, so it is found by its solution instead, since every build of
+    /// a solution's pipeline builds all of its repositories. The running test is the one the
+    /// Build button uses, so a build row whose job was lost never reads as running.
+    /// </summary>
+    private async Task<Dictionary<int, RepositoryListBuild>> LastBuildsAsync(List<RepositoryBuildKey> repositories, CancellationToken ct)
+    {
+        if (repositories.Count == 0) return [];
+        var repositoryIds = repositories.Select(r => r.RepositoryId).ToList();
+        var projectIds = repositories.Select(r => r.ProjectId).Distinct().ToList();
+
+        var recorded = (await _db.OeProjectBuildRepoCommits.AsNoTracking()
+                .Where(c => c.ProjectRepositoryId != null && repositoryIds.Contains(c.ProjectRepositoryId.Value))
+                .Where(c => c.ProjectBuild!.Trigger != ProjectBuildTrigger.PullRequest
+                    && c.ProjectBuild.Trigger != ProjectBuildTrigger.PreviewCheck)
+                .GroupBy(c => c.ProjectRepositoryId!.Value)
+                .Select(g => g.OrderByDescending(c => c.ProjectBuild!.StartedAt).ThenByDescending(c => c.ProjectBuildId)
+                    .Select(c => new
+                    {
+                        RepositoryId = g.Key,
+                        c.ProjectBuildId,
+                        c.ProjectBuild!.Status,
+                        c.ProjectBuild.StartedAt,
+                        c.ProjectBuild.FinishedAt,
+                        c.ProjectBuild.PipelineId,
+                    })
+                    .First())
+                .ToListAsync(ct))
+            .ToDictionary(b => b.RepositoryId,
+                b => new BuildRow(b.RepositoryId, b.ProjectBuildId, b.Status, b.StartedAt, b.FinishedAt, b.PipelineId));
+
+        var running = (await _db.OeProjectBuilds.AsNoTracking()
+                .Where(b => projectIds.Contains(b.ProjectId)
+                    && b.Trigger != ProjectBuildTrigger.PullRequest && b.Trigger != ProjectBuildTrigger.PreviewCheck)
+                .Where(ProjectBuildImporter.BlocksManualBuild)
+                .Select(b => new { b.ProjectId, Row = new BuildRow(0, b.Id, b.Status, b.StartedAt, b.FinishedAt, b.PipelineId) })
+                .ToListAsync(ct))
+            .GroupBy(b => b.ProjectId)
+            .ToDictionary(g => g.Key, g => g.Select(b => b.Row)
+                .OrderByDescending(b => b.StartedAt).ThenByDescending(b => b.BuildId).First());
+
+        var answers = new Dictionary<int, RepositoryListBuild>(repositories.Count);
+        foreach (var r in repositories)
+        {
+            var b = recorded.GetValueOrDefault(r.RepositoryId);
+            // A queued or running build newer than the last one this repository took part
+            // in is the answer: it will build the repository's branch as it stands now.
+            if (running.GetValueOrDefault(r.ProjectId) is { } live
+                && (b is null || live.StartedAt > b.StartedAt || (live.StartedAt == b.StartedAt && live.BuildId >= b.BuildId)))
+            {
+                b = live;
+            }
+            if (b is null) continue;
+            answers[r.RepositoryId] = new RepositoryListBuild(
+                b.BuildId, b.Status, b.FinishedAt ?? b.StartedAt,
+                b.PipelineId is { } pipelineId
+                    ? $"/pipelines/{pipelineId}?build={b.BuildId}"
+                    : SolutionLinks.Solution(r.Slug, r.ProjectId));
+        }
+        return answers;
+    }
+
+    private sealed record BuildRow(int RepositoryId, int BuildId, string Status, DateTime StartedAt, DateTime? FinishedAt, int? PipelineId);
+
+    /// <summary>
     /// Every repository on a live solution the viewer may see, ordered by solution and
     /// then repository. A Private solution the viewer is not on contributes nothing:
     /// its repositories are a fact about its customer.
@@ -155,31 +244,10 @@ public sealed class RepositoryListService
             .ToListAsync(ct);
         if (repositories.Count == 0) return [];
 
-        var repositoryIds = repositories.Select(r => r.Id).ToList();
         var projectIds = repositories.Select(r => r.ProjectId).Distinct().ToList();
 
-        // The newest build per repository, from the commits each build recorded. Pull
-        // request and preview checks are left out: the column answers "does what is on
-        // the branch build", not "did somebody's pull request".
-        var builds = await _db.OeProjectBuildRepoCommits.AsNoTracking()
-            .Where(c => c.ProjectRepositoryId != null && repositoryIds.Contains(c.ProjectRepositoryId.Value))
-            .Where(c => c.ProjectBuild!.Trigger != ProjectBuildTrigger.PullRequest
-                && c.ProjectBuild.Trigger != ProjectBuildTrigger.PreviewCheck)
-            .GroupBy(c => c.ProjectRepositoryId!.Value)
-            .Select(g => g.OrderByDescending(c => c.ProjectBuild!.StartedAt).ThenByDescending(c => c.ProjectBuildId)
-                .Select(c => new
-                {
-                    RepositoryId = g.Key,
-                    c.ProjectBuildId,
-                    c.ProjectBuild!.Status,
-                    c.ProjectBuild.StartedAt,
-                    c.ProjectBuild.FinishedAt,
-                    c.ProjectBuild.PipelineId,
-                    c.ProjectBuild.ProjectId,
-                })
-                .First())
-            .ToListAsync(ct);
-        var buildByRepository = builds.ToDictionary(b => b.RepositoryId);
+        var lastBuilds = await LastBuildsAsync(
+            repositories.Select(r => new RepositoryBuildKey(r.Id, r.ProjectId, r.Slug)).ToList(), ct);
 
         var environments = await _drift.YardstickEnvironmentsAsync(projectIds, ct);
 
@@ -216,15 +284,7 @@ public sealed class RepositoryListService
                 ? $"https://github.com/{fullName}"
                 : RepositoryDiscoveryService.CanonicalUrl(r.Url) is { Length: > 0 } canonical ? canonical : r.Url;
 
-            RepositoryListBuild? lastBuild = null;
-            if (buildByRepository.TryGetValue(r.Id, out var b))
-            {
-                lastBuild = new RepositoryListBuild(
-                    b.ProjectBuildId, b.Status, b.FinishedAt ?? b.StartedAt,
-                    b.PipelineId is { } pipelineId
-                        ? $"/pipelines/{pipelineId}?build={b.ProjectBuildId}"
-                        : SolutionLinks.Solution(r.Slug, r.ProjectId));
-            }
+            var lastBuild = lastBuilds.GetValueOrDefault(r.Id);
 
             var check = fullName is not null && checks.TryGetValue(fullName, out var c) ? c : null;
             var found = fullName is not null && findings.TryGetValue(fullName, out var rowsFound) ? rowsFound : [];

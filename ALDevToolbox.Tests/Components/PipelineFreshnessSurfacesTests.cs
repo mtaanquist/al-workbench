@@ -53,6 +53,8 @@ public sealed class PipelineFreshnessSurfacesTests : IAsyncDisposable
         _db.AddRepositoryReadProbe(_ctx.Services);
         _ctx.Services.AddScoped<PipelineService>();
         _ctx.Services.AddScoped<BuildFreshnessService>();
+        _ctx.Services.AddSingleton(new ALDevToolbox.Services.ObjectExplorer.Import.ProjectBuildQueue());
+        _ctx.Services.AddScoped<BuildProgressService>();
         _ctx.Services.AddScoped<ReleasePipelineService>();
         _ctx.Services.AddScoped<ProjectDiscoveryService>();
         _ctx.Services.AddSingleton(new ProjectDiscoveryQueue());
@@ -140,6 +142,30 @@ public sealed class PipelineFreshnessSurfacesTests : IAsyncDisposable
         cut.WaitForAssertion(() =>
             cut.FindAll("tbody tr").Select(r => r.QuerySelector(".cell-stack__main")!.TextContent.Trim())
                 .Should().Equal("CRONUS Base"));
+    }
+
+    [Fact]
+    public async Task List_shows_how_far_along_a_waiting_and_a_running_build_are()
+    {
+        // #1939: a build that has not cloned yet still reads as waiting or building, with progress.
+        var waiting = await SeedPipelineAsync("CRONUS Base");
+        await AddBuildAsync(_db, waiting.ProjectId, waiting.PipelineId, waiting.RepositoryId);
+        await AddRunningBuildAsync(_db, waiting.ProjectId, waiting.PipelineId, ProjectBuildStatus.Queued);
+        var running = await SeedPipelineAsync("CRONUS Sales");
+        await AddRunningBuildAsync(_db, running.ProjectId, running.PipelineId, ProjectBuildStatus.Building,
+            runningSince: DateTime.UtcNow.AddMinutes(-3));
+
+        var cut = _ctx.Render<PipelinesBrowser>();
+
+        cut.WaitForAssertion(() =>
+        {
+            var queued = Row(cut, "CRONUS Base").QuerySelector("[data-build-progress]")!;
+            queued.TextContent.Should().Contain("Waiting").And.Contain("Queued");
+
+            var building = Row(cut, "CRONUS Sales").QuerySelector("[data-build-progress]")!;
+            building.TextContent.Should().Contain("Building for 3 min");
+            building.QuerySelector("progress").Should().NotBeNull();
+        });
     }
 
     [Fact]
