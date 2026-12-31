@@ -51,8 +51,8 @@ public sealed record WorkbenchAutoMergeSettings(bool VersionUpdates, bool Worksp
 /// names the head commit that was built, so GitHub refuses it if the branch moved in
 /// between.</para>
 ///
-/// <para>Only two branches qualify, and only from the repository itself, never a fork:
-/// <see cref="DependencyDriftService.BranchPrefix"/> and <see cref="RepositoryFilesService.Branch"/>,
+/// <para>Only two kinds of branch qualify, and only from the repository itself, never a fork:
+/// <see cref="DependencyDriftService.BranchPrefix"/> and <see cref="RepositoryFilesService.Branch"/> (or its <c>-2</c>, <c>-3</c>... successors),
 /// and only at a commit the workbench pushed itself on top of nothing but its own
 /// (<see cref="Domain.Entities.GitHubWorkbenchBranchHead"/>). Merging is done on the
 /// installation token, and a ruleset may let the app past required reviews, so that record
@@ -134,15 +134,34 @@ public sealed class WorkbenchPullRequestMergeService
     }
 
     /// <summary>Which kind of workbench pull request a branch name is, if any.</summary>
+    /// <remarks>
+    /// The workspace files branch is <see cref="RepositoryFilesService.Branch"/> or, when that
+    /// name was still taken, the same name with <c>-2</c>, <c>-3</c>... on the end (see
+    /// <c>RepositoryFilesService.ChooseBranchAsync</c>). Anything else after it is somebody's.
+    /// </remarks>
     public static WorkbenchPullRequestKind Classify(string headRef)
     {
-        if (string.Equals(headRef, RepositoryFilesService.Branch, StringComparison.Ordinal))
+        if (string.Equals(headRef, RepositoryFilesService.Branch, StringComparison.Ordinal)
+            || IsNumberedWorkspaceFilesBranch(headRef))
         {
             return WorkbenchPullRequestKind.WorkspaceFiles;
         }
         return headRef.StartsWith(DependencyDriftService.BranchPrefix, StringComparison.Ordinal)
             ? WorkbenchPullRequestKind.VersionUpdate
             : WorkbenchPullRequestKind.None;
+    }
+
+    private static bool IsNumberedWorkspaceFilesBranch(string headRef)
+    {
+        var prefix = RepositoryFilesService.Branch + "-";
+        if (!headRef.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        var suffix = headRef.AsSpan(prefix.Length);
+        if (suffix.IsEmpty || suffix[0] == '0') return false;
+        foreach (var c in suffix)
+        {
+            if (!char.IsAsciiDigit(c)) return false;
+        }
+        return true;
     }
 
     /// <summary>The current organisation's choices. Both off for an organisation that never chose.</summary>
@@ -307,6 +326,7 @@ public sealed class WorkbenchPullRequestMergeService
             _logger.LogInformation(
                 "Merged the workbench's pull request #{PullRequestNumber} on {Repository} ({Kind}) after a green build of {HeadSha}.",
                 number, repositoryFullName, kind, headSha);
+            await DeleteMergedBranchAsync(token, owner, repo, state.HeadRef, ct);
             return WorkbenchMergeOutcome.Merged;
         }
         catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException)
@@ -314,6 +334,29 @@ public sealed class WorkbenchPullRequestMergeService
             _logger.LogWarning(ex,
                 "Could not merge pull request #{PullRequestNumber} on {Repository}; it stays open.", number, repositoryFullName);
             return WorkbenchMergeOutcome.Refused;
+        }
+    }
+
+    /// <summary>
+    /// Deletes the head branch of a pull request the workbench just merged, so its next
+    /// update opens on the plain branch name again instead of stepping to <c>-2</c>,
+    /// <c>-3</c>... past a branch nobody needs. Only repositories the workbench created
+    /// delete merged branches on their own. The branch is the workbench's own: the caller
+    /// only gets here for a branch <see cref="Classify"/> recognised, in the repository
+    /// itself, at a commit the workbench pushed. Best effort: the merge has happened, so a
+    /// branch left behind is only untidy.
+    /// </summary>
+    private async Task DeleteMergedBranchAsync(string token, string owner, string repo, string branch, CancellationToken ct)
+    {
+        try
+        {
+            await _github.DeleteBranchAsync(token, owner, repo, branch, ct);
+        }
+        catch (Exception ex) when (ex is GitHubApiException or HttpRequestException)
+        {
+            _logger.LogWarning(ex,
+                "Merged the workbench's pull request on {Owner}/{Repo} but could not delete its branch {Branch}.",
+                owner, repo, branch);
         }
     }
 
