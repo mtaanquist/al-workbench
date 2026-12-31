@@ -1951,9 +1951,9 @@ The gateway does not update itself; the workbench shows "Out of date" and custom
 
 | Project | Target | Holds |
 | --- | --- | --- |
-| `ALWorkbench.Gateway.Contracts` | `net10.0` | DTOs, the verb enum, protocol version; referenced by the app and the gateway |
-| `ALWorkbench.Gateway.Core` | `net10.0` | All gateway logic behind seams (policy, runner, poll loop); tested on Linux CI |
-| `ALWorkbench.Gateway` | `net10.0-windows` | Thin Windows Service host, the Windows key store, event log; `EnableWindowsTargeting` so the solution still builds on Linux |
+| `ALWorkbench.Gateway.Contracts` | `net11.0` | DTOs, the verb enum, protocol version; referenced by the app and the gateway |
+| `ALWorkbench.Gateway.Core` | `net11.0` | All gateway logic behind seams (policy, runner, poll loop); tested on Linux CI |
+| `ALWorkbench.Gateway` | `net11.0-windows` | Thin Windows Service host, the Windows key store, event log; `EnableWindowsTargeting` so the solution still builds on Linux |
 
 These projects use the product name, not the `ALDevToolbox` plumbing spelling. The
 "AL Workbench in the product" rule in CLAUDE.md protects *existing* identifiers; new projects have

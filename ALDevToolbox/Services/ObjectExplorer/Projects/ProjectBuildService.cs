@@ -2984,7 +2984,7 @@ public sealed class ProjectBuildService
         {
             notes = [.. notes, $"Left out of the .NET assembly search because its path holds a comma: {string.Join(", ", dropped)}."];
         }
-        // A net8-targeted compiler needs roll-forward to run on the net10 host.
+        // A compiler built for an older .NET needs roll-forward to run on this host.
         var env = compiler.NeedsRollForward
             ? new Dictionary<string, string> { ["DOTNET_ROLL_FORWARD"] = "LatestMajor" }
             : null;

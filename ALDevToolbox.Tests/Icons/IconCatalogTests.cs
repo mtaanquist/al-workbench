@@ -132,7 +132,7 @@ public sealed class IconCatalogTests
     {
         // Walk up from the test binary until we find the repo root marker, then
         // descend into the app's Components folder. Works for both `dotnet test`
-        // (bin/Debug/net10.0) and IDE runners.
+        // (bin/Debug/net11.0) and IDE runners.
         var dir = RepoRoot.Directory;
 
         dir.Should().NotBeNull("could not locate repo root");

@@ -3,8 +3,8 @@
 ## Stack
 
 - **Blazor Server** for the UI. Server-rendered Razor components with SignalR for interactivity. No SPA build pipeline, no separate frontend repo, deployment is a single .NET app.
-- **.NET 10**.
-- **EF Core 10** with the Npgsql (PostgreSQL) provider as the data layer. Migrations enabled. PostgreSQL 18 is the only supported database from Milestone P4.16 onward.
+- **.NET 11**.
+- **EF Core 11** with the Npgsql (PostgreSQL) provider as the data layer. Migrations enabled. PostgreSQL 18 is the only supported database from Milestone P4.16 onward.
 - **Tomlyn** for parsing TOML — used during the first-run seed import per organisation, by the TOML authoring surface in the admin UI, and by the export/import round-trip. Generation reads from the database, not from TOML.
 - **System.IO.Compression** for building the output ZIP server-side.
 - **MailKit** for outbound email (signup notifications, password reset).

@@ -58,7 +58,7 @@ public sealed class EmailMfaService
         // ClaimEmailChangeTokenAsync: a row lock pinned to the user id, with no
         // query filter to bypass.
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM users WHERE id = {userId} FOR UPDATE", ct);
 
         // Fence category 4 (explicitly scoped user-id lookup): pinned to t.UserId == userId

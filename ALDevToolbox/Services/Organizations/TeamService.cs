@@ -321,9 +321,9 @@ public sealed class TeamService
     /// </summary>
     private async Task LockTeamAndItsSolutionsAsync(int orgId, int teamId, CancellationToken ct)
     {
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM teams WHERE id = {teamId} AND organization_id = {orgId} FOR UPDATE", ct);
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM oe_projects WHERE organization_id = {orgId} AND id IN (SELECT project_id FROM oe_project_teams WHERE team_id = {teamId} AND organization_id = {orgId}) ORDER BY id FOR NO KEY UPDATE",
             ct);
     }

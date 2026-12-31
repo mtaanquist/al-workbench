@@ -327,10 +327,11 @@ public sealed class PowerShellRunnerTests
         for (var i = 0; i < 100; i++)
         {
             // A killed child stays a zombie until its parent reaps it; either is gone for our purpose.
-            // It can also be reaped between any two looks, so a missing file at any point means gone.
+            // It can also be reaped between any two looks, so a missing file at any point means gone,
+            // and so does ESRCH ("No such process") when it is reaped between the open and the read.
             string text;
             try { text = await File.ReadAllTextAsync($"/proc/{pid}/stat"); }
-            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return; }
+            catch (IOException) { return; }
             var state = text.Split(") ").LastOrDefault()?.FirstOrDefault();
             if (state is 'Z' or 'X') return;
             await Task.Delay(50);

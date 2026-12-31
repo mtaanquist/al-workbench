@@ -12,8 +12,8 @@ namespace ALDevToolbox.Tests.ObjectExplorer;
 /// <summary>
 /// The pure selection logic of <see cref="AlCompilerProvisioner"/>: which package
 /// version to install (newest, or a pin) and which target-framework folder to
-/// extract (prefer net10.0 so it runs natively on the runtime image, else the
-/// highest netN) - and, against a fake NuGet feed and a temp install root, the
+/// extract (prefer the runtime's own major so it runs natively on the runtime
+/// image, else the highest older netN, which runs with roll-forward) - and, against a fake NuGet feed and a temp install root, the
 /// side-by-side installs a next-major build needs (#993).
 /// </summary>
 public sealed class AlCompilerProvisionerTests : IDisposable
@@ -143,6 +143,7 @@ public sealed class AlCompilerProvisionerTests : IDisposable
         resolved!.Version.Should().Be("18.0.41.62505", "a newer stable on the feed never replaces the installed one by itself");
         resolved.AlcPath.Should().Be(Path.Combine(_root, "18.0.41.62505", "bin", "alc.dll"));
         File.ReadAllText(resolved.AlcPath).Should().Be("compiler");
+        resolved.NeedsRollForward.Should().BeTrue("a net10.0 compiler only starts on the .NET 11 runtime with roll-forward (#1748)");
         File.Exists(Path.Combine(_root, "installed.json")).Should().BeFalse();
         Directory.Exists(Path.Combine(_root, "bin")).Should().BeFalse();
         feed.Downloads.Should().BeEmpty();
@@ -332,7 +333,44 @@ public sealed class AlCompilerProvisionerTests : IDisposable
     }
 
     [Fact]
-    public void PickTfm_prefers_net10_for_native_runtime()
+    public void PickLayout_prefers_the_runtimes_own_major()
+    {
+        var entries = new[] { "tools/net8.0/any/alc.dll", "tools/net10.0/any/alc.dll", "tools/net11.0/any/alc.dll" };
+        AlCompilerProvisioner.PickLayout(entries, runtimeMajor: 11)!.Tfm.Should().Be("net11.0");
+        AlCompilerProvisioner.PickLayout(entries, runtimeMajor: 10)!.Tfm.Should().Be("net10.0");
+    }
+
+    [Fact]
+    public void PickLayout_ignores_folders_that_are_not_netN()
+    {
+        var entries = new[] { "tools/netstandard2.0/any/alc.dll", "tools/net472/any/alc.dll", "tools/net10.0/any/alc.dll" };
+        AlCompilerProvisioner.PickLayout(entries, runtimeMajor: 11)!.Tfm.Should().Be("net10.0");
+    }
+
+    [Fact]
+    public void PickLayout_skips_a_framework_newer_than_the_runtime()
+    {
+        // Roll-forward only moves up: a net12 compiler cannot start on a net11 host.
+        var entries = new[] { "tools/net10.0/any/alc.dll", "tools/net12.0/any/alc.dll" };
+        AlCompilerProvisioner.PickLayout(entries, runtimeMajor: 11)!.Tfm.Should().Be("net10.0");
+        AlCompilerProvisioner.PickLayout(["tools/net12.0/any/alc.dll"], runtimeMajor: 11)!.Tfm.Should().Be("net12.0",
+            "with nothing older on offer the newest is still the best guess");
+    }
+
+    [Theory]
+    [InlineData("net8.0", 11, true)]
+    [InlineData("net10.0", 11, true)]
+    [InlineData("net11.0", 11, false)]
+    [InlineData("net10.0", 10, false)]
+    [InlineData("", 11, true)]
+    [InlineData(null, 11, true)]
+    public void An_older_compiler_framework_rolls_forward_to_the_runtime(string? tfm, int runtimeMajor, bool expected)
+    {
+        AlCompilerProvisioner.NeedsRollForwardFor(tfm, runtimeMajor).Should().Be(expected);
+    }
+
+    [Fact]
+    public void PickTfm_prefers_the_newest_framework_the_runtime_can_run()
     {
         var entries = new[]
         {
@@ -344,7 +382,7 @@ public sealed class AlCompilerProvisionerTests : IDisposable
     }
 
     [Fact]
-    public void PickTfm_falls_back_to_highest_net_when_no_net10()
+    public void PickTfm_orders_frameworks_numerically()
     {
         // Numeric ordering — net8.0 beats net6.0, and beats a lexical trap.
         var entries = new[] { "lib/net6.0/alc", "lib/net8.0/alc" };

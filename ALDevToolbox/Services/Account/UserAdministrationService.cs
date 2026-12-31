@@ -402,7 +402,7 @@ public sealed class UserAdministrationService
     /// </para>
     /// </summary>
     private async Task LockAdminGuardAsync(int orgId, CancellationToken ct) =>
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM organizations WHERE id = {orgId} FOR NO KEY UPDATE", ct);
 
     private async Task<int> CountActiveAdminsAsync(int orgId, CancellationToken ct)
@@ -750,7 +750,7 @@ public sealed class UserAdministrationService
     {
         // Raw SQL, like LockAdminGuardAsync: a row lock pinned to the id the
         // token row names, with no query filter to bypass.
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM users WHERE id = {row.UserId} FOR UPDATE", ct);
         var claimed = await tokens
             .Where(t => t.Id == row.Id && t.ConsumedAt == null)

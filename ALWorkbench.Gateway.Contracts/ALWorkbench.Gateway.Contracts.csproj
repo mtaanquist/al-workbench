@@ -2,11 +2,11 @@
 
   <!-- What AL Workbench and the on-premises gateway agree on: the request and
        response shapes, the protocol version and the signed request token. Both
-       sides reference this project, so it stays plain net10.0 with no package
+       sides reference this project, so it stays plain net11.0 with no package
        references - anything it pulled in would ship inside the gateway too.
        See .design/on-prem-gateway.md, "Projects, packaging and naming". -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>ALWorkbench.Gateway.Contracts</RootNamespace>
