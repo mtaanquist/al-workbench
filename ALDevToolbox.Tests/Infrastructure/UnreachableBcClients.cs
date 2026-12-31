@@ -50,6 +50,10 @@ internal class UnreachableAdminClient : IBcAdminClient
         => throw new NotSupportedException();
     public virtual Task<BcEnvironmentCopy> CopyEnvironmentAsync(string accessToken, string? applicationFamily, string sourceEnvironmentName, string newEnvironmentName, string newEnvironmentType, CancellationToken ct = default)
         => throw new NotSupportedException();
+    public virtual Task<BcProductionMatchMetrics> GetProductionMatchMetricsAsync(string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+        => throw new NotSupportedException();
+    public virtual Task<BcProductionMatchStart> MatchProductionConfigurationAsync(string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+        => throw new NotSupportedException();
     public virtual Task<IReadOnlyList<BcSession>> ListSessionsAsync(string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
         => throw new NotSupportedException();
     public virtual Task CancelSessionAsync(string accessToken, string? applicationFamily, string environmentName, int sessionId, CancellationToken ct = default)

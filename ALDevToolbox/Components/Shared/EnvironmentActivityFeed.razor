@@ -225,6 +225,7 @@ else
         }
         if (entry.Kind == UpgradeActionKind.RecoverEnvironment) return "Recovered the environment";
         if (entry.Kind == UpgradeActionKind.CopyEnvironment) return "Copied the environment";
+        if (entry.Kind == UpgradeActionKind.MatchProductionConfiguration) return "Matched production's configuration";
         if (entry.Kind == UpgradeActionKind.CancelSession) return "Ended a signed-in session";
         if (entry.Kind == UpgradeActionKind.PushDateToLatest && entry.Automatic)
         {

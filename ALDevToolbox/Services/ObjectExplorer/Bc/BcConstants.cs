@@ -139,6 +139,20 @@ internal static class BcConstants
         $"{AdminEnvironmentUrl(applicationFamily, sourceEnvironmentName)}/copy";
 
     /// <summary>
+    /// Gives a sandbox a production environment's database configuration for a while
+    /// (72 hours, Microsoft's choice). POST with no body; the answer is an operation.
+    /// Its <c>/metrics</c> child is the read that consumes nothing: the tenant's monthly
+    /// allowance and whether a request can be made now. See
+    /// <c>.design/environment-updates.md</c>, "Matching production".
+    /// </summary>
+    public static string EnvironmentMatchProductionUrl(string? applicationFamily, string environmentName) =>
+        $"{AdminEnvironmentUrl(applicationFamily, environmentName)}/matchProductionConfiguration";
+
+    /// <summary>The allowance and eligibility read for <see cref="EnvironmentMatchProductionUrl"/>.</summary>
+    public static string EnvironmentMatchProductionMetricsUrl(string? applicationFamily, string environmentName) =>
+        $"{EnvironmentMatchProductionUrl(applicationFamily, environmentName)}/metrics";
+
+    /// <summary>
     /// Who is signed in to the environment right now. A GET answers the live list; a
     /// DELETE on one session id below it ends that session. Read every time and never
     /// cached - the whole point is what is happening this minute.

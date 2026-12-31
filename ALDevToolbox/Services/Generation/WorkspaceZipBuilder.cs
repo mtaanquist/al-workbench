@@ -122,7 +122,9 @@ public sealed class WorkspaceZipBuilder
                     workspaceJsonCtx));
             fileCount++;
             var identities = extensions.Select(e => new WorkspaceExtensionIdentity(
-                Kind: e.IsModuleClone ? WorkspaceExtensionIdentity.ModuleKind : WorkspaceExtensionIdentity.CoreKind,
+                Kind: e.Copy is not null ? WorkspaceExtensionIdentity.SharedKind
+                    : e.IsModuleClone ? WorkspaceExtensionIdentity.ModuleKind
+                    : WorkspaceExtensionIdentity.CoreKind,
                 Key: e.ModuleKey,
                 Id: e.Id,
                 Name: e.Name,
@@ -369,6 +371,21 @@ public sealed class WorkspaceZipBuilder
     {
         var extPath = $"{rootFolder}/{ext.Path}";
         var fileCount = 0;
+
+        // A copied shared extension is written exactly as its build kept it (#1921): its own
+        // app.json, layouts and translations, with nothing of the template's rendered into it.
+        if (ext.Copy is not null)
+        {
+            foreach (var file in ext.Copy.Files)
+            {
+                ct.ThrowIfCancellationRequested();
+                var entry = archive.CreateEntry($"{extPath}/{file.Path}", CompressionLevel.Optimal);
+                using var stream = entry.Open();
+                stream.Write(file.Content);
+                fileCount++;
+            }
+            return fileCount;
+        }
 
         // Per-extension org files now include the canonical app.json (seeded
         // into every org via PlatformOrganizationFiles, with Scope =
