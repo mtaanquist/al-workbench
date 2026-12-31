@@ -369,7 +369,7 @@ public sealed class AlCompilerProvisioner
         // Markers written before #921 name no entry: those installs are the
         // .Linux package's apphost.
         var entry = Path.Combine(BinDir(version), marker.Entry ?? ApphostEntry);
-        return File.Exists(entry) ? new AlCompilerInfo(entry, marker.Tfm == "net8.0", marker.Version) : null;
+        return File.Exists(entry) ? new AlCompilerInfo(entry, NeedsRollForwardFor(marker.Tfm), marker.Version) : null;
     }
 
     /// <summary>The versions with a folder and a marker on the volume.</summary>
@@ -650,18 +650,24 @@ public sealed class AlCompilerProvisioner
     /// Finds the compiler in a package: the framework-dependent
     /// <c>tools/&lt;tfm&gt;/any/alc.dll</c> the main package ships, else the
     /// <c>lib/&lt;tfm&gt;/alc</c> apphost the <c>.Linux</c> package shipped up to
-    /// 17.x. Within a layout prefers <c>net10.0</c> (runs natively on the runtime
-    /// image), else the highest <c>netN.0</c> (runs with roll-forward). Null when
-    /// the package carries no compiler at all - the 18.x <c>.Linux</c> packages
-    /// are analyzers only (#921).
+    /// 17.x. Within a layout prefers the folder for the runtime's own major (runs
+    /// natively on the runtime image), else the highest older <c>netN.0</c> (runs
+    /// with roll-forward), else the highest there is. Roll-forward only moves up,
+    /// so a compiler built for a newer runtime than the image's cannot start.
+    /// Null when the package carries no compiler at all - the 18.x <c>.Linux</c>
+    /// packages are analyzers only (#921).
     /// </summary>
-    public static CompilerLayout? PickLayout(IEnumerable<string> entryNames)
+    public static CompilerLayout? PickLayout(IEnumerable<string> entryNames) =>
+        PickLayout(entryNames, Environment.Version.Major);
+
+    /// <summary><see cref="PickLayout(IEnumerable{string})"/> for a given runtime major, so tests can pin it.</summary>
+    internal static CompilerLayout? PickLayout(IEnumerable<string> entryNames, int runtimeMajor)
     {
         var names = entryNames.ToList();
-        return Find(names, "tools/", 4, FrameworkDependentEntry, p => $"tools/{p}/any/")
-            ?? Find(names, "lib/", 3, ApphostEntry, p => $"lib/{p}/");
+        return Find(names, "tools/", 4, FrameworkDependentEntry, p => $"tools/{p}/any/", runtimeMajor)
+            ?? Find(names, "lib/", 3, ApphostEntry, p => $"lib/{p}/", runtimeMajor);
 
-        static CompilerLayout? Find(List<string> names, string root, int depth, string entry, Func<string, string> prefixOf)
+        static CompilerLayout? Find(List<string> names, string root, int depth, string entry, Func<string, string> prefixOf, int runtimeMajor)
         {
             var tfms = names
                 .Where(n => n.StartsWith(root, StringComparison.Ordinal))
@@ -671,8 +677,13 @@ public sealed class AlCompilerProvisioner
                 .Distinct()
                 .ToList();
             if (tfms.Count == 0) return null;
-            // Prefer net10.0; otherwise the highest netN.0 (lexical is wrong for net8 vs net10, so order numerically).
-            var tfm = tfms.Contains("net10.0") ? "net10.0" : tfms.OrderByDescending(ParseNetMajor).First();
+            // The runtime's own major first, then the highest one it can roll forward to, then
+            // the highest of all. Ordered numerically: lexical is wrong for net8 vs net10.
+            var tfm = tfms
+                .OrderByDescending(t => ParseNetMajor(t) == runtimeMajor)
+                .ThenByDescending(t => ParseNetMajor(t) < runtimeMajor)
+                .ThenByDescending(ParseNetMajor)
+                .First();
             return new CompilerLayout(prefixOf(tfm), tfm, entry);
         }
     }
@@ -688,9 +699,21 @@ public sealed class AlCompilerProvisioner
 
     private static bool NeedsRollForward(string alcPath)
     {
-        // Best-effort for the explicit-path override: a net8 runtimeconfig needs
-        // roll-forward on a net10 host. Default to enabling it (harmless on net10).
+        // Best-effort for the explicit-path override: we don't know which runtime the
+        // compiler targets, and roll-forward is harmless when it already matches.
         return true;
+    }
+
+    /// <summary>
+    /// Whether a compiler built for <paramref name="tfm"/> needs roll-forward to start on
+    /// the runtime this process runs on: any older major does (a <c>net10.0</c> compiler on
+    /// the .NET 11 image, #1748). An unreadable framework gets it too, since rolling
+    /// forward costs nothing when the major already matches.
+    /// </summary>
+    internal static bool NeedsRollForwardFor(string? tfm, int? runtimeMajor = null)
+    {
+        var major = ParseNetMajor(tfm ?? string.Empty);
+        return major == 0 || major < (runtimeMajor ?? Environment.Version.Major);
     }
 
     private static InstalledMarker? ReadMarker(string path)

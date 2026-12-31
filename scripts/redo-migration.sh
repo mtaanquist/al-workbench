@@ -53,7 +53,7 @@ cd "$REPO_ROOT"
 
 command -v dotnet >/dev/null || die "dotnet is not on PATH"
 dotnet ef --version >/dev/null 2>&1 \
-    || die "dotnet-ef is not installed. Run: dotnet tool install --global dotnet-ef --version 10.*"
+    || die "dotnet-ef is not installed. Run: dotnet tool install --global dotnet-ef --version 11.*"
 
 git rev-parse --verify --quiet "$BASE_REF" >/dev/null \
     || die "base ref '$BASE_REF' does not exist. Fetch it first, or pass --base."
