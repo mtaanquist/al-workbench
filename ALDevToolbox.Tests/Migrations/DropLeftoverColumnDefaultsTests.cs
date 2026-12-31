@@ -51,7 +51,9 @@ public sealed class DropLeftoverColumnDefaultsTests : IDisposable
                 "time without time zone" => "'02:00:00'",
                 _ => "0",
             };
-            await ctx.Database.ExecuteSqlRawAsync($"ALTER TABLE {table} ALTER COLUMN {column} SET DEFAULT {value}", ct);
+            // Identifiers and literals come from the migration's own column list and the switch above, not input.
+            var sql = $"ALTER TABLE {table} ALTER COLUMN {column} SET DEFAULT {value}";
+            await ctx.Database.ExecuteSqlRawAsync(sql, ct);
         }
         (await DefaultedColumnsAsync(ctx, ct)).Should().HaveCount(DropLeftoverColumnDefaults.Columns.Length);
 

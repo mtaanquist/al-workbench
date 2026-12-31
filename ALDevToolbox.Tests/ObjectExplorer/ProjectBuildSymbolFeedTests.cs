@@ -754,6 +754,22 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
     }
 
     [Fact]
+    public async Task A_solution_with_its_own_copy_of_a_shared_extension_keeps_its_copy()
+    {
+        // #1921: the customer's copy may have been changed, so their own builds keep using it
+        // even when the shared extension has a newer build.
+        var (projectId, releaseId, buildId) = await SeedAsync();
+        await SeedSiblingBuildAsync("CRONUS Profiles", ProjectVisibility.Public, "1.5.0.0", kind: ProjectKind.SharedExtension);
+        var own = await SeedSiblingBuildAsync("own", ProjectVisibility.Public, "1.1.0.0", projectId: projectId);
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        Status(outcome, "CRONUS PTE Extension").Should().Be(ProjectBuildResultStatus.Compiled);
+        _tools.SeenVersions["CRONUS PTE Extension"][PteId].Should().Be("1.1.0.0");
+        (await SymbolsLogAsync(buildId)).Should().Contain($"build #{own}.");
+    }
+
+    [Fact]
     public async Task A_shared_extensions_build_keeps_each_apps_folder_as_committed_and_a_customers_build_keeps_none()
     {
         var (projectId, releaseId, buildId, _) = await SeedChangedOnlyAsync(changedAppsOnly: true);

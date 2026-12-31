@@ -213,7 +213,7 @@ public sealed class SiteAdminService
     /// lock is released as soon as the statement ends.
     /// </summary>
     internal static async Task LockSiteAdminGuardAsync(AppDbContext db, CancellationToken ct) =>
-        await db.Database.ExecuteSqlInterpolatedAsync(
+        await db.Database.ExecuteSqlAsync(
             $"SELECT pg_advisory_xact_lock({SiteAdminGuardLockKey})", ct);
 
     /// <summary>

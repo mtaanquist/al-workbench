@@ -52,7 +52,7 @@ SiteAdmins toggle MCP availability on `/site-admin/settings`; each org can opt o
 
 ## Stack
 
-- **.NET 10**, **Blazor Server** (interactive server render where needed). No client-side framework beyond Blazor, only tiny `.razor.js` companions where unavoidable.
+- **.NET 11**, **Blazor Server** (interactive server render where needed). No client-side framework beyond Blazor, only tiny `.razor.js` companions where unavoidable.
 - **EF Core 10 + Npgsql** against **PostgreSQL 18**. The database is the single source of truth at runtime for templates, recipes, releases, translation memory, organisations, users, and settings.
 - **Tomlyn** for the TOML import/export format. **Markdig** renders recipe instructions (sanitised). **DiffPlex** powers the side-by-side object diff.
 - **MailKit/MimeKit** for SMTP. **OpenIddict** for the MCP OAuth surface. **Fido2.AspNet** for passkey/WebAuthn login, **Otp.NET** + **QRCoder** for TOTP MFA, **BCrypt.Net-Next** for password hashing.
@@ -80,7 +80,7 @@ The operator runbook in [`docs/operator-runbook.md`](./docs/operator-runbook.md)
 
 ## Run locally without Docker
 
-Requires the .NET 10 SDK and a reachable PostgreSQL 18.
+Requires the .NET 11 SDK and a reachable PostgreSQL 18.
 
 ```bash
 # Start a Postgres (or run `docker compose up db -d` against the repo's compose file).

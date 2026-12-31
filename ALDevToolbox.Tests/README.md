@@ -22,9 +22,9 @@ should copy rather than reinvent.
 
     ```
     dotnet build ALDevToolbox.slnx -c Debug
-    ALDevToolbox.Tests/bin/Debug/net10.0/ALDevToolbox.Tests -namespace ALDevToolbox.Tests.Al -noLogo
-    ALDevToolbox.Tests/bin/Debug/net10.0/ALDevToolbox.Tests -class "*SnapshotTests*" -noLogo
-    ALDevToolbox.Tests/bin/Debug/net10.0/ALDevToolbox.Tests -method "*renders_the_form*" -noLogo
+    ALDevToolbox.Tests/bin/Debug/net11.0/ALDevToolbox.Tests -namespace ALDevToolbox.Tests.Al -noLogo
+    ALDevToolbox.Tests/bin/Debug/net11.0/ALDevToolbox.Tests -class "*SnapshotTests*" -noLogo
+    ALDevToolbox.Tests/bin/Debug/net11.0/ALDevToolbox.Tests -method "*renders_the_form*" -noLogo
     ```
 
     (The `dotnet test -- --filter-class ...` form this file used to recommend
