@@ -1,0 +1,74 @@
+.gw-machine__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.gw-machine__charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 24px;
+}
+
+.gw-machine__drives-title {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    margin: 20px 0 8px;
+}
+
+.gw-machine__drives {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 6px;
+}
+
+.gw-machine__drive {
+    display: grid;
+    grid-template-columns: 3em minmax(80px, 240px) 1fr;
+    align-items: center;
+    gap: 12px;
+    font-size: var(--text-sm);
+}
+
+.gw-machine__drive-name {
+    font-weight: 600;
+}
+
+.gw-machine__drive-bar {
+    height: 8px;
+    border-radius: 4px;
+    background: var(--surface-sunken);
+    overflow: hidden;
+}
+
+.gw-machine__drive-bar > span {
+    display: block;
+    height: 100%;
+    background: var(--chart-1);
+    border-radius: 4px;
+}
+
+.gw-machine__drive.is-low .gw-machine__drive-bar > span {
+    background: var(--warning);
+}
+
+.gw-machine__drive-free {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+}
+
+.gw-machine__drive.is-low .gw-machine__drive-free {
+    color: var(--warning-text);
+}
+
+.gw-machine__note {
+    font-size: var(--text-xs);
+    margin: 16px 0 0;
+}

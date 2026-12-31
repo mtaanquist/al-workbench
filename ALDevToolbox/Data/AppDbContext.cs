@@ -155,6 +155,7 @@ public class AppDbContext : DbContext
     public DbSet<Gateway> Gateways => Set<Gateway>();
     public DbSet<GatewayRegistrationCode> GatewayRegistrationCodes => Set<GatewayRegistrationCode>();
     public DbSet<GatewaySeenToken> GatewaySeenTokens => Set<GatewaySeenToken>();
+    public DbSet<GatewayMetricSample> GatewayMetricSamples => Set<GatewayMetricSample>();
     // The command queue (#1361): org-scoped like the rest, and nothing on it crosses
     // the filter - the sweep visits one organisation at a time.
     public DbSet<GatewayCommand> GatewayCommands => Set<GatewayCommand>();
@@ -441,6 +442,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<Gateway>(modelBuilder);
         ScopeToOrganization<GatewayRegistrationCode>(modelBuilder);
         ScopeToOrganization<GatewaySeenToken>(modelBuilder);
+        ScopeToOrganization<GatewayMetricSample>(modelBuilder);
         ScopeToOrganization<GatewayCommand>(modelBuilder);
         ScopeToOrganization<GatewayCommandFile>(modelBuilder);
         ScopeToOrganization<GatewayInstance>(modelBuilder);
