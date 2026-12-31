@@ -146,6 +146,15 @@ public sealed record GatewayPolicyInstance
     [JsonPropertyName("allowForceSync")]
     public bool AllowForceSync { get; init; }
 
+    /// <summary>
+    /// The server settings AL Workbench may change on this tier (<c>change_settings</c>, #1796),
+    /// by Business Central's key; null or empty when none. Additive; an older gateway leaves
+    /// it out, which reads as none, so AL Workbench never offers a change an older gateway
+    /// could not carry out.
+    /// </summary>
+    [JsonPropertyName("changeSettings")]
+    public IReadOnlyList<string>? ChangeSettings { get; init; }
+
     /// <summary><c>tenant</c> or <c>global</c>: how apps are published.</summary>
     [JsonPropertyName("scope")]
     public string Scope { get; init; } = "tenant";

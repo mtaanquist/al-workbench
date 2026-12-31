@@ -35,7 +35,7 @@ public static partial class GatewayPolicyParser
     public const int MaxTextLength = 260;
 
     private static readonly string[] InstanceKeys =
-        ["machine", "name", "environment", "allow", "change_hours", "tenants", "publishers", "allow_unsigned", "signers", "allow_force_sync", "scope", "powershell"];
+        ["machine", "name", "environment", "allow", "change_hours", "tenants", "publishers", "allow_unsigned", "signers", "allow_force_sync", "change_settings", "scope", "powershell"];
     private static readonly string[] DatabaseKeys =
         ["name", "publish_on", "restart", "restart_mode", "shared_restart", "licence_target", "before", "after"];
     private static readonly string[] MachineKeys = ["name", "method"];
@@ -211,7 +211,9 @@ public static partial class GatewayPolicyParser
                 ReadWord(values, "scope", PolicyWords.Scopes) ?? PublishScope.Tenant,
                 ReadWord(values, "powershell", PolicyWords.PowerShellEditions),
                 ReadTextList(values, "signers", allowEmpty: false),
-                ReadBool(values, "allow_force_sync") ?? false));
+                ReadBool(values, "allow_force_sync") ?? false,
+                ReadSettingKeys(values),
+                values.TryGetValue("change_settings", out var changeLine) ? Line(changeLine) : Line(table)));
         }
 
         private void ReadDatabase(TableSyntaxBase table)
@@ -318,7 +320,14 @@ public static partial class GatewayPolicyParser
                 {
                     Signers = raw.Signers,
                     AllowForceSync = raw.AllowForceSync,
+                    ChangeSettings = raw.ChangeSettings ?? [],
                 });
+                // Changing a setting starts from the value AL Workbench read, so the tier has to share them.
+                if (raw.ChangeSettings is { Count: > 0 } && !allow.Contains(PolicyPermission.ServerSettings))
+                {
+                    Error(raw.ChangeSettingsLine,
+                        $"{raw.Tier} lists change_settings but does not allow \"server_settings\". Add \"server_settings\" to its allow list, so AL Workbench can show the current values, or remove change_settings.");
+                }
             }
 
             var databases = new List<PolicyDatabase>();
@@ -457,6 +466,35 @@ public static partial class GatewayPolicyParser
             return list;
         }
 
+        /// <summary>
+        /// <c>change_settings</c> (#1796): Business Central setting keys, letters and digits only,
+        /// and never one that holds a secret: those are withheld from AL Workbench, so it could
+        /// never show the value it would be changing.
+        /// </summary>
+        private List<string>? ReadSettingKeys(Dictionary<string, KeyValueSyntax> values)
+        {
+            var keys = ReadTextList(values, "change_settings", allowEmpty: false);
+            if (keys is null) return null;
+            var kv = values["change_settings"];
+            var kept = new List<string>();
+            foreach (var key in keys)
+            {
+                if (key.Length > ALWorkbench.Gateway.Contracts.GatewayServerSettingParameters.MaxKeyChars || !key.All(char.IsAsciiLetterOrDigit) || !char.IsAsciiLetter(key[0]))
+                {
+                    Error(kv, $"change_settings: \"{key}\" is not a server setting's name. Write the key as Business Central spells it, for example \"EnableTaskScheduler\".");
+                }
+                else if (ALWorkbench.Gateway.Contracts.GatewayServerSettingSecrets.IsSecret(key))
+                {
+                    Error(kv, $"change_settings: {key} holds a secret, and AL Workbench never changes secrets. Remove it from the list.");
+                }
+                else
+                {
+                    kept.Add(key);
+                }
+            }
+            return kept;
+        }
+
         private IReadOnlySet<PolicyPermission>? ReadAllow(Dictionary<string, KeyValueSyntax> values)
         {
             if (!values.TryGetValue("allow", out var kv)) return null;
@@ -592,7 +630,9 @@ public static partial class GatewayPolicyParser
         PublishScope Scope,
         PowerShellEdition? PowerShell,
         List<string>? Signers,
-        bool AllowForceSync)
+        bool AllowForceSync,
+        List<string>? ChangeSettings,
+        int ChangeSettingsLine)
     {
         /// <summary>Whether the tier set its own change_hours, which then replaces the default.</summary>
         public bool HoursSet => Hours is not null;
