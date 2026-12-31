@@ -34,7 +34,7 @@ namespace ALDevToolbox.Tests.Palette;
 /// <c>ALDT_PALETTE_BENCH=1</c>:</para>
 /// <code>
 /// ALDT_PALETTE_BENCH=1 ALDT_PALETTE_BENCH_OUT=/tmp/palette.md \
-///   ALDevToolbox.Tests/bin/Release/net10.0/ALDevToolbox.Tests -class "*PaletteBudgetBenchmark"
+///   ALDevToolbox.Tests/bin/Release/net11.0/ALDevToolbox.Tests -class "*PaletteBudgetBenchmark"
 /// </code>
 /// <para><c>ALDT_PALETTE_BENCH_SOLUTIONS</c>, <c>_RELEASES</c> and
 /// <c>_RECIPES</c> resize the fixture - four times the default is what the

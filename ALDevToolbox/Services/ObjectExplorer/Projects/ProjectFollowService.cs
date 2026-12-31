@@ -70,7 +70,7 @@ public sealed class ProjectFollowService
 
         var now = _clock.GetUtcNow().UtcDateTime;
         // One statement, so a double click cannot insert twice and trip the unique index.
-        await _db.Database.ExecuteSqlInterpolatedAsync($"""
+        await _db.Database.ExecuteSqlAsync($"""
             INSERT INTO oe_project_followers (organization_id, project_id, user_id, following, updated_at)
             VALUES ({orgId}, {projectId}, {userId}, {following}, {now})
             ON CONFLICT (project_id, user_id)

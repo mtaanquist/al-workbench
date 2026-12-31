@@ -7,7 +7,7 @@
        host, the Windows key store, the event log) live in ALWorkbench.Gateway.
        See .design/on-prem-gateway.md, "Projects, packaging and naming". -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>ALWorkbench.Gateway.Core</RootNamespace>
@@ -17,12 +17,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- ILogger only. Microsoft first-party, and already a dependency of the
-         Microsoft.Extensions.Hosting the Windows host references. Kept in step
-         with the app's 10.0.x packages. -->
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+    <!-- ILogger comes from the shared framework since .NET 11, so no package
+         reference for it (NU1510). -->
     <!-- Reads gateway.toml (#1373). The app's own TOML library, at the same version,
-         so the repository has one TOML reader; no dependencies on net10.0. -->
+         so the repository has one TOML reader; no dependencies on net11.0. -->
     <PackageReference Include="Tomlyn" Version="2.11.6" />
   </ItemGroup>
 

@@ -1032,6 +1032,22 @@ public sealed class WorkspaceGenerationTests : IDisposable
     }
 
     [Fact]
+    public async Task A_copied_shared_extension_with_several_id_ranges_is_recorded_by_the_span_covering_them()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+        var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: "Profiles",
+            idRanges: "[ { \"from\": 70000, \"to\": 70099 }, { \"from\": 70200, \"to\": 70299 } ]");
+
+        using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
+
+        var toml = ReadEntry(zip.GetEntry($"AcmeCustomer/{WorkspaceConfigService.FileName}")!);
+        await using var ctx = _db.NewContext();
+        var config = await new WorkspaceConfigService(ctx).ParseAsync(toml);
+        var copy = config.Extensions.Single(e => e.Kind == WorkspaceExtensionIdentity.SharedKind);
+        (copy.IdRangeFrom, copy.IdRangeTo).Should().Be((70000, 70299), "New Extension must see every id the copy may use");
+    }
+
+    [Fact]
     public async Task A_shared_extension_whose_folder_clashes_with_the_template_is_named_after_its_app()
     {
         await SeedTemplateAsync(TemplateBuilder.Default());
@@ -1066,16 +1082,18 @@ public sealed class WorkspaceGenerationTests : IDisposable
 
     private static readonly byte[] LayoutBytes = [0x50, 0x4B, 0x03, 0x04, 0x00, 0xFF, 0x10];
 
-    private static string CopiedAppJson(string appId) =>
+    private const string OneIdRange = "[ { \"from\": 70000, \"to\": 70099 } ]";
+
+    private static string CopiedAppJson(string appId, string idRanges = OneIdRange) =>
         "{\n  // kept as written\n  \"id\": \"" + appId + "\",\n  \"name\": \"CRONUS Profiles\",\n  \"publisher\": \"CRONUS A/S\",\n"
-        + "  \"version\": \"1.0.0.0\",\n  \"idRanges\": [ { \"from\": 70000, \"to\": 70099 } ],\n}\n";
+        + "  \"version\": \"1.0.0.0\",\n  \"idRanges\": " + idRanges + ",\n}\n";
 
     /// <summary>
     /// A shared extension with one successful pipeline build of <paramref name="version"/>.
     /// With a <paramref name="folder"/>, the build kept its source, taken from that folder of
     /// its repository; with null it kept none, as a build from before #1921.
     /// </summary>
-    private async Task<string> SeedSharedExtensionAsync(string version, string? folder, bool byteOrderMark = false)
+    private async Task<string> SeedSharedExtensionAsync(string version, string? folder, bool byteOrderMark = false, string idRanges = OneIdRange)
     {
         await using var ctx = _db.NewContext();
         var now = DateTime.UtcNow;
@@ -1112,7 +1130,7 @@ public sealed class WorkspaceGenerationTests : IDisposable
             var dir = Directory.CreateTempSubdirectory("shared-src-");
             try
             {
-                File.WriteAllText(Path.Combine(dir.FullName, "app.json"), CopiedAppJson(appId),
+                File.WriteAllText(Path.Combine(dir.FullName, "app.json"), CopiedAppJson(appId, idRanges),
                     new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: byteOrderMark));
                 Directory.CreateDirectory(Path.Combine(dir.FullName, "src"));
                 File.WriteAllText(Path.Combine(dir.FullName, "src", "Profile.Codeunit.al"), "codeunit 70000 Profile { }");

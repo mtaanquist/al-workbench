@@ -116,7 +116,7 @@ public sealed class PasswordResetService
         {
             // Raw SQL, like ClaimEmailChangeTokenAsync: a row lock pinned to the
             // id the typed email resolved to, with no query filter to bypass.
-            await _db.Database.ExecuteSqlInterpolatedAsync(
+            await _db.Database.ExecuteSqlAsync(
                 $"SELECT 1 FROM users WHERE id = {user.Id} FOR UPDATE", ct);
             await ResetTokens()
                 .Where(t => t.UserId == user.Id && t.ConsumedAt == null)
@@ -166,7 +166,7 @@ public sealed class PasswordResetService
         // The same user-row lock as issuing a link takes, first, so the two
         // queue on each other instead of deadlocking on the token and user rows.
         // Raw SQL pinned to the user id on the token row found by its hash.
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM users WHERE id = {row.UserId} FOR UPDATE", ct);
         // The account checks run on the row as it stands under the lock, not as
         // it was read above, so a disable that lands between the two still
@@ -191,7 +191,7 @@ public sealed class PasswordResetService
         // to finish instead of landing before it. (An org that has never saved
         // its settings has no row to hold; its first save is an insert.)
         // Raw SQL pinned to the organisation of the user locked above.
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM organization_settings WHERE organization_id = {row.User.OrganizationId} FOR SHARE", ct);
         if (await _auth.IsLocalLoginDisabledAsync(row.User, ct))
         {

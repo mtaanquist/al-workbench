@@ -361,7 +361,12 @@ public class GenerationService
         }
 
         var folder = Services.ObjectExplorer.Projects.SharedExtensionSource.FolderName(source.Folder, manifest.Name);
-        (int From, int To) first = manifest.IdRanges.Count > 0 ? manifest.IdRanges[0] : (0, 0);
+        // The workspace file keeps one range per extension, so a copy with several ranges is
+        // recorded by the span that covers them all: New Extension's overlap check then sees
+        // every id the copy may use.
+        (int From, int To) first = manifest.IdRanges.Count > 0
+            ? (manifest.IdRanges.Min(r => r.From), manifest.IdRanges.Max(r => r.To))
+            : (0, 0);
         return new EmittableExtension(
             Path: folder,
             Name: manifest.Name,
