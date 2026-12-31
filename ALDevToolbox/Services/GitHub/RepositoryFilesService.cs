@@ -354,7 +354,10 @@ public sealed class RepositoryFilesService
 
     private async Task<GitHubRepositoryFileCheck> ReadAsync(string token, GitHubRepositorySummary repo, CancellationToken ct)
     {
-        var expected = await ExpectedFilesAsync(token, repo, savedSettings: null, ct);
+        // Read once here: both the template the list shows and the files it expects come from it.
+        var saved = (await _github.GetFileAsync(
+            token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, repo.DefaultBranch, ct))?.Text;
+        var expected = await ExpectedFilesAsync(token, repo, saved, ct);
         var missing = new List<string>();
         var changed = new List<string>();
         foreach (var file in expected)
@@ -380,6 +383,7 @@ public sealed class RepositoryFilesService
             ChangedPaths = changed,
             PullRequestNumber = open?.Number,
             PullRequestUrl = open?.HtmlUrl,
+            TemplateKey = (saved is null ? null : WorkspaceConfigTemplate.Read(saved)?.Trim()) ?? string.Empty,
             CheckedAt = _clock.GetUtcNow().UtcDateTime,
         };
     }

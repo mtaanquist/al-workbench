@@ -3,6 +3,7 @@ using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Services.Templates;
+using ALDevToolbox.Tests.Builders;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -156,6 +157,47 @@ public sealed class RepositoryListServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task The_template_a_repository_is_on_shows_by_its_name()
+    {
+        await using (var ctx = _db.NewContext())
+        {
+            var onPrem = TemplateBuilder.Default("runtime-onprem");
+            onPrem.Name = "CRONUS on-premises";
+            ctx.RuntimeTemplates.Add(onPrem);
+            await ctx.SaveChangesAsync();
+        }
+        await SeedSolutionAsync(RepoA, "CRONUS A/S", production: null);
+        await SeedSolutionAsync(RepoB, "CRONUS A/S warehouse", production: null);
+        await SeedFileCheckAsync(RepoA, DateTime.UtcNow, templateKey: "runtime-onprem");
+        await SeedFileCheckAsync(RepoB, DateTime.UtcNow, templateKey: "runtime-gone");
+
+        var rows = await ListAsync();
+
+        var a = rows.Single(r => r.FullName == RepoA).Files!;
+        a.TemplateKey.Should().Be("runtime-onprem");
+        a.TemplateName.Should().Be("CRONUS on-premises");
+        rows.Single(r => r.FullName == RepoB).Files!.TemplateName
+            .Should().Be("runtime-gone", "a template the organisation no longer has still says which one it was");
+    }
+
+    [Fact]
+    public async Task A_repository_checked_without_a_template_shows_none()
+    {
+        await SeedSolutionAsync(RepoA, "CRONUS A/S", production: null);
+        await SeedSolutionAsync(RepoB, "CRONUS A/S warehouse", production: null);
+        await SeedFileCheckAsync(RepoA, DateTime.UtcNow, templateKey: "");
+        await SeedFileCheckAsync(RepoB, DateTime.UtcNow);
+
+        var rows = await ListAsync();
+
+        var none = rows.Single(r => r.FullName == RepoA).Files!;
+        none.TemplateKey.Should().BeEmpty();
+        none.TemplateName.Should().BeNull();
+        rows.Single(r => r.FullName == RepoB).Files!.TemplateKey
+            .Should().BeNull("a check from before templates were recorded has not read one yet");
+    }
+
+    [Fact]
     public async Task An_always_included_file_saved_after_the_last_check_asks_for_a_new_check()
     {
         // Just after the seeded files and standards, which a fresh database already holds.
@@ -251,13 +293,14 @@ public sealed class RepositoryListServiceTests : IDisposable
         return await service.WorkspaceFilesChangedSinceCheckAsync();
     }
 
-    private async Task SeedFileCheckAsync(string fullName, DateTime checkedAt)
+    private async Task SeedFileCheckAsync(string fullName, DateTime checkedAt, string? templateKey = null)
     {
         await using var ctx = _db.NewContext();
         ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
         {
             OrganizationId = TestDb.DefaultOrgId,
             Repository = fullName,
+            TemplateKey = templateKey,
             CheckedAt = checkedAt,
         });
         await ctx.SaveChangesAsync();

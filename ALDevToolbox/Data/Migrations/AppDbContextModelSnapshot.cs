@@ -1497,6 +1497,10 @@ namespace ALDevToolbox.Data.Migrations
                         .HasColumnType("character varying(300)")
                         .HasColumnName("repository");
 
+                    b.Property<string>("TemplateKey")
+                        .HasColumnType("text")
+                        .HasColumnName("template_key");
+
                     b.HasKey("Id");
 
                     b.HasIndex("OrganizationId", "Repository")
