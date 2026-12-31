@@ -1,0 +1,10 @@
+<Project>
+  <!--
+    Every project in the repository builds with warnings as errors, so a new compiler or
+    analyzer warning fails the build instead of piling up (#1928). Fix the warning; where a
+    rule is wrong for one line, suppress that line with a reason beside it.
+  -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

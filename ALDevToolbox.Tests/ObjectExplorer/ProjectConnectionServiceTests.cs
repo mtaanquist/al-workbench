@@ -299,11 +299,9 @@ public sealed class ProjectConnectionServiceTests : IDisposable
         }
 
         public (string FileName, int Bytes, string Schedule, string SyncMode, bool WithDependencies)? Installed;
-        public BcApiException? InstallThrows;
 
         public Task<BcAppOperation> InstallPteAsync(string accessToken, string applicationFamily, string environmentName, byte[] appBytes, string fileName, string deploymentSchedule, string syncMode, string languageId, bool installOrUpdateNeededDependencies, CancellationToken ct = default)
         {
-            if (InstallThrows is not null) throw InstallThrows;
             Installed = (fileName, appBytes.Length, deploymentSchedule, syncMode, installOrUpdateNeededDependencies);
             return Task.FromResult(new BcAppOperation(
                 Guid.NewGuid(), Guid.NewGuid(), "install", BcAppOperationStatus.Running, "running",

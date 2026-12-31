@@ -183,14 +183,27 @@
     private async Task CopyTokenAsync()
     {
         if (_token is null) return;
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", _token.Plaintext);
-        _copiedToken = true;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _token.Plaintext);
+            _copiedToken = true;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to show anything on.
+        }
     }
 
     private async Task CopySnippetAsync()
     {
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", CurrentSnippet);
-        _copiedSnippet = true;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", CurrentSnippet);
+            _copiedSnippet = true;
+        }
+        catch (JSDisconnectedException)
+        {
+        }
     }
 
     private static string VsCodeSnippet(string url, string token) => $$"""

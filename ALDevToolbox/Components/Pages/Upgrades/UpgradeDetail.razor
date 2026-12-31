@@ -1021,7 +1021,6 @@
             ? $"Every environment is checked. \"{name}\" moves to the Archive and becomes read-only."
             : $"\"{name}\" moves to the Archive and becomes read-only. The environments not ticked off stay that way in the record.";
 
-        StateHasChanged();
         if (!await _markDoneConfirm.OpenAsync(title, message, "Mark done", "btn--primary")) return;
 
         var left = 0;

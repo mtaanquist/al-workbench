@@ -370,7 +370,8 @@ public sealed class BackupSchedulerTests : IDisposable
             + "  shift\n"
             + "done\n"
             + $"exit {exitCode}\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        // The fake tools are shell scripts; only Unix needs the execute bit.
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return script;
     }
 

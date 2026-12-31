@@ -228,6 +228,7 @@ Milestone 12 stood up `ALDevToolbox.Tests/` and backfilled tests for the tricky 
 
 The bar from M13 onward: every service method added ships with tests for the happy path and for any validation rule it introduces. Not a coverage metric — a posture. If the code has a rule, the rule has a test.
 
+- Every project builds with warnings as errors (`Directory.Build.props`, #1928). Fix a new warning rather than suppressing it; where an analyzer is wrong for one line, suppress that line with `#pragma warning disable <id> // <reason>`.
 - `dotnet test` runs locally (no flags needed) and is part of CI (`.github/workflows/build.yml`). A red test run fails the build the same way a red compile does. xUnit v3 runs on Microsoft.Testing.Platform, so the old VSTest flags (`--filter "FullyQualifiedName~X"`, `--logger`) now exit 5 having run nothing — `ALDevToolbox.Tests/README.md` has the replacements.
 - Verify generation by building a workspace, extracting the ZIP, and opening it in VS Code with the AL extension. The output structure must match `generation-engine.md`.
 - Manual smoke test the end-user flows after touching shared services (generation, seed). Click through New Workspace, New Extension, Templates Browser.

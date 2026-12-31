@@ -14,6 +14,10 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- Nullable warnings as errors — see issue #396 and the app csproj. -->
     <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <!-- Test-only analyzer exceptions (#1928). BL0006: the component tests drive Blazor's
+         renderer directly, which is what the RenderTree types are for. BL0016: the tests'
+         fake JS runtimes are called straight, with no circuit that could disconnect. -->
+    <NoWarn>$(NoWarn);BL0006;BL0016</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

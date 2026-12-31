@@ -673,7 +673,8 @@ public sealed class OffsiteBackupProvenanceTests : IDisposable
         if (!File.Exists(path))
         {
             File.WriteAllText(path, "#!/bin/sh\nexit 0\n");
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            // The fake tools are shell scripts; only Unix needs the execute bit.
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
         return path;
     }

@@ -523,13 +523,12 @@ public sealed class GatewayCommandServiceTests : IDisposable
 
         Task read = EnqueueAsync(gateway, GatewayVerb.RefreshInventory);
         (await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(30)))).Should().BeSameAs(read, "reading the inventory stops no tier");
-        Task stop = EnqueueAsync(gateway, GatewayVerb.StopInstance);
+        var stop = EnqueueAsync(gateway, GatewayVerb.StopInstance);
         (await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(1)))).Should().NotBeSameAs(stop,
             "a stop waits until the restart that holds the lock has committed, so the restart's check could not miss it");
 
         await tx.CommitAsync();
-        await stop;
-        (await LoadAsync(((Task<long>)stop).Result)).Status.Should().Be(GatewayCommandStatus.Queued);
+        (await LoadAsync(await stop)).Status.Should().Be(GatewayCommandStatus.Queued);
     }
 
     [Fact]
