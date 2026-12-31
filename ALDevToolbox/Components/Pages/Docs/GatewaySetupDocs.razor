@@ -368,8 +368,10 @@
             <code>gateway.toml</code> is never replaced;
         </li>
         <li>
-            registers the gateway, in a window that stays open and shows its
-            <strong>key fingerprint</strong>. Keep it open for the next step.
+            if you entered the address and code, registers the gateway in a window that stays
+            open and shows its <strong>key fingerprint</strong>. Keep it open for the next step.
+            Without them, the service stays stopped until you
+            <a href="/docs/gateway-setup#gs-register">register it</a>. An upgrade never asks.
         </li>
     </ul>
     <p>
@@ -471,7 +473,7 @@ ALWorkbench.Gateway init</pre>
                 <div class="code-block__bar">
                     <span class="code-block__lang">example</span>
                 </div>
-                <pre>ALWorkbench.Gateway register --url https://workbench.cronus.example --code &lt;registration code&gt;</pre>
+                <pre>"C:\Program Files\AL Workbench Gateway\ALWorkbench.Gateway.exe" register --url https://workbench.cronus.example --code &lt;registration code&gt;</pre>
             </div>
         </li>
         <li>Then <a href="/docs/gateway-setup#gs-approve">have the Admin approve it</a> and decide what it may do, as above.</li>

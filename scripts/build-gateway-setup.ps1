@@ -24,6 +24,11 @@ if ($LASTEXITCODE -ne 0) { throw "Installing Inno Setup $InnoSetupVersion failed
 $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
     Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup's compiler (ISCC.exe) was not found after installing it." }
+# A runner image can carry another Inno Setup in its own folder; refuse it rather than build
+# with a version nobody pinned.
+if ($iscc.VersionInfo.ProductVersion -notlike "$InnoSetupVersion*") {
+    throw "Expected Inno Setup $InnoSetupVersion, found $($iscc.VersionInfo.ProductVersion) at $($iscc.FullName)."
+}
 Write-Host "Using $($iscc.FullName) ($($iscc.VersionInfo.ProductVersion))"
 
 $source = (Resolve-Path $SourceDir).Path
