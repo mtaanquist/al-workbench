@@ -121,7 +121,7 @@
                     }
                     else
                     {
-                        <p role="status"><strong>@_registered</strong> has registered. Check its code below and approve it.</p>
+                        <p role="status"><strong>@_registered</strong> has registered. Check its key fingerprint below against the one shown on the server, then approve it.</p>
                     }
                 </div>
                 <div class="card__foot">
@@ -148,8 +148,19 @@
                             customer's own network, without opening their firewall.
                             Add one to get a one-time code that connects it to AL Workbench.
                             <ol class="gw-steps gw-steps--empty">
-                                <li>Run the gateway's setup program on a Windows server in the customer's network that can reach Business Central.</li>
-                                <li>Enter the address and code you get when you add the gateway.</li>
+                                <li>
+                                    @if (Build.Download is { } download)
+                                    {
+                                        <a href="@download.SetupUrl" download>Download the setup program</a>
+                                    }
+                                    else
+                                    {
+                                        <span>Get the setup program</span>
+                                    }
+                                    for a Windows server in the customer's network that can reach Business Central.
+                                    Its SHA-256 to check is shown when you add the gateway.
+                                </li>
+                                <li>When the customer's IT is ready to run it, add the gateway here for the address and code setup asks for. The code works for one hour.</li>
                                 <li>Approve it here.</li>
                             </ol>
                             <span class="gw-guide gw-guide--empty">
@@ -284,8 +295,10 @@
                     {
                         <p class="gw-update-title">
                             To update a gateway, run the new setup program on its server. It stops the service,
-                            replaces the program and starts it again. The registration and settings are kept, so
-                            there is nothing to approve.
+                            replaces the program and starts it again, which can take a few minutes while service
+                            tiers finish restarting. The registration and settings are kept, so there is nothing to
+                            approve. A gateway installed by hand is
+                            <a href="/docs/gateway-setup#gs-update">updated by hand</a>.
                         </p>
                     }
                     <p class="gw-guide">
@@ -359,7 +372,9 @@
     /// </summary>
     private string WorkbenchUrl => Origin.Configured ?? Nav.BaseUri.TrimEnd('/');
 
-    private string RegisterCommand => $"ALWorkbench.Gateway register --url {WorkbenchUrl} --code {_issued?.Code}";
+    // The full path, because an administrator's command prompt opens in System32 and
+    // neither setup nor install puts the program folder on PATH.
+    private string RegisterCommand => $"\"C:\\Program Files\\AL Workbench Gateway\\ALWorkbench.Gateway.exe\" register --url {WorkbenchUrl} --code {_issued?.Code}";
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 

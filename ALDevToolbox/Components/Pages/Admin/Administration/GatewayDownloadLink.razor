@@ -44,18 +44,18 @@
             <a href="@checksumUrl">@(name).sha256</a>, published with it.
         </p>
     }
-    @if (setup)
-    {
-        <p class="u-muted gw-download__alt">
-            Installing by hand instead? Download <a href="@download.Url" download>@GatewayBuild.ExecutableName</a>
-            (SHA-256 in <a href="@download.ChecksumUrl">@(GatewayBuild.ExecutableName).sha256</a>).
-        </p>
-    }
     @if (!download.Signed)
     {
         <p class="u-muted gw-download__note">
             This build is not code-signed yet, so Windows may say the publisher is unknown.
             Checking the SHA-256 above is how to know it is the file AL Workbench published.
+        </p>
+    }
+    @if (setup)
+    {
+        <p class="u-muted gw-download__alt">
+            Installing by hand instead? Download <a href="@download.Url" download>@GatewayBuild.ExecutableName</a>
+            (SHA-256 in <a href="@download.ChecksumUrl">@(GatewayBuild.ExecutableName).sha256</a>).
         </p>
     }
 }

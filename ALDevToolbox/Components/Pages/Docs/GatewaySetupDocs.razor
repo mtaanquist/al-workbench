@@ -377,7 +377,7 @@
         server has one), which cannot be exported. Only administrators, SYSTEM and the service
         account can use it. It sends AL Workbench the public half and prints the fingerprint. No
         password or shared secret is stored anywhere, and the registration code is useless once it
-        has been used. It writes to the log files only, not the event log.
+        has been used. Registering writes to the gateway's log files, not the event log.
     </p>
     <p class="prose__cap">
         Setup does nothing you could not do yourself: it runs the gateway's own <code>install</code>,
@@ -407,7 +407,8 @@
             <span class="code-block__spacer"></span>
             <CopyButton Target="#gs-check-command" />
         </div>
-        <pre id="gs-check-command">ALWorkbench.Gateway check</pre>
+        <pre id="gs-check-command">cd "C:\Program Files\AL Workbench Gateway"
+ALWorkbench.Gateway check</pre>
     </div>
     <p>
         It lists any mistakes in the file with their line numbers, anyone other than administrators
