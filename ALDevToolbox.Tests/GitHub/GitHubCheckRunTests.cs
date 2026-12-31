@@ -36,7 +36,7 @@ public sealed class GitHubCheckRunTests : IDisposable
         var token = await client.GetInstallationTokenAsync(InstallationId);
         var id = await client.CreateCheckRunAsync(
             token, "cronus-dk", "customer-app",
-            name: "AL Workbench / CRONUS Retail",
+            name: "AL Workbench / Build",
             headSha: "abc123",
             status: "in_progress",
             detailsUrl: "https://workbench.example/solutions/9",
@@ -50,7 +50,7 @@ public sealed class GitHubCheckRunTests : IDisposable
 
         var body = JsonDocument.Parse(api.Bodies.Single(b => b.Call.Contains("/check-runs")).Body).RootElement;
         body.GetProperty("head_sha").GetString().Should().Be("abc123");
-        body.GetProperty("name").GetString().Should().Be("AL Workbench / CRONUS Retail");
+        body.GetProperty("name").GetString().Should().Be("AL Workbench / Build");
         body.GetProperty("status").GetString().Should().Be("in_progress");
         body.GetProperty("details_url").GetString().Should().Be("https://workbench.example/solutions/9");
     }
@@ -152,7 +152,7 @@ public sealed class GitHubCheckRunTests : IDisposable
 
         await client.CreateCheckRunAsync(
             token, "cronus-dk", "customer-app",
-            name: "AL Workbench / CRONUS Retail",
+            name: "AL Workbench / Build",
             headSha: "abc123",
             status: "in_progress",
             detailsUrl: null,
@@ -209,18 +209,21 @@ public sealed class GitHubCheckRunTests : IDisposable
         var token = await client.GetInstallationTokenAsync(InstallationId);
 
         Func<Task> act = () => client.CreateCheckRunAsync(
-            token, "cronus-dk", "customer-app", "AL Workbench / CRONUS", "abc", "in_progress");
+            token, "cronus-dk", "customer-app", "AL Workbench / Build", "abc", "in_progress");
 
         var ex = await act.Should().ThrowAsync<GitHubApiException>();
         ex.Which.Message.Should().Contain("Resource not accessible by integration");
     }
 
     [Fact]
-    public void The_check_run_name_says_which_solution_is_speaking() =>
-        // A repository can be tracked by more than one solution, and each gets
-        // its own run - the name is what tells them apart on the pull request.
-        GitHubCheckRunService.CheckRunName("CRONUS Retail")
-            .Should().Be("AL Workbench / CRONUS Retail");
+    public void The_check_run_name_is_fixed_so_a_ruleset_can_require_it()
+    {
+        // GitHub matches a required status check by exact name (#1940).
+        GitHubCheckRunService.CheckRunName("CRONUS Retail", primary: true)
+            .Should().Be("AL Workbench / Build");
+        GitHubCheckRunService.CheckRunName("CRONUS Retail", primary: false)
+            .Should().Be("AL Workbench / Build (CRONUS Retail)");
+    }
 
     private static FakeGitHubApi ApiWithChecks() =>
         new FakeGitHubApi()
