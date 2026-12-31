@@ -26,6 +26,10 @@
     margin-top: var(--space-2);
 }
 
+.gw-step-alt {
+    margin: var(--space-3) 0 0;
+}
+
 /* Inside the empty state the steps read as a list, not as centred prose. */
 .gw-steps--empty {
     margin: var(--space-3) auto 0;
@@ -102,7 +106,7 @@
 }
 
 .gw-update-title {
-    margin: var(--space-4) 0 var(--space-2);
+    margin: var(--space-4) 0 var(--space-3);
 }
 
 /* The code card, the list and the download card stack in the tab body, which

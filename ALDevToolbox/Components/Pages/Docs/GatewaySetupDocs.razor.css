@@ -31,3 +31,9 @@
 .gs-block {
     display: block;
 }
+
+/* The same, one level down: .prose lists are grids, so a list item holding a code
+   block (installing by hand) would otherwise grow to the block's longest line. */
+.gs-article li {
+    min-width: 0;
+}

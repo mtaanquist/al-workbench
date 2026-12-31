@@ -2308,8 +2308,19 @@ and a `README.txt`. The README runs the gateway in an administrator's command pr
 it and stop it with Ctrl+C; `uninstall` cleans up afterwards. The trial file is for a test server
 only, and a test keeps it valid once its placeholders are filled in.
 
-**Setup program** (#1778). Beside the trial package, `staging.yml` builds a setup exe with Inno
-Setup from `ALWorkbench.Gateway/setup/gateway.iss`. A setup exe rather than an MSI was the
+**Setup program** (#1778). `release.yml` and `staging.yml` both build a setup exe,
+`ALWorkbench.Gateway.Setup.exe`, with Inno Setup from `ALWorkbench.Gateway/setup/gateway.iss`,
+through `scripts/build-gateway-setup.ps1`, which pins the Inno Setup version so two runs of a
+commit build the same thing. A release wraps the signed program, signs the setup program as
+well when signing is set up, and attaches it and its `.sha256` beside the program; the image is
+stamped with its hash (`GATEWAY_SETUP_SHA256`), and `signed` means both files are. The Gateways
+page and the setup guide lead with it: `GatewayDownloadLink` offers the setup program with its
+hash and a small link to the program alone, the add card shows the address and code to type into
+setup's registration page (the command stays beside them for an installed gateway), and the guide's
+install steps are download, run setup, approve, settings, with the commands under "Installing by
+hand". Re-registering an installed gateway stays a command, since setup skips its registration
+page on an upgrade. Inno Setup's uninstaller is not signed (that needs `SignTool` in the script
+and a signing tool on the runner); the setup program itself is. A setup exe rather than an MSI was the
 maintainer's choice (2026-11-25): a gateway goes on one or two servers per customer, installed by
 hand, so central rollout through Intune or Group Policy is not needed. It is unsigned until #1363
 has a certificate; Consortio installs the gateways itself for now, so the SmartScreen warning is
@@ -2324,10 +2335,11 @@ tiers show up in AL Workbench and can be linked to a Solution straight away, whi
 published or restarted until customer IT allows it. Running a newer setup over an older one stops the service, replaces the
 program and starts it again, keeping the registration and the key, and skips the registration
 page. Uninstalling from Settings > Apps runs `uninstall`, so the key and settings go and the logs
-stay, as at a command prompt. `release.yml` does not build it yet; that comes with #1363.
+stay, as at a command prompt.
 
 **Updating is manual.** No self-update (supply-chain risk; an MSI and auto-update are out of
-scope). On the gateway's server, as an administrator:
+scope). Running the newer setup program on the gateway's server updates it. A gateway installed
+by hand is updated by hand, as an administrator:
 
 1. Download the new `ALWorkbench.Gateway.exe` from Administration → Gateways and check its SHA-256.
 2. Stop the service: `sc stop ALWorkbenchGateway` (or Services, "AL Workbench Gateway").
