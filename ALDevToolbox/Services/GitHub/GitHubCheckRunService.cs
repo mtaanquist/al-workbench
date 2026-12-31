@@ -178,7 +178,12 @@ public sealed class GitHubCheckRunService
     /// a reviewer reading the check run knows where the code came from without
     /// having to notice the branch label. Null for an ordinary pull request.
     /// </param>
-    public async Task CompleteAsync(
+    /// <returns>
+    /// The conclusion the build earned, whether or not GitHub took the check run: the
+    /// workbench's own merge of its pull requests reads it (#1938). Null when there is
+    /// no such build.
+    /// </returns>
+    public async Task<string?> CompleteAsync(
         long installationId,
         string repositoryFullName,
         int releaseId,
@@ -186,13 +191,13 @@ public sealed class GitHubCheckRunService
         CancellationToken ct = default)
     {
         var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 2) return;
+        if (parts.Length != 2) return null;
 
         var build = await _db.OeProjectBuilds.AsNoTracking()
             .Where(b => b.ReleaseId == releaseId)
             .Select(b => new { b.Id, b.ProjectId, b.Status, b.FailureMessage, b.CheckRunId, b.BcVersion })
             .FirstOrDefaultAsync(ct);
-        if (build?.CheckRunId is not long checkRunId) return;
+        if (build is null) return null;
 
         var allDiagnostics = await _db.OeProjectBuildDiagnostics.AsNoTracking()
             .Where(d => d.ProjectBuildId == build.Id)
@@ -252,6 +257,8 @@ public sealed class GitHubCheckRunService
             title = "The build could not run";
         }
 
+        if (build.CheckRunId is not long checkRunId) return conclusion;
+
         var annotated = diagnostics
             .Where(d => d.Path.Length > 0 && d.Line > 0)
             .ToList();
@@ -295,6 +302,7 @@ public sealed class GitHubCheckRunService
                 "Could not complete check run {CheckRunId} on {Repository}; the build itself is recorded in the workbench.",
                 checkRunId, repositoryFullName);
         }
+        return conclusion;
     }
 
     /// <summary>

@@ -191,6 +191,21 @@ public class OrganizationSettings
     public bool RecordUserActivity { get; set; }
 
     /// <summary>
+    /// When <see langword="true"/>, a Business Central version update pull request the
+    /// workbench opened (<c>aldt/bump-bc-*</c>) is merged by the workbench once its own
+    /// pull-request build passes, GitHub reports no conflicts and every other check on
+    /// the commit has passed. Off by default (#1938). See
+    /// <see cref="Services.GitHub.WorkbenchPullRequestMergeService"/>.
+    /// </summary>
+    public bool AutoMergeVersionUpdates { get; set; }
+
+    /// <summary>
+    /// The same as <see cref="AutoMergeVersionUpdates"/>, for the "Update workspace
+    /// files" pull request (<c>aldt/workspace-files</c>). Off by default (#1938).
+    /// </summary>
+    public bool AutoMergeWorkspaceFiles { get; set; }
+
+    /// <summary>
     /// When the daily auto-import sweep last ran for this org (UTC), stamped by
     /// <c>ReleaseAutoImportScheduler</c> after each per-org pass — including
     /// passes that found nothing new. Null until the first sweep; shown on the

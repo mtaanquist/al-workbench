@@ -902,6 +902,7 @@ public sealed class TestDb : IDisposable
         services.AddScoped<ALDevToolbox.Services.GitHub.DependencyDriftService>();
         services.AddScoped<ALDevToolbox.Services.GitHub.RepositoryListService>();
         services.AddScoped<ALDevToolbox.Services.GitHub.RepositoryFilesService>();
+        services.AddScoped<ALDevToolbox.Services.GitHub.WorkbenchPullRequestMergeService>();
         // A push refreshes the modules copied from the pushed branch (#1415).
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped<FolderTreeHydrator>();

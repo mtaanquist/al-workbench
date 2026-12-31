@@ -82,6 +82,10 @@ internal sealed class OrganizationSettingsConfiguration : IEntityTypeConfigurati
             .HasColumnName("agents_may_deploy_to_production").IsRequired().HasDefaultValue(false);
         entity.Property(e => e.RecordUserActivity)
             .HasColumnName("record_user_activity").IsRequired().HasDefaultValue(false);
+        entity.Property(e => e.AutoMergeVersionUpdates)
+            .HasColumnName("auto_merge_version_updates").IsRequired().HasDefaultValue(false);
+        entity.Property(e => e.AutoMergeWorkspaceFiles)
+            .HasColumnName("auto_merge_workspace_files").IsRequired().HasDefaultValue(false);
         // text[] like default_supported_countries; empty array default so the
         // NOT NULL column backfills on existing rows (empty = all providers allowed).
         entity.PrimitiveCollection(e => e.AllowedRepositoryProviders)

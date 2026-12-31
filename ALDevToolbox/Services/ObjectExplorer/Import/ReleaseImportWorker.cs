@@ -332,9 +332,29 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 await buildService.MarkBuildFailedAsync(job.ReleaseId, message, ct).ConfigureAwait(false);
             }
 
-            await checks.CompleteAsync(
+            var conclusion = await checks.CompleteAsync(
                     source.InstallationId, source.RepositoryFullName, job.ReleaseId, source.ForkAuthor, ct)
                 .ConfigureAwait(false);
+
+            // A green build of a pull request the workbench opened itself may be merged
+            // now, when the organisation said so (#1938). A fork's never is.
+            if (conclusion == GitHub.GitHubCheckConclusion.Success && source.ForkAuthor is null)
+            {
+                try
+                {
+                    var merges = scope.ServiceProvider.GetRequiredService<GitHub.WorkbenchPullRequestMergeService>();
+                    await merges.TryMergeAsync(
+                            source.InstallationId, source.RepositoryFullName, source.PullRequestNumber, source.HeadSha, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    // The build and its check run are done; a merge that fell over only
+                    // leaves the pull request open for a person.
+                    _logger.LogError(ex, "Could not merge pull request #{PullRequestNumber} on {Repository} after its build.",
+                        source.PullRequestNumber, source.RepositoryFullName);
+                }
+            }
         }
         finally
         {
