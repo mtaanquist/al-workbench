@@ -88,7 +88,7 @@ the current Business Central, which is the build a deployment would take:
 - A customer's Repositories tab lists the shared extensions that build used, with the version.
   Nothing is drawn when it used none.
 - A shared extension has a "Used by" tab listing the solutions the caller can see whose newest
-  build used it.
+  build used it. The command palette offers it among the shared extension's tabs (#1894).
 
 A dependency in app.json that no solution builds shows up where it always has: the build fails
 naming it.

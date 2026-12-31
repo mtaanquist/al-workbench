@@ -44,6 +44,7 @@ public sealed class PaletteContextServiceTests : IDisposable
     private int _privateId;
     private int _onPremId;
     private int _otherOrgId;
+    private int _sharedId;
     private int _productionId;
     private int _sandboxId;
     private int _missingEnvId;
@@ -123,6 +124,15 @@ public sealed class PaletteContextServiceTests : IDisposable
 
         Titles(result.Context!, "tab").Should().Equal("Customer", "General", "Repositories", "Environments", "Pipelines", "Symbols", "Access");
         result.Context!.Items.Single(i => i.Title == "Environments").Href.Should().Be($"/solutions/{_onPremId}/environments");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_offers_Used_by_in_place_of_the_customer_tabs()
+    {
+        var result = await ResolveAsync(OwnerId, "User", at: $"solution:{_sharedId}");
+
+        Titles(result.Context!, "tab").Should().Equal("General", "Repositories", "Used by", "Pipelines", "Symbols", "Access");
+        result.Context!.Items.Single(i => i.Title == "Used by").Href.Should().Be($"/solutions/{_sharedId}/used-by");
     }
 
     [Fact]
@@ -454,6 +464,7 @@ public sealed class PaletteContextServiceTests : IDisposable
         _privateId = await AddProjectAsync(TestDb.DefaultOrgId, "Contoso Holdings", ProjectVisibility.Private);
         _onPremId = await AddProjectAsync(TestDb.DefaultOrgId, "CRONUS Onsite", ProjectVisibility.Public,
             hosting: ProjectHostingType.CustomerHardware);
+        _sharedId = await AddProjectAsync(TestDb.DefaultOrgId, "CRONUS Profiles", ProjectVisibility.Public, kind: ProjectKind.SharedExtension);
         _otherOrgId = await AddProjectAsync(TestDb.OtherOrgId, "Fabrikam Overseas", ProjectVisibility.Public);
 
         _productionId = await AddEnvironmentAsync(_publicId, "Production");
@@ -521,7 +532,7 @@ public sealed class PaletteContextServiceTests : IDisposable
 
     private async Task<int> AddProjectAsync(
         int organizationId, string name, ProjectVisibility visibility,
-        Guid? tenant = null, ProjectHostingType? hosting = null)
+        Guid? tenant = null, ProjectHostingType? hosting = null, ProjectKind kind = ProjectKind.Customer)
     {
         var previous = _db.OrgContext.CurrentOrganizationId;
         _db.OrgContext.CurrentOrganizationId = organizationId;
@@ -537,6 +548,7 @@ public sealed class PaletteContextServiceTests : IDisposable
                 Visibility = visibility,
                 BcTenantId = tenant,
                 HostingType = hosting,
+                Kind = kind,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
             };

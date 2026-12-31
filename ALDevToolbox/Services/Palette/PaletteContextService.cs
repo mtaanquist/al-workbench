@@ -123,7 +123,7 @@ public sealed partial class PaletteContextService
     /// A solution's tabs, as <c>ProjectDetail.razor</c> draws them for this
     /// caller, then its environments and its latest build. The tab conditions
     /// are the page's, line for line: Customer, General and Repositories for
-    /// anyone who can open it, and Environments on-premises; Business Central (not on-premises) and Pipelines
+    /// anyone who can open it, Used by on a shared extension, and Environments on-premises; Business Central (not on-premises) and Pipelines
     /// for whoever manages it; Access for its owner and the admins.
     /// </summary>
     private async Task<PaletteContextBlock?> SolutionContextAsync(
@@ -149,6 +149,7 @@ public sealed partial class PaletteContextService
         if (!shared) items.Add(Tab("Customer", root));
         items.Add(Tab("General", root + "/general"));
         items.Add(Tab("Repositories", root + "/repositories"));
+        if (shared) items.Add(Tab("Used by", root + "/used-by"));
         if (!shared && OeProject.IsOnPremisesHosting(project.HostingType)) items.Add(Tab("Environments", root + "/environments"));
         if (canManage)
         {
