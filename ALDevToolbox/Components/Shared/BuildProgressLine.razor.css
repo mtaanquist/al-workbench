@@ -1,0 +1,20 @@
+/* A queued or running build in a list cell (#1939): the state on one line, the bar and
+   the quieter detail under it, in the muted ink of a .cell-stack__sub. */
+.build-progress {
+    display: inline-flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 9rem;
+}
+
+.build-progress__main { color: var(--ink-2); }
+
+.build-progress__sub {
+    font-size: var(--text-sm);
+    color: var(--ink-3);
+}
+
+.build-progress__bar {
+    height: 4px;
+    max-width: 12rem;
+}

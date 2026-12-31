@@ -108,6 +108,39 @@ public sealed class ProjectBuildQueue
     }
 
     /// <summary>
+    /// How many waiting builds a worker would hand out before the build of
+    /// <paramref name="releaseId"/>, or null when that build is not waiting here (running,
+    /// finished, or never queued in this process). Replays the hand-out rule of
+    /// <see cref="NextStartable"/> over the waiting builds as they stand, so it is the
+    /// line's order now: a build queued later with a better priority can still move ahead.
+    /// Counts every organisation's builds, since they share the machine; only the number
+    /// leaves this class.
+    /// </summary>
+    public int? WaitingAhead(int releaseId)
+    {
+        lock (_lock)
+        {
+            var epoch = CurrentEpoch;
+            var remaining = _waiting.Where(w => w.Epoch == epoch).OrderBy(w => w.Sequence).ToList();
+            if (remaining.All(w => w.Job.ReleaseId != releaseId)) return null;
+            var ahead = 0;
+            while (true)
+            {
+                Waiting? best = null;
+                HashSet<string>? passed = null;
+                foreach (var w in remaining)
+                {
+                    if (w.Order.SerialKey is { } key && !(passed ??= []).Add(key)) continue;
+                    if (best is null || w.Order.Priority < best.Order.Priority) best = w;
+                }
+                if (best!.Job.ReleaseId == releaseId) return ahead;
+                remaining.Remove(best);
+                ahead++;
+            }
+        }
+    }
+
+    /// <summary>
     /// Builds that stood aside, finished their wait, and are waiting for a place again.
     /// For tests, which need to know a build is on its way back before they act.
     /// </summary>

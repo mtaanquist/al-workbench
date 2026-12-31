@@ -1,14 +1,18 @@
 @page "/pipelines/builds"
 @attribute [Microsoft.AspNetCore.Authorization.Authorize]
 @rendermode InteractiveServer
+@implements IAsyncDisposable
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ArtifactService Artifacts
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ProjectService Projects
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.BuildFreshnessService Freshness
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ProjectBuildImporter Builds
+@inject ALDevToolbox.Services.ObjectExplorer.Projects.BuildProgressService Progress
+@inject IServiceScopeFactory ScopeFactory
 @inject ILogger<PipelinesBrowser> Log
 @inject NavigationManager Nav
 @using ALDevToolbox.Services.ObjectExplorer.Delivery
 @using ALDevToolbox.Services.ObjectExplorer.Projects
+@using ALDevToolbox.Domain.Entities.ObjectExplorer
 @using ALDevToolbox.Components.Shared
 @using ALDevToolbox.Domain.ValueObjects
 
@@ -276,7 +280,11 @@
                             }
                         </td>
                         <td class="u-muted">
-                            @if (p.Latest is { } w)
+                            @if (p.Latest is { } r && _progress.GetValueOrDefault(r.BuildId) is { } running)
+                            {
+                                <BuildProgressLine Progress="@running" />
+                            }
+                            else if (p.Latest is { } w)
                             {
                                 <span>@Verb(w.Status) <Timestamp Value="@PipelineBuilds.StartedWhen(w.Status, w.StartedAt, w.FinishedAt)" Relative="true" /></span>
                             }
@@ -489,16 +497,134 @@
         var projects = await Projects.ListProjectsAsync();
         _projectOptions = projects.Select(p => new PipelineProjectOption(p.Id, p.Name)).ToList();
 
-        var all = await Artifacts.ListPipelinesAsync();
+        Apply(await FetchAsync(Artifacts, Freshness, Progress, _calls.Token));
+        EnsurePolling();
+    }
+
+    /// <summary>One read of everything the list shows that can change while it is open.</summary>
+    private sealed record ListState(
+        List<PipelineArtifactsRow> All,
+        List<PipelineFreshness> Freshness,
+        Dictionary<int, BuildProgress> Progress);
+
+    private static async Task<ListState> FetchAsync(
+        ArtifactService artifacts, BuildFreshnessService freshness, BuildProgressService progress, CancellationToken ct)
+    {
+        var all = await artifacts.ListPipelinesAsync(ct: ct);
+        var fresh = await freshness.ListAsync(ct);
+        var running = all
+            .Where(p => p.Latest?.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)
+            .Select(p => p.Latest!.BuildId)
+            .ToList();
+        return new ListState(all, fresh, await progress.GetAsync(running, ct));
+    }
+
+    private void Apply(ListState state)
+    {
+        var all = state.All;
         _all = all;
         _totalCount = all.Count;
         DropUnknownSolution();
-
-        var freshness = await Freshness.ListAsync();
-        _summaries = freshness.ToDictionary(f => f.PipelineId, PipelineFreshnessSummary.From);
-        _canBuild = freshness.Where(f => f.CanBuild).Select(f => f.PipelineId).ToHashSet();
-
+        _summaries = state.Freshness.ToDictionary(f => f.PipelineId, PipelineFreshnessSummary.From);
+        _canBuild = state.Freshness.Where(f => f.CanBuild).Select(f => f.PipelineId).ToHashSet();
+        _progress = state.Progress;
         _rows = string.IsNullOrWhiteSpace(_search) ? all : all.Where(r => ArtifactService.MatchesSearch(r, _search)).ToList();
+    }
+
+    // ── Live updates ─────────────────────────────────────────────────────────
+    //
+    // The list keeps up with builds by itself (#1939): a push or a pull request starts
+    // builds while it is open, and a running build's progress moves. It reads again
+    // often while something is queued or running and now and then otherwise, so a build
+    // that starts after the page opened still shows up.
+
+    internal static readonly TimeSpan BusyPollInterval = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan IdlePollInterval = TimeSpan.FromSeconds(30);
+
+    private PeriodicTimer? _poll;
+    private CancellationTokenSource? _pollCts;
+    private readonly PageCalls _calls = new();
+
+    /// <summary>The progress of each queued or running build the list shows, by build id.</summary>
+    private Dictionary<int, BuildProgress> _progress = new();
+
+    private TimeSpan WantedInterval => _all.Any(p => p.Latest?.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)
+        ? BusyPollInterval
+        : IdlePollInterval;
+
+    private void EnsurePolling()
+    {
+        // A load that comes back after the page has gone must not start a timer.
+        if (_calls.IsGone) return;
+        if (_poll is { } running)
+        {
+            running.Period = WantedInterval;
+            return;
+        }
+        _pollCts = new CancellationTokenSource();
+        _poll = new PeriodicTimer(WantedInterval);
+        _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
+    }
+
+    private async Task PollLoopAsync(PeriodicTimer timer, CancellationToken token)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                // Own DI scope per tick: this runs off the circuit's dispatcher, so sharing
+                // the circuit's DbContext would let a tick and a click have two commands in
+                // flight on one context (#679).
+                ListState state;
+                await using (var scope = ScopeFactory.CreateAsyncScope())
+                {
+                    state = await FetchAsync(
+                        scope.ServiceProvider.GetRequiredService<ArtifactService>(),
+                        scope.ServiceProvider.GetRequiredService<BuildFreshnessService>(),
+                        scope.ServiceProvider.GetRequiredService<BuildProgressService>(),
+                        token);
+                }
+
+                if (token.IsCancellationRequested) break;
+                await InvokeAsync(() =>
+                {
+                    Apply(state);
+                    timer.Period = WantedInterval;
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException) { /* navigating away */ }
+        catch (ObjectDisposedException) when (token.IsCancellationRequested) { /* torn down mid-poll */ }
+        catch (Exception ex)
+        {
+            // The list stays as it was; a reload starts the updates again.
+            Log.LogError(ex, "Build pipeline list poll failed.");
+        }
+        finally
+        {
+            StopPoll();
+        }
+    }
+
+    /// <summary>
+    /// Idempotent, single-shot teardown: disposal (renderer thread) and the poll loop's
+    /// finally (thread pool) both call this, so the fields are claimed atomically.
+    /// </summary>
+    private void StopPoll()
+    {
+        var cts = Interlocked.Exchange(ref _pollCts, null);
+        var timer = Interlocked.Exchange(ref _poll, null);
+        cts?.Cancel();
+        cts?.Dispose();
+        timer?.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        StopPoll();
+        // Wait for a tick already on its way to the database.
+        await _calls.LeaveAsync();
     }
 
     /// <summary>
