@@ -20,6 +20,10 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
 {
     private static readonly DateTime Tonight = new(2026, 10, 8, DependencyDriftScheduler.SweepHourUtc, 10, 0, DateTimeKind.Utc);
     private readonly TestDb _db = new();
+    private readonly DeferredRepositoryRechecks _deferred = new();
+
+    /// <summary>The organisation's scan gate, this class's own: other classes act as the same organisation.</summary>
+    private readonly KeyedGate<int> _gate = new();
 
     public void Dispose() => _db.Dispose();
 
@@ -158,6 +162,63 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
         check.PullRequestNumber.Should().BeNull("the pull request is no longer open");
         check.MissingPaths.Should().BeEmpty();
         check.CheckedAt.Should().BeAfter(yesterday);
+    }
+
+    [Fact]
+    public async Task A_repository_left_for_later_is_read_once_its_organisations_check_has_finished()
+    {
+        // A workbench pull request closed while the organisation was being checked (#1942):
+        // the webhook worker marked it closed and parked the read rather than wait.
+        const string repo = "cronus-dk/payment-import";
+        await SeedSolutionAsync("CRONUS A/S", repo, ownerId: null, blocked: null);
+        await ConnectGitHubAsync(link: false);
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                Repository = repo,
+                MissingPaths = [".gitignore"],
+                CheckedAt = DateTime.UtcNow.AddDays(-1),
+            });
+            await ctx.SaveChangesAsync();
+        }
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+            .On(HttpMethod.Get, $"/repos/{repo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(repo))
+            .On(HttpMethod.Get, $"/repos/{repo}/contents/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .On(HttpMethod.Get, $"/repos/{repo}/pulls", HttpStatusCode.OK, "[]")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/ref/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var scheduler = NewScheduler(api);
+        _deferred.Add(ALDevToolbox.Services.AmbientOrganizationScope.OrganizationIdentity.ForOrganization(TestDb.DefaultOrgId, isSystem: false), repo);
+
+        using (await _gate.EnterAsync(TestDb.DefaultOrgId))
+        {
+            await scheduler.CheckDeferredRepositoriesAsync(CancellationToken.None);
+            _deferred.Count.Should().Be(1, "the check that is running still holds the organisation");
+            api.Calls.Should().BeEmpty();
+        }
+
+        await scheduler.CheckDeferredRepositoriesAsync(CancellationToken.None);
+
+        _deferred.Count.Should().Be(0);
+        await using var read = _db.NewContext();
+        (await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync()).MissingPaths
+            .Should().BeEmpty("the repository was read again");
+    }
+
+    [Fact]
+    public void A_repository_parked_again_while_it_is_being_read_stays_parked()
+    {
+        var identity = ALDevToolbox.Services.AmbientOrganizationScope.OrganizationIdentity.ForOrganization(TestDb.DefaultOrgId, isSystem: false);
+        _deferred.Add(identity, "cronus-dk/payment-import");
+        var reading = _deferred.Snapshot().Single();
+        _deferred.Add(identity, "CRONUS-DK/payment-import");
+
+        _deferred.Remove(reading);
+
+        _deferred.Count.Should().Be(1, "the second close may have come after the read");
     }
 
     private const long InstallationId = 42;
@@ -307,8 +368,13 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
                 _db.NewGenerationService(ctx),
                 _db.OrgContext,
                 TimeProvider.System,
-                NullLogger<RepositoryFilesService>.Instance);
+                sp.GetRequiredService<DeferredRepositoryRechecks>(),
+                NullLogger<RepositoryFilesService>.Instance)
+            {
+                ScanGate = _gate,
+            };
         });
+        services.AddSingleton(_deferred);
         return new DependencyDriftScheduler(
             services.BuildServiceProvider(),
             TimeProvider.System,

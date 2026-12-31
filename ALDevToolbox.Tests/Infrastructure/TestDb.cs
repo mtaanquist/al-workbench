@@ -89,6 +89,9 @@ public sealed class TestDb : IDisposable
 
     public TestOrganizationContext OrgContext { get; } = new() { CurrentOrganizationId = DefaultOrgId };
 
+    /// <summary>The scan gate the services this fixture registers use; see <see cref="AddGitHubServices"/>.</summary>
+    private readonly ALDevToolbox.Services.Workers.KeyedGate<int> _scanGate = new();
+
     /// <summary>
     /// Counts EF commands still holding a connection on this fixture's
     /// database. Component tests register it on the DbContext they hand to
@@ -901,7 +904,16 @@ public sealed class TestDb : IDisposable
         services.AddSingleton<ALDevToolbox.Services.ObjectExplorer.Explore.ObjectExplorerLinks>();
         services.AddScoped<ALDevToolbox.Services.GitHub.DependencyDriftService>();
         services.AddScoped<ALDevToolbox.Services.GitHub.RepositoryListService>();
-        services.AddScoped<ALDevToolbox.Services.GitHub.RepositoryFilesService>();
+        // The organisation's scan gate is process-wide, and every test class acts as the
+        // same organisation: a gate per fixture keeps one class's check from making
+        // another's step aside (#1942).
+        services.AddScoped(sp =>
+        {
+            var files = ActivatorUtilities.CreateInstance<ALDevToolbox.Services.GitHub.RepositoryFilesService>(sp);
+            files.ScanGate = _scanGate;
+            return files;
+        });
+        services.TryAddSingleton<ALDevToolbox.Services.GitHub.DeferredRepositoryRechecks>();
         services.AddScoped<ALDevToolbox.Services.GitHub.WorkbenchPullRequestMergeService>();
         // A push refreshes the modules copied from the pushed branch (#1415).
         services.TryAddSingleton(TimeProvider.System);

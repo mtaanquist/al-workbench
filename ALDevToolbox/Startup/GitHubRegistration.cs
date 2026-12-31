@@ -52,6 +52,8 @@ public static class GitHubRegistration
         // Merging the workbench's own pull requests once their build is green (#1938).
         services.AddScoped<WorkbenchPullRequestMergeService>();
         services.AddSingleton<GitHubWebhookQueue>();
+        // Repositories to read again once a running check finishes (#1942); drained by DependencyDriftScheduler.
+        services.AddSingleton<DeferredRepositoryRechecks>();
         // The endpoint's slots for reading a push body past a megabyte (#1126, #1174).
         services.AddSingleton<GitHubWebhookBodyGate>();
         // GitHub's published webhook address ranges, checked before a delivery's body

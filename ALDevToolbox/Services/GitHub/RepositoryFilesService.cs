@@ -64,6 +64,7 @@ public sealed class RepositoryFilesService
     private readonly GenerationService _generation;
     private readonly IOrganizationContext _orgContext;
     private readonly TimeProvider _clock;
+    private readonly DeferredRepositoryRechecks _deferred;
     private readonly ILogger<RepositoryFilesService> _logger;
 
     public RepositoryFilesService(
@@ -75,6 +76,7 @@ public sealed class RepositoryFilesService
         GenerationService generation,
         IOrganizationContext orgContext,
         TimeProvider clock,
+        DeferredRepositoryRechecks deferred,
         ILogger<RepositoryFilesService> logger)
     {
         _db = db;
@@ -85,8 +87,16 @@ public sealed class RepositoryFilesService
         _generation = generation;
         _orgContext = orgContext;
         _clock = clock;
+        _deferred = deferred;
         _logger = logger;
     }
+
+    /// <summary>
+    /// The organisation's scan gate, shared with <see cref="DependencyDriftService"/>. A test
+    /// gives an instance a gate of its own, so test classes running side by side as the same
+    /// organisation cannot take it from each other.
+    /// </summary>
+    internal ALDevToolbox.Services.Workers.KeyedGate<int> ScanGate { get; set; } = DependencyDriftService.ScanGate;
 
     private int RequireOrganizationId() => _orgContext.CurrentOrganizationId
         ?? throw new InvalidOperationException("No organization in scope; the workspace files check ran outside an authenticated request.");
@@ -106,7 +116,7 @@ public sealed class RepositoryFilesService
 
         // One reader per organisation at a time, shared with the drift scan, so two
         // people checking at once wait for each other rather than collide on the row.
-        using var gate = await DependencyDriftService.ScanGate.EnterAsync(orgId, ct);
+        using var gate = await ScanGate.EnterAsync(orgId, ct);
         return await CheckRepositoryHoldingGateAsync(fullName, ct);
     }
 
@@ -145,7 +155,7 @@ public sealed class RepositoryFilesService
     public async Task<int> CheckAllAsync(CancellationToken ct = default)
     {
         var orgId = RequireOrganizationId();
-        using var gate = await DependencyDriftService.ScanGate.EnterAsync(orgId, ct);
+        using var gate = await ScanGate.EnterAsync(orgId, ct);
         var status = await _connection.GetStatusAsync(ct);
         if (status.InstallationId is not { } installationId || string.IsNullOrWhiteSpace(status.OrgLogin)) return 0;
 
@@ -190,8 +200,9 @@ public sealed class RepositoryFilesService
     /// installation, with no person in scope, so nothing here is narrowed by who may
     /// see the solution: nothing is shown to anyone, and the rows written are the
     /// organisation's own. The pull request is marked closed straight away; the
-    /// repository is then read again as "Check again" would, after waiting a short
-    /// while for a check of the organisation that is already running.</para>
+    /// repository is then read again as "Check again" would, or, when a check of the
+    /// organisation is running, left to <see cref="DependencyDriftScheduler"/> to read once
+    /// it has finished (<see cref="DeferredRepositoryRechecks"/>).</para>
     /// </summary>
     public async Task<bool> RefreshAfterPullRequestClosedAsync(string repository, int number, CancellationToken ct = default)
     {
@@ -217,36 +228,22 @@ public sealed class RepositoryFilesService
 
         // A check of the organisation that is already running may have read this
         // repository before the close and would write the open pull request back, so
-        // this waits for it rather than stepping aside - but only for a while: the
-        // webhook worker has other deliveries behind this one, and the nightly pass can
-        // hold the gate longer than that. Past it, the row stays as marked above
-        // unless that check had already read it.
-        IDisposable? gate;
-        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-            wait.CancelAfter(GateWait);
-            try
-            {
-                gate = await DependencyDriftService.ScanGate.EnterAsync(orgId, wait.Token);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                gate = null;
-            }
-        }
+        // the repository is read again once it is done - but not here: this runs in the
+        // webhook worker's one drain loop, and the nightly pass can hold the gate for many
+        // minutes with every other delivery queued behind it. The scheduler picks it up.
+        var gate = ScanGate.TryEnter(orgId);
         if (gate is null)
         {
+            _deferred.Add(AmbientOrganizationScope.OrganizationIdentity.FromContext(_orgContext, "deferring a repository check"), fullName);
             _logger.LogInformation(
-                "Pull request #{PullRequestNumber} on {RepoFullName} closed while organisation {OrgId} was being checked; it is marked closed, and the next check reads the repository.",
+                "Pull request #{PullRequestNumber} on {RepoFullName} closed while organisation {OrgId} was being checked; it is marked closed, and the repository is read again once that check finishes.",
                 number, fullName, orgId);
             return true;
         }
 
         using (gate)
         {
-            // Each read on its own: GitHub failing one leaves the other worth doing.
-            var files = await TryCheckAsync(() => CheckRepositoryHoldingGateAsync(fullName, ct), "workspace files", fullName, ct);
-            var drift = await TryCheckAsync(() => _drift.CheckRepositoryHoldingGateAsync(fullName, ct), "app.json", fullName, ct);
+            var (files, drift) = await CheckAgainHoldingGateAsync(fullName, ct);
             _logger.LogInformation(
                 "Pull request #{PullRequestNumber} on {RepoFullName} closed; checked the repository again for organisation {OrgId} (workspace files {FilesOutcome}, app.json {DriftOutcome}).",
                 number, fullName, orgId, files, drift);
@@ -254,8 +251,32 @@ public sealed class RepositoryFilesService
         return true;
     }
 
-    /// <summary>How long a merged or closed pull request's follow-up waits for a running check.</summary>
-    internal static TimeSpan GateWait { get; set; } = TimeSpan.FromMinutes(2);
+    /// <summary>
+    /// The re-read <see cref="RefreshAfterPullRequestClosedAsync"/> left for later because a
+    /// check of the organisation was running. Runs from <see cref="DependencyDriftScheduler"/>
+    /// under the organisation's ambient scope. False, having done nothing, while the gate
+    /// is still taken: the scheduler asks again on its next poll.
+    /// </summary>
+    internal async Task<bool> CheckAgainIfFreeAsync(string fullName, CancellationToken ct = default)
+    {
+        var orgId = RequireOrganizationId();
+        using var gate = ScanGate.TryEnter(orgId);
+        if (gate is null) return false;
+        var (files, drift) = await CheckAgainHoldingGateAsync(fullName, ct);
+        _logger.LogInformation(
+            "Checked {RepoFullName} again for organisation {OrgId} after a pull request closed during a check (workspace files {FilesOutcome}, app.json {DriftOutcome}).",
+            fullName, orgId, files, drift);
+        return true;
+    }
+
+    private async Task<(RepositoryCheckOutcome? Files, RepositoryCheckOutcome? Drift)> CheckAgainHoldingGateAsync(
+        string fullName, CancellationToken ct)
+    {
+        // Each read on its own: GitHub failing one leaves the other worth doing.
+        var files = await TryCheckAsync(() => CheckRepositoryHoldingGateAsync(fullName, ct), "workspace files", fullName, ct);
+        var drift = await TryCheckAsync(() => _drift.CheckRepositoryHoldingGateAsync(fullName, ct), "app.json", fullName, ct);
+        return (files, drift);
+    }
 
     private async Task<RepositoryCheckOutcome?> TryCheckAsync(
         Func<Task<RepositoryCheckOutcome>> check, string what, string fullName, CancellationToken ct)

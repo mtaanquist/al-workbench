@@ -31,6 +31,10 @@ public sealed class RepositoryFilesServiceTests : IDisposable
     private const string CodeWorkspace = "cronus.code-workspace";
 
     private readonly TestDb _db = new();
+    private readonly DeferredRepositoryRechecks _deferred = new();
+
+    /// <summary>The organisation's scan gate, this class's own: other classes act as the same organisation.</summary>
+    private readonly ALDevToolbox.Services.Workers.KeyedGate<int> _gate = new();
 
     public RepositoryFilesServiceTests()
     {
@@ -599,33 +603,36 @@ public sealed class RepositoryFilesServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_close_during_a_running_check_waits_for_it_and_then_reads_the_repository()
+    public async Task A_close_during_a_running_check_does_not_wait_and_leaves_the_read_for_later()
     {
+        // The webhook worker is one drain loop for every delivery: waiting here for the
+        // nightly pass would hold all of them up.
         await ReadyAsync();
         await SeedSolutionAsync();
         await SeedFileCheckAsync(pullRequestNumber: 31);
         var api = RepositoryApi();
         var (service, ctx) = NewService(api);
         await using var _ = ctx;
-        var running = await DependencyDriftService.ScanGate.EnterAsync(TestDb.DefaultOrgId);
 
-        var refresh = service.RefreshAfterPullRequestClosedAsync(Repo, 31);
-        while (DependencyDriftService.ScanGate.WaitingCount(TestDb.DefaultOrgId) == 0 && !refresh.IsCompleted)
+        using (await _gate.EnterAsync(TestDb.DefaultOrgId))
         {
-            await Task.Delay(10);
+            var refresh = service.RefreshAfterPullRequestClosedAsync(Repo, 31);
+            (await refresh.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeTrue();
+            (await service.CheckAgainIfFreeAsync(Repo)).Should().BeFalse("the other check still holds the organisation");
         }
-        api.Calls.Should().BeEmpty("nothing is read while the other check holds the organisation");
-        running.Dispose();
 
-        (await refresh).Should().BeTrue();
-        await using var read = _db.NewContext();
-        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
-        check.PullRequestNumber.Should().BeNull();
-        check.MissingPaths.Should().NotEqual(["stale.txt"], "the repository was read once the other check finished");
+        await using (var read = _db.NewContext())
+        {
+            var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+            check.PullRequestNumber.Should().BeNull("the pull request is marked closed straight away");
+            check.MissingPaths.Should().Equal(["stale.txt"]);
+        }
+        api.Calls.Should().BeEmpty();
+        _deferred.Snapshot().Should().ContainSingle().Which.Repository.Should().Be(Repo);
     }
 
     [Fact]
-    public async Task A_close_during_a_check_that_runs_too_long_still_clears_the_pull_request()
+    public async Task A_read_left_for_later_reads_the_repository_once_the_check_has_finished()
     {
         await ReadyAsync();
         await SeedSolutionAsync();
@@ -633,24 +640,13 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         var api = RepositoryApi();
         var (service, ctx) = NewService(api);
         await using var _ = ctx;
-        var wait = RepositoryFilesService.GateWait;
-        RepositoryFilesService.GateWait = TimeSpan.FromMilliseconds(100);
-        try
-        {
-            using var running = await DependencyDriftService.ScanGate.EnterAsync(TestDb.DefaultOrgId);
 
-            (await service.RefreshAfterPullRequestClosedAsync(Repo, 31)).Should().BeTrue();
-        }
-        finally
-        {
-            RepositoryFilesService.GateWait = wait;
-        }
+        (await service.CheckAgainIfFreeAsync(Repo)).Should().BeTrue();
 
         await using var read = _db.NewContext();
         var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
-        check.PullRequestNumber.Should().BeNull();
-        check.MissingPaths.Should().Equal(["stale.txt"], "the next check reads the repository, not this one");
-        api.Calls.Should().BeEmpty();
+        check.MissingPaths.Should().NotEqual(["stale.txt"], "the repository was read again");
+        api.Calls.Should().Contain(c => c.Contains($"/repos/{Repo}/contents/"));
     }
 
     // ── Open pull request and branch counts (#1944) ──────────────────────
@@ -764,7 +760,11 @@ public sealed class RepositoryFilesServiceTests : IDisposable
             _db.NewGenerationService(ctx),
             _db.OrgContext,
             TimeProvider.System,
-            NullLogger<RepositoryFilesService>.Instance);
+            _deferred,
+            NullLogger<RepositoryFilesService>.Instance)
+        {
+            ScanGate = _gate,
+        };
         return (service, ctx);
     }
 
