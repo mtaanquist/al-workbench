@@ -69,7 +69,6 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         GitHubPullRequestJob pr => $"{pr.RepositoryFullName}#{pr.PullRequestNumber}@{pr.HeadSha}",
         GitHubPushJob push => $"{push.RepositoryFullName}:{push.Branch}@{push.HeadSha}",
         GitHubMergedPullRequestJob merged => $"{merged.RepositoryFullName}#{merged.Number} merged",
-        _ => job.RepositoryFullName,
     };
 
     /// <summary>
@@ -128,16 +127,13 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         }
     }
 
-    private async Task RunDeliveryAsync(GitHubWebhookJob job, CancellationToken ct)
+    // An expression over the closed job hierarchy, so a new kind of delivery that is
+    // routed nowhere fails the build (#1751).
+    private Task RunDeliveryAsync(GitHubWebhookJob job, CancellationToken ct) => job switch
     {
-        if (job is not GitHubPullRequestJob pullRequest)
-        {
-            await RecordBranchActivityAsync(job, ct).ConfigureAwait(false);
-            return;
-        }
-
-        await BuildPullRequestAsync(pullRequest, ct).ConfigureAwait(false);
-    }
+        GitHubPullRequestJob pullRequest => BuildPullRequestAsync(pullRequest, ct),
+        GitHubPushJob or GitHubMergedPullRequestJob => RecordBranchActivityAsync(job, ct),
+    };
 
     /// <summary>
     /// Records a push or a merged pull request for the organisation that connected
@@ -166,7 +162,9 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         {
             GitHubPushJob push => await activity.RecordPushAsync(push, ct).ConfigureAwait(false),
             GitHubMergedPullRequestJob merged => await activity.RecordMergedPullRequestAsync(merged, ct).ConfigureAwait(false),
-            _ => 0,
+            // RunDeliveryAsync sends an open pull request to the build, never here.
+            GitHubPullRequestJob => throw new System.Diagnostics.UnreachableException(
+                "An open pull request is built, not recorded as branch activity."),
         };
         if (matched == 0)
         {
