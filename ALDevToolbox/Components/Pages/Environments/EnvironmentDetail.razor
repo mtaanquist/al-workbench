@@ -143,7 +143,7 @@
                 @if (_canManage && !Row.IsSoftDeleted && !Row.IsOnPremises && BcEnvironmentTypes.IsSandbox(Row.EnvironmentType))
                 {
                     <button type="button" class="btn btn--sm @(_settingBusy is "match-check" or "match" ? "btn--loading" : "")"
-                            @onclick="MatchProductionAsync" disabled="@(_settingSaving || _settingBusy == "match-check")"
+                            @onclick="MatchProductionAsync" disabled="@_settingSaving"
                             title="Give this sandbox a production environment's database configuration for a few days">
                         <Icon Name="database" Width="14" Height="14" />
                         <span class="btn__label">@(_settingBusy switch { "match-check" => "Checking", "match" => "Starting", _ => "Match production..." })</span>
@@ -2944,6 +2944,8 @@
         if (_matchDialog is null) return;
 
         ProductionMatchPreview preview;
+        // Saving as well as busy, so no other write starts under the read.
+        _settingSaving = true;
         _settingBusy = "match-check";
         _settingError = null;
         _settingDone = null;
@@ -2974,6 +2976,7 @@
         }
         finally
         {
+            _settingSaving = false;
             _settingBusy = null;
         }
 

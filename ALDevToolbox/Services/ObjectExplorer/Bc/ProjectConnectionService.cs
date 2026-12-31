@@ -1039,7 +1039,8 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
                 .Where(a => a.ProjectId == projectId && a.EnvironmentId == environmentId
                             && a.BcOperationId == null && a.SentAt != null && a.SentAt >= from && a.SentAt <= to
                             && (a.Kind == UpgradeActionKind.PushDateToLatest || a.Kind == UpgradeActionKind.RunNow
-                                || a.Kind == UpgradeActionKind.SelectVersion || a.Kind == UpgradeActionKind.RecoverEnvironment))
+                                || a.Kind == UpgradeActionKind.SelectVersion || a.Kind == UpgradeActionKind.RecoverEnvironment
+                                || a.Kind == UpgradeActionKind.MatchProductionConfiguration))
                 .Select(a => new { a.Id, a.Kind, SentAt = a.SentAt!.Value, a.RequestedBy })
                 .ToListAsync(ct)
             : [];
@@ -1076,6 +1077,7 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
     {
         "modify" => [UpgradeActionKind.PushDateToLatest, UpgradeActionKind.RunNow, UpgradeActionKind.SelectVersion],
         "recover" => [UpgradeActionKind.RecoverEnvironment],
+        "movetoproductiondatabaseconfiguration" => [UpgradeActionKind.MatchProductionConfiguration],
         _ => null,
     };
 
@@ -1470,7 +1472,7 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
         }
 
         await RecordEnvironmentActionAsync(projectId, env.Id, UpgradeActionKind.MatchProductionConfiguration,
-            $"Asked Business Central to give {env.Name} production's database configuration for {BcProductionMatchMetrics.DefaultDurationInHours} hours.", ct,
+            $"Asked Business Central to give {env.Name} production's database configuration for the period Business Central sets.", ct,
             Guid.TryParse(started.OperationId, out var operationId) ? operationId : null);
 
         _panelCache.Invalidate(projectId, environmentId);

@@ -1548,7 +1548,7 @@ public sealed class ProjectConnectionServiceTests : IDisposable
         entry.Status.Should().Be(UpgradeActionStatus.Sent, "a record, never something for the worker to fire");
         entry.BcOperationId.Should().Be(Guid.Parse(admin.MatchOperationId!),
             "the operation id is what lets the Operations tab name who started it");
-        entry.Outcome.Should().Contain("72 hours");
+        entry.Outcome.Should().Contain("CRONUS-Test").And.Contain("production's database configuration");
     }
 
     /// <summary>Business Central offers it for sandboxes only; the refusal comes before anything is sent.</summary>

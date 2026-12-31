@@ -612,6 +612,10 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
         await SeedCredentialsAsync(projectId);
         _panels.Set(projectId, envId, Panel());
         _admin.OnSessions = () => [Session(1, "anna@cronus.example")];
+        // Midnight UTC on the 1st, as Business Central sends it: shown as that day in any zone.
+        var nextMonth = DateTime.UtcNow.AddMonths(1);
+        _admin.Metrics = new BcProductionMatchMetrics(3, 2,
+            new DateTimeOffset(nextMonth.Year, nextMonth.Month, 1, 0, 0, 0, TimeSpan.Zero), true, null, 72);
 
         var cut = Render(envId);
 
@@ -623,6 +627,7 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
         {
             cut.Markup.Should().Contain("Match production on Production?");
             cut.Markup.Should().Contain("2 requests of 3 left this month");
+            cut.Markup.Should().Contain($"starts again on 1 {System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(nextMonth.Month)}");
             cut.Find(".note--warn").TextContent.Should().Contain("restarts the environment").And.Contain("1 end-user");
         });
 

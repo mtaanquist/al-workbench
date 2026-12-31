@@ -41,7 +41,8 @@
                 their sandboxes.
                 @if (metrics.ResetsAtUtc is { } resets)
                 {
-                    <text> The count starts again on <Timestamp Value="@resets.UtcDateTime" Format="d MMM yyyy" />.</text>
+                    @* Midnight UTC on the 1st: a calendar date, not a moment, so not shifted into a time zone. *@
+                    <text> The count starts again on @ResetDay(resets).</text>
                 }
             </p>
         }
@@ -90,6 +91,10 @@
                 + $"{Count(sessions.DelegatedUsers, "delegated user", "delegated users")} {(people == 1 ? "is" : "are")} signed in.";
         }
     }
+
+    /// <summary>The UTC calendar day the count resets, as "1 February" - a day, not a moment to convert.</summary>
+    private static string ResetDay(DateTimeOffset resets) =>
+        $"{resets.UtcDateTime.Day} {System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(resets.UtcDateTime.Month)}";
 
     private static string Count(int n, string one, string many) => n == 1 ? $"1 {one}" : $"{n} {many}";
 
