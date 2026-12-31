@@ -42,7 +42,7 @@ public sealed partial class OnPremisesTierActionService
         if (facts is null || facts.EnvironmentUnlinked) return null;
         var canManage = await _access.CanManageAsync(env.ProjectId, env.CreatedBy, ct);
         var changeable = Changeable(facts);
-        var unavailable = SettingRefusal(facts);
+        var unavailable = SettingRefusal(facts) ?? SettingHoursRefusal(facts);
         var restart = await SettingRestartRefusalAsync(facts, forDialog: true, ct);
         var plan = await PlanAsync(env, facts, ServiceTierAction.Restart, forDialog: true, ct);
         return new ServerSettingChangeView(canManage, changeable, unavailable, restart, plan.IsProduction);
@@ -89,6 +89,12 @@ public sealed partial class OnPremisesTierActionService
             {
                 ["environment"] = $"{OnPremisesDeployFacts.NotAllowed}: {key} is not one of the settings AL Workbench may change on {facts.TierName}. Ask the customer's IT to add it.",
             });
+        }
+        // The gateway checks the change hours when the change reaches it; refused here, the
+        // person hears it now rather than from a failed row in the history.
+        if (SettingHoursRefusal(facts) is { } hoursRefusal)
+        {
+            throw new PlanValidationException(new Dictionary<string, string> { ["environment"] = hoursRefusal });
         }
         if (GatewayServerSettingParameters.Problem(key, value) is { } problem)
         {
@@ -194,6 +200,19 @@ public sealed partial class OnPremisesTierActionService
             return $"{OnPremisesDeployFacts.NotAllowed}: the gateway's settings file is missing or has mistakes, so the gateway only reads until the customer's IT corrects it.";
         }
         return null;
+    }
+
+    /// <summary>
+    /// Why a change sent now would be refused by the tier's change hours, as the gateway reads
+    /// them in its own time zone; null inside them, or when the hours or the zone are not known.
+    /// </summary>
+    private string? SettingHoursRefusal(OnPremisesDeployFacts facts)
+    {
+        if (GatewayZone(facts) is not { } zone) return null;
+        var local = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(Now, zone));
+        return AllChangeHours(facts, [facts.TierName]).FirstOrDefault(h => !h.Contains(local)) is { } hours
+            ? $"The customer's gateway allows changes to {facts.TierName} only from {hours.StartText} to {hours.EndText}, its local time. Try again in that window."
+            : null;
     }
 
     /// <summary>
