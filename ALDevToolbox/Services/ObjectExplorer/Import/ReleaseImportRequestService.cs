@@ -65,7 +65,7 @@ public sealed record ReleaseRetrySubmission(
 /// <see cref="PlanValidationException"/>s so the form can render them inline
 /// against the field the admin typed in.
 /// </summary>
-public abstract record ReleaseImportOutcome
+public closed record ReleaseImportOutcome
 {
     /// <summary>The release row exists and its ingest is on the queue.</summary>
     public sealed record Queued(int ReleaseId) : ReleaseImportOutcome;

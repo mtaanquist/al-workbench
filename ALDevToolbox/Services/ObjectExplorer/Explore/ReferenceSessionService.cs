@@ -178,47 +178,49 @@ public sealed class ReferenceSessionService
             LeftOperator: click.LeftContext.Operator,
             FileContent: meta.Content), ct);
 
-        switch (resolution?.Target)
+        var seedReleaseId = viewReleaseId ?? meta.ReleaseId;
+        return resolution?.Target switch
         {
-            case ResolutionTarget.CatalogObject catalog:
-                return await CreateSystemReferencesFromObjectAsync(
-                    catalog.ObjectId, ownerKey, viewReleaseId ?? meta.ReleaseId, ct);
-            case ResolutionTarget.GlobalVariable variable:
-                var type = await _db.OeModuleVariables.AsNoTracking()
-                    .Where(v => v.Id == variable.VariableId)
-                    .Select(v => new { v.TargetAppId, v.TargetObjectKind, v.TargetObjectId, v.TargetObjectName })
-                    .SingleOrDefaultAsync(ct);
-                if (type?.TargetAppId is not { } appId
-                    || string.IsNullOrEmpty(type.TargetObjectKind)
-                    || string.IsNullOrEmpty(type.TargetObjectName))
-                {
-                    return null;
-                }
-                if (viewReleaseId is { } view && view != meta.ReleaseId && !await SeedVisibleAsync(view, ct))
-                {
-                    return null;
-                }
-                return await StoreSystemReferencesAsync(
-                    viewReleaseId ?? meta.ReleaseId, appId, type.TargetObjectKind,
-                    type.TargetObjectId, type.TargetObjectName, ownerKey, ct);
-            case ResolutionTarget.LocalVariable local:
-                // A variable declared in this file, local or global: its
-                // declared type names the object, looked up by kind and name
-                // so a page cannot stand in for the table of the same name.
-                if (Services.Al.AlGoToDefinitionLocator.ResolveVariableObjectType(meta.Content, local.Name)
-                    is not { } declared)
-                {
-                    return null;
-                }
-                var typeObject = await ChainObjectResolution.ResolveObjectAsync(
-                    _db, meta.ReleaseId, declared.Name, declared.Kind, objectId: null, ct);
-                return typeObject is null
-                    ? null
-                    : await CreateSystemReferencesFromObjectAsync(
-                        typeObject.Id, ownerKey, viewReleaseId ?? meta.ReleaseId, ct);
-            default:
-                return null;
+            null => null,
+            ResolutionTarget.CatalogObject catalog => await CreateSystemReferencesFromObjectAsync(
+                catalog.ObjectId, ownerKey, seedReleaseId, ct),
+            ResolutionTarget.GlobalVariable variable => await SystemReferencesFromGlobalVariableAsync(
+                variable.VariableId, meta.ReleaseId, viewReleaseId, ownerKey, ct),
+            // A variable declared in this file, local or global: its declared type
+            // names the object, looked up by kind and name so a page cannot stand
+            // in for the table of the same name.
+            ResolutionTarget.LocalVariable local =>
+                Services.Al.AlGoToDefinitionLocator.ResolveVariableObjectType(meta.Content, local.Name) is { } declared
+                && await ChainObjectResolution.ResolveObjectAsync(
+                    _db, meta.ReleaseId, declared.Name, declared.Kind, objectId: null, ct) is { } typeObject
+                    ? await CreateSystemReferencesFromObjectAsync(typeObject.Id, ownerKey, seedReleaseId, ct)
+                    : null,
+            // A procedure or field: built-in calls are listed per object, so a member names none.
+            ResolutionTarget.MemberSymbol => null,
+        };
+    }
+
+    /// <summary>Built-in calls for the object a global variable's declared type names.</summary>
+    private async Task<ReferenceSession?> SystemReferencesFromGlobalVariableAsync(
+        long variableId, int fileReleaseId, int? viewReleaseId, string ownerKey, CancellationToken ct)
+    {
+        var type = await _db.OeModuleVariables.AsNoTracking()
+            .Where(v => v.Id == variableId)
+            .Select(v => new { v.TargetAppId, v.TargetObjectKind, v.TargetObjectId, v.TargetObjectName })
+            .SingleOrDefaultAsync(ct);
+        if (type?.TargetAppId is not { } appId
+            || string.IsNullOrEmpty(type.TargetObjectKind)
+            || string.IsNullOrEmpty(type.TargetObjectName))
+        {
+            return null;
         }
+        if (viewReleaseId is { } view && view != fileReleaseId && !await SeedVisibleAsync(view, ct))
+        {
+            return null;
+        }
+        return await StoreSystemReferencesAsync(
+            viewReleaseId ?? fileReleaseId, appId, type.TargetObjectKind,
+            type.TargetObjectId, type.TargetObjectName, ownerKey, ct);
     }
 
     private async Task<ReferenceSession> StoreSystemReferencesAsync(
@@ -575,38 +577,24 @@ public sealed class ReferenceSessionService
             return null;
         }
 
-        switch (resolution.Target)
+        _logger.LogInformation(
+            "FindRefsAtPosition FileId={FileId} Word='{Word}' Qualifier='{Qual}' resolved-via={Reason} to {Target}.",
+            fileId, click.Word, click.LeftContext.Qualifier, resolution.Reason, resolution.Target);
+        return resolution.Target switch
         {
-            case ResolutionTarget.CatalogObject catalog:
-                _logger.LogInformation(
-                    "FindRefsAtPosition FileId={FileId} Word='{Word}' resolved-via={Reason} to ObjectId={ObjectId}.",
-                    fileId, click.Word, resolution.Reason, catalog.ObjectId);
-                // Seed at the view Release when the viewer carries one (a base
-                // file opened from a project Release), else the clicked file's
-                // own Release. The chain walk only goes upward, so the seed must
-                // be the descendant to surface the project's own references.
-                return await CreateFromSymbolAsync(catalog.ObjectId, ownerKey, viewReleaseId ?? meta.ReleaseId, ct);
-            case ResolutionTarget.MemberSymbol member:
-                _logger.LogInformation(
-                    "FindRefsAtPosition FileId={FileId} Word='{Word}' Qualifier='{Qual}' resolved-via={Reason} to SymbolId={SymbolId}.",
-                    fileId, click.Word, click.LeftContext.Qualifier, resolution.Reason, member.SymbolId);
-                return await CreateFromMemberSymbolAsync(member.SymbolId, ownerKey, viewReleaseId ?? meta.ReleaseId, ct);
-            case ResolutionTarget.GlobalVariable variable:
-                _logger.LogInformation(
-                    "FindRefsAtPosition FileId={FileId} Word='{Word}' resolved-via={Reason} to VariableId={VariableId} on OwnerObjectId={OwnerObjectId}.",
-                    fileId, click.Word, resolution.Reason, variable.VariableId, variable.OwnerObjectId);
-                return await CreateFromGlobalVariableAsync(variable.VariableId, ownerKey, ct);
-            case ResolutionTarget.LocalVariable local:
-                _logger.LogInformation(
-                    "FindRefsAtPosition FileId={FileId} Word='{Word}' resolved-via={Reason} to local var in same file.",
-                    fileId, click.Word, resolution.Reason);
-                return await CreateFromLocalVariableAsync(local.FileId, local.Name, ownerKey, ct);
-            default:
-                _logger.LogInformation(
-                    "FindRefsAtPosition FileId={FileId} resolved to unknown target {Target}.",
-                    fileId, resolution.Target);
-                return null;
-        }
+            // Seed at the view Release when the viewer carries one (a base
+            // file opened from a project Release), else the clicked file's
+            // own Release. The chain walk only goes upward, so the seed must
+            // be the descendant to surface the project's own references.
+            ResolutionTarget.CatalogObject catalog =>
+                await CreateFromSymbolAsync(catalog.ObjectId, ownerKey, viewReleaseId ?? meta.ReleaseId, ct),
+            ResolutionTarget.MemberSymbol member =>
+                await CreateFromMemberSymbolAsync(member.SymbolId, ownerKey, viewReleaseId ?? meta.ReleaseId, ct),
+            ResolutionTarget.GlobalVariable variable =>
+                await CreateFromGlobalVariableAsync(variable.VariableId, ownerKey, ct),
+            ResolutionTarget.LocalVariable local =>
+                await CreateFromLocalVariableAsync(local.FileId, local.Name, ownerKey, ct),
+        };
     }
 
     /// <summary>

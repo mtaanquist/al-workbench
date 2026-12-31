@@ -168,7 +168,7 @@ public sealed record ReleaseImportJob(
     bool Resumed = false);
 
 /// <summary>Where the worker gets the bytes from.</summary>
-public abstract record ReleaseImportSource
+public closed record ReleaseImportSource
 {
     /// <summary>Download the full DVD ZIP from a (already allow-list-validated) URL, then keep only the DVD subset.</summary>
     public sealed record Url(string DownloadUrl) : ReleaseImportSource;

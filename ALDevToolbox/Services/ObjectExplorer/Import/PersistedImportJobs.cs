@@ -138,63 +138,43 @@ public sealed class PersistedImportJobs
         ReleaseImportSource source,
         bool storeSymbolReference)
     {
-        var row = new OeImportJob
+        // A switch expression over the closed source hierarchy, so a new kind of source
+        // that isn't mapped here fails the build rather than getting no row (#1751).
+        var row = source switch
         {
-            OrganizationId = identity.OrganizationId,
-            ReleaseId = releaseId,
-            UserId = identity.UserId,
-            IsSiteAdmin = identity.IsSiteAdmin,
-            IsSystemOrganization = identity.IsSystemOrganization,
-            StoreSymbolReference = storeSymbolReference,
-            Status = "queued",
-            CreatedAt = _clock.GetUtcNow().UtcDateTime,
+            ReleaseImportSource.Url url => new OeImportJob { Kind = "url", DownloadUrl = url.DownloadUrl },
+            // Resumable like a URL import: the application-artifact URL was
+            // resolved from Microsoft's index before enqueue, so a restart
+            // re-downloads it idempotently into a fresh temp file.
+            ReleaseImportSource.BcArtifact artifact => new OeImportJob { Kind = "bc_artifact", DownloadUrl = artifact.ApplicationUrl },
+            // Resumable: the project id re-clones and rebuilds from scratch
+            // into fresh temp dirs, at the commits the build already recorded
+            // if it got that far (#1110), so a restart picks it back up
+            // idempotently like a URL/artifact import.
+            ReleaseImportSource.ProjectBuild build => new OeImportJob { Kind = "project_build", ProjectId = build.ProjectId },
+            ReleaseImportSource.StagedZip staged => new OeImportJob { Kind = "staged_zip", StagedZipPath = staged.TempPath, StagedIsDvd = staged.IsDvd },
+            // Like a staged zip, the temp file is container-local and not
+            // resumed across restarts; the encoding isn't persisted because
+            // the row is only ever marked failed on restart, never re-run.
+            ReleaseImportSource.CalTxt cal => new OeImportJob { Kind = "cal_txt", StagedZipPath = cal.TempPath },
+            // No payload - re-extracts from already-stored source (#291).
+            ReleaseImportSource.Backfill => new OeImportJob { Kind = BackfillKind },
+            // Like a staged zip, never resumed; a restart hands the release
+            // back ready instead (#1549).
+            ReleaseImportSource.AddModules add => new OeImportJob { Kind = AddModulesKind, StagedZipPath = add.TempPath },
+            // Held in memory for the life of one build and never given a row
+            // (ProjectBuildImporter enqueues it with JobRowId 0).
+            ReleaseImportSource.PullRequestBuild => throw new InvalidOperationException(
+                "A pull-request build is not persisted as an import job."),
         };
-        switch (source)
-        {
-            case ReleaseImportSource.Url url:
-                row.Kind = "url";
-                row.DownloadUrl = url.DownloadUrl;
-                break;
-            case ReleaseImportSource.BcArtifact artifact:
-                // Resumable like a URL import: the application-artifact URL was
-                // resolved from Microsoft's index before enqueue, so a restart
-                // re-downloads it idempotently into a fresh temp file.
-                row.Kind = "bc_artifact";
-                row.DownloadUrl = artifact.ApplicationUrl;
-                break;
-            case ReleaseImportSource.ProjectBuild build:
-                // Resumable: the project id re-clones and rebuilds from scratch
-                // into fresh temp dirs, at the commits the build already recorded
-                // if it got that far (#1110), so a restart picks it back up
-                // idempotently like a URL/artifact import.
-                row.Kind = "project_build";
-                row.ProjectId = build.ProjectId;
-                break;
-            case ReleaseImportSource.StagedZip staged:
-                row.Kind = "staged_zip";
-                row.StagedZipPath = staged.TempPath;
-                row.StagedIsDvd = staged.IsDvd;
-                break;
-            case ReleaseImportSource.CalTxt cal:
-                // Like a staged zip, the temp file is container-local and not
-                // resumed across restarts; the encoding isn't persisted because
-                // the row is only ever marked failed on restart, never re-run.
-                row.Kind = "cal_txt";
-                row.StagedZipPath = cal.TempPath;
-                break;
-            case ReleaseImportSource.Backfill:
-                // No payload — re-extracts from already-stored source (#291).
-                row.Kind = "backfill_system_references";
-                break;
-            case ReleaseImportSource.AddModules add:
-                // Like a staged zip, never resumed; a restart hands the release
-                // back ready instead (#1549).
-                row.Kind = AddModulesKind;
-                row.StagedZipPath = add.TempPath;
-                break;
-            default:
-                throw new InvalidOperationException($"Unknown import source {source.GetType().Name}.");
-        }
+        row.OrganizationId = identity.OrganizationId;
+        row.ReleaseId = releaseId;
+        row.UserId = identity.UserId;
+        row.IsSiteAdmin = identity.IsSiteAdmin;
+        row.IsSystemOrganization = identity.IsSystemOrganization;
+        row.StoreSymbolReference = storeSymbolReference;
+        row.Status = "queued";
+        row.CreatedAt = _clock.GetUtcNow().UtcDateTime;
         return row;
     }
 
