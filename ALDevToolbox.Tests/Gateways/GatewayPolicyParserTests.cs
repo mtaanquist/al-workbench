@@ -1,3 +1,4 @@
+using ALWorkbench.Gateway.Contracts;
 using ALWorkbench.Gateway.Core.Policy;
 using AwesomeAssertions;
 
@@ -351,7 +352,7 @@ public sealed class GatewayPolicyParserTests
         var errors = Errors("""
             change_hours = "20:00-06:00"
 
-            [gateway]
+            [server]
             change_hours = "20:00-06:00"
 
             [instance]
@@ -360,7 +361,7 @@ public sealed class GatewayPolicyParserTests
 
         errors.Should().HaveCount(3);
         errors[0].Should().StartWith("Line 1: 'change_hours' is outside any section");
-        errors[1].Should().StartWith("Line 3: [gateway] is not a section this file knows");
+        errors[1].Should().StartWith("Line 3: [server] is not a section this file knows");
         errors[2].Should().StartWith("Line 6: Write [[instance]] with double brackets");
     }
 
@@ -577,5 +578,26 @@ public sealed class GatewayPolicyParserTests
             """);
 
         errors.Should().Contain(e => e.Contains("without wildcards", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Machine_readings_are_on_unless_the_gateway_section_turns_them_off()
+    {
+        Valid(DesignExample).ReportMetrics.Should().BeTrue();
+        Valid(DesignExample + "\n[gateway]\nreport_metrics = true\n").ReportMetrics.Should().BeTrue();
+        var off = Valid(DesignExample + "\n[gateway]\nreport_metrics = false\n");
+        off.ReportMetrics.Should().BeFalse();
+        off.ToReport(GatewayPolicyStates.Valid, []).ReportMetrics.Should().BeFalse("AL Workbench says so on the gateway's page");
+        off.ReadOnly().ReportMetrics.Should().BeFalse("a file with mistakes keeps the choice of the last correct one");
+    }
+
+    [Fact]
+    public void The_gateway_section_twice_or_a_wrong_value_is_a_mistake()
+    {
+        Errors(DesignExample + "\n[gateway]\nreport_metrics = false\n[gateway]\nreport_metrics = true\n")
+            .Should().Contain(e => e.Contains("gateway"));
+        Errors(DesignExample + "\n[gateway]\nreport_on = false\n")
+            .Should().Contain(e => e.Contains("The settings are: report_metrics."));
+        Errors(DesignExample + "\n[gateway]\nreport_metrics = \"no\"\n").Should().NotBeEmpty();
     }
 }

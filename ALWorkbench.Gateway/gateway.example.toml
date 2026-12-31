@@ -205,3 +205,17 @@ licence_target = "NavDatabase"
 [[machine]]
 name = "CRONUS-BC02"
 method = "service-manager"
+
+
+# ---------------------------------------------------------------------------
+# This computer
+# ---------------------------------------------------------------------------
+#
+# The gateway sends how busy this computer is every minute: processor, memory,
+# free disk space, and the processor and memory of each service tier on this
+# computer that this file lists. AL Workbench shows it on the gateway's page and
+# each environment's page. Nothing else about the computer is sent. To turn it
+# off, remove the # from the two lines below.
+
+# [gateway]
+# report_metrics = false

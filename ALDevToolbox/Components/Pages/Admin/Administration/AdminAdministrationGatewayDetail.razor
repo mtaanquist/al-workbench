@@ -48,7 +48,7 @@
         <StatusPill Tone="@GatewayStatusText.ToneOf(_view!.Gateway.Status)">@GatewayStatusText.LabelOf(_view.Gateway.Status)</StatusPill>
     </TitleRow>
     <SubtitleContent>
-        The Business Central service tiers this gateway can see. Updated every @IntervalMinutes minutes.
+        The Business Central service tiers this gateway can see, updated every @IntervalMinutes minutes, and how busy its server is.
     </SubtitleContent>
     <Actions>
         @if (_view!.Gateway.Status != GatewayStatus.Revoked)
@@ -246,6 +246,10 @@
                 </div>
             </section>
         }
+        @if (_view!.Gateway.Status is not (GatewayStatus.WaitingForApproval or GatewayStatus.Revoked))
+        {
+            <GatewayMachinePanel GatewayId="@Id" Range="@MetricRange" BaseHref="@($"/admin/administration/gateways/{Id}")" />
+        }
     </ChildContent>
 </DetailPage>
 
@@ -254,6 +258,12 @@
     private static readonly TimeSpan PollFor = TimeSpan.FromMinutes(3);
 
     [Parameter] public int Id { get; set; }
+
+    /// <summary>The period of the server load charts: "week", or the last day.</summary>
+    [SupplyParameterFromQuery(Name = "range")] public string? RangeQuery { get; set; }
+
+    private GatewayMetricRange MetricRange =>
+        string.Equals(RangeQuery, "week", StringComparison.OrdinalIgnoreCase) ? GatewayMetricRange.Week : GatewayMetricRange.Day;
 
     private static readonly int IntervalMinutes = (int)GatewayInventoryLimits.Interval.TotalMinutes;
 
