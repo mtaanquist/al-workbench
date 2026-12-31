@@ -528,6 +528,143 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         await act.Should().ThrowAsync<GitHubApiException>();
     }
 
+    // ── Following a pull request that merged or closed (#1942) ────────────
+
+    [Fact]
+    public async Task A_workbench_pull_request_that_closes_is_read_again_with_no_person_in_scope()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        _db.OrgContext.CurrentUserId = null;
+
+        (await service.RefreshAfterPullRequestClosedAsync(Repo, 31)).Should().BeTrue();
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.PullRequestNumber.Should().BeNull();
+        check.MissingPaths.Should().NotBeEquivalentTo(["stale.txt"], "the repository was read again");
+        api.Calls.Should().Contain(c => c.Contains($"/repos/{Repo}/contents/"));
+    }
+
+    [Fact]
+    public async Task An_update_pull_request_that_closes_is_no_longer_shown_as_open()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await using (var seed = _db.NewContext())
+        {
+            seed.GitHubUpdatePullRequests.Add(new GitHubUpdatePullRequest
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                Repository = Repo,
+                Version = "27.1",
+                PullRequestNumber = 40,
+                HtmlUrl = $"https://github.com/{Repo}/pull/40",
+                OpenedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+        var (service, ctx) = NewService(RepositoryApi());
+        await using var _ = ctx;
+
+        (await service.RefreshAfterPullRequestClosedAsync(Repo, 40)).Should().BeTrue();
+
+        await using var read = _db.NewContext();
+        (await read.GitHubUpdatePullRequests.AsNoTracking().SingleAsync()).SupersededAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_pull_request_the_workbench_did_not_open_changes_nothing_and_asks_GitHub_nothing()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.RefreshAfterPullRequestClosedAsync(Repo, 99)).Should().BeFalse();
+
+        await using var read = _db.NewContext();
+        (await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync()).PullRequestNumber.Should().Be(31);
+        api.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_close_during_a_running_check_waits_for_it_and_then_reads_the_repository()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        var running = await DependencyDriftService.ScanGate.EnterAsync(TestDb.DefaultOrgId);
+
+        var refresh = service.RefreshAfterPullRequestClosedAsync(Repo, 31);
+        while (DependencyDriftService.ScanGate.WaitingCount(TestDb.DefaultOrgId) == 0 && !refresh.IsCompleted)
+        {
+            await Task.Delay(10);
+        }
+        api.Calls.Should().BeEmpty("nothing is read while the other check holds the organisation");
+        running.Dispose();
+
+        (await refresh).Should().BeTrue();
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.PullRequestNumber.Should().BeNull();
+        check.MissingPaths.Should().NotEqual(["stale.txt"], "the repository was read once the other check finished");
+    }
+
+    [Fact]
+    public async Task A_close_during_a_check_that_runs_too_long_still_clears_the_pull_request()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        var wait = RepositoryFilesService.GateWait;
+        RepositoryFilesService.GateWait = TimeSpan.FromMilliseconds(100);
+        try
+        {
+            using var running = await DependencyDriftService.ScanGate.EnterAsync(TestDb.DefaultOrgId);
+
+            (await service.RefreshAfterPullRequestClosedAsync(Repo, 31)).Should().BeTrue();
+        }
+        finally
+        {
+            RepositoryFilesService.GateWait = wait;
+        }
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.PullRequestNumber.Should().BeNull();
+        check.MissingPaths.Should().Equal(["stale.txt"], "the next check reads the repository, not this one");
+        api.Calls.Should().BeEmpty();
+    }
+
+    private async Task SeedFileCheckAsync(int pullRequestNumber)
+    {
+        await using var ctx = _db.NewContext();
+        ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            Repository = Repo,
+            MissingPaths = ["stale.txt"],
+            PullRequestNumber = pullRequestNumber,
+            PullRequestUrl = $"https://github.com/{Repo}/pull/{pullRequestNumber}",
+            TemplateKey = string.Empty,
+            CheckedAt = DateTime.UtcNow.AddDays(-1),
+        });
+        await ctx.SaveChangesAsync();
+    }
+
     // ── Fixtures ─────────────────────────────────────────────────────────
 
     private (RepositoryFilesService Service, AppDbContext Context) NewService(FakeGitHubApi api)

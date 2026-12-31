@@ -600,7 +600,8 @@ on every pull request, inline in the Files tab.
   else is 204. Since #963 it also takes `push`, and a `pull_request` `closed` with
   `merged: true`: both are parsed, enqueued and answered 202 behind exactly the same
   secret, size and signature checks, and neither builds anything (see **Branch
-  watching** below). A tag push, or a pull request closed without merging, is 204.
+  watching** below). A tag push is 204. A pull request closed without merging is
+  enqueued too (#1942), and only followed up: see **Workspace files** below.
 - **The org is resolved from `installation.id` inside the worker**, by the per-org
   ambient loop (no `IgnoreQueryFilters()`). The repository is matched to
   `oe_project_repositories` rows by normalised clone URL under that org's filter; every
@@ -1417,6 +1418,17 @@ organisation has them now. `RepositoryFilesService` owns it.
   nightly pass of `DependencyDriftScheduler`. When an always-included file, a template or a standard was saved
   after the oldest stored check, the Repositories page says so above "Check all again",
   so a newly added file does not go unnoticed.
+- **A workbench pull request that merges or closes is followed up from the webhook
+  (#1942).** When the `pull_request` `closed` delivery (merged or not) names a pull request
+  the workbench recorded - the workspace files one on this row, or an update pull request
+  in `github_update_pull_requests` - the worker marks it closed and reads the repository
+  again as Check again would, both the workspace files and the app.json drift, under the
+  organisation that connected the installation and with no person in scope. If a check of
+  that organisation is already running it waits for it (up to two minutes, as the webhook
+  worker has other deliveries behind it), because that check may have read the repository
+  before the close and would write the open pull request back. Past that, the pull request
+  stays marked closed unless the running check had already read it, and the next check
+  corrects the row. Any other pull request is left to the nightly pass.
 - **The pull request** is opened with the person's own account on `aldt/workspace-files`,
   added to while open, and started again from the default branch once merged or closed. It
   writes only the files that differ.
