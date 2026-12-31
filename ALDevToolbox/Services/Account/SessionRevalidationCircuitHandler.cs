@@ -40,6 +40,21 @@ namespace ALDevToolbox.Services.Account;
 /// instead, which counts each command for the restore to wait on and refuses
 /// new ones once the site is closed.
 /// </para>
+/// <para>
+/// Why a stale page still reloads rather than using Blazor 11's in-place
+/// sign-in refresh (#1763). That refresh is real: the browser posts the cookie
+/// to <c>/_blazor/refresh</c> and the circuit takes the principal it gets
+/// back. But the browser schedules it on its own, a few minutes before the
+/// cookie ticket expires, and Blazor gives neither the page nor the server a
+/// way to ask for one when this check finds a mismatch. The cookie it posts
+/// would also carry the old claims until the throttled cookie re-check runs,
+/// which is the reason for <see cref="CookieSessionRevalidation.RefreshPath"/>
+/// in the first place. A demoted user's next click is blocked either way,
+/// because the drop below happens first. Stale is sticky, though, so without
+/// the reload the page would drop every later click as well, refresh or not.
+/// So the drop and the reload both stay, and the framework's refresh only
+/// tops up the principal of circuits that were never stale.
+/// </para>
 /// </summary>
 public sealed class SessionRevalidationCircuitHandler : CircuitHandler
 {
