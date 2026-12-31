@@ -1,0 +1,99 @@
+@using ALDevToolbox.Domain.Entities.ObjectExplorer
+@using ALDevToolbox.Services.ObjectExplorer.Projects
+
+@*
+    How far along a queued or running build is (#1939), for the lists that show a
+    pipeline's or a repository's newest build: the Builds list and Repositories.
+
+    Waiting:  "Waiting behind 2 builds" over "Queued 4 minutes ago".
+    Running:  "Building for 4 min" over a bar and "About 2 min left (usually 6 min)".
+              The bar fills against the pipeline's usual time. Past it, the line says
+              "Taking longer than usual" and the bar sweeps rather than sitting near the
+              end; with no usual time to go by it sweeps and says there is no estimate.
+
+    The page re-reads every few seconds while a build runs, which is what moves the bar.
+*@
+
+<span class="build-progress" data-build-progress="@Progress.Status">
+    @if (Progress.Status == ProjectBuildStatus.Building)
+    {
+        var detail = Detail();
+        <span class="build-progress__main">
+            @if (ShowIcon)
+            {
+                <Icon Name="@RowStateIcon.Glyph(Progress.Status)" Width="14" Height="14" Css="build-progress__icon build-progress__icon--spin" />
+            }
+            <span>@(Progress.RunningSince is { } since ? $"Building for {Minutes(Now - since)}" : "Building")</span>
+        </span>
+        @if (OnTrack() is { } fraction)
+        {
+            <progress class="progress build-progress__bar" max="100" value="@((int)Math.Round(fraction * 100))" aria-label="@detail"></progress>
+        }
+        else
+        {
+            <progress class="progress build-progress__bar" aria-label="@(detail ?? "Building")"></progress>
+        }
+        @if (detail is not null)
+        {
+            <span class="build-progress__sub">@detail</span>
+        }
+    }
+    else
+    {
+        <span class="build-progress__main">
+            @if (ShowIcon)
+            {
+                <Icon Name="@RowStateIcon.Glyph(Progress.Status)" Width="14" Height="14" Css="build-progress__icon" />
+            }
+            <span>@WaitingText</span>
+        </span>
+        <span class="build-progress__sub">Queued <Timestamp Value="@Progress.QueuedAt" Relative="true" /></span>
+    }
+</span>
+
+@code {
+    /// <summary>The build's progress, from <see cref="BuildProgressService"/>.</summary>
+    [Parameter, EditorRequired] public BuildProgress Progress { get; set; } = default!;
+
+    /// <summary>
+    /// Leads with the state's glyph, for a column with no state icon of its own (Repositories;
+    /// the Builds list has its row-state column).
+    /// </summary>
+    [Parameter] public bool ShowIcon { get; set; }
+
+    /// <summary>The time to measure against; the page's clock in tests.</summary>
+    [Parameter] public DateTime? At { get; set; }
+
+    private DateTime Now => At ?? DateTime.UtcNow;
+
+    private string WaitingText => Progress.WaitingAhead switch
+    {
+        0 => "Waiting, next in line",
+        1 => "Waiting behind 1 build",
+        { } n => $"Waiting behind {n} builds",
+        null => "Waiting to start",
+    };
+
+    /// <summary>How far through its usual time a build is, while it is still within it.</summary>
+    private double? OnTrack() =>
+        Progress.RunningSince is { } since && Progress.UsualDuration is { } usual && Now - since < usual
+            ? Progress.Fraction(Now)
+            : null;
+
+    /// <summary>The line under a running build; null while it has not been picked up yet.</summary>
+    private string? Detail()
+    {
+        if (Progress.RunningSince is not { } since) return null;
+        if (Progress.UsualDuration is not { } usual) return "No estimate yet";
+        var left = usual - (Now - since);
+        if (left <= TimeSpan.Zero) return $"Taking longer than usual (usually {Minutes(usual)})";
+        return left.TotalMinutes < 1
+            ? $"Under a minute left (usually {Minutes(usual)})"
+            : $"About {Minutes(left)} left (usually {Minutes(usual)})";
+    }
+
+    /// <summary>Rounded to whole minutes; less than one reads "under a minute".</summary>
+    internal static string Minutes(TimeSpan span) => span.TotalMinutes < 1
+        ? "under a minute"
+        : $"{(int)Math.Round(span.TotalMinutes)} min";
+}

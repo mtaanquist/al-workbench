@@ -1,0 +1,35 @@
+/* A queued or running build in a list cell (#1939): the state on one line, the bar and
+   the quieter detail under it, in the muted ink of a .cell-stack__sub. */
+.build-progress {
+    display: inline-flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 9rem;
+}
+
+.build-progress__main {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    color: var(--ink-2);
+}
+
+.build-progress__sub {
+    font-size: var(--text-sm);
+    color: var(--ink-3);
+}
+
+.build-progress__bar {
+    height: 5px;
+    max-width: 12rem;
+}
+
+::deep .build-progress__icon { flex: none; color: var(--info-text); }
+
+::deep .build-progress__icon--spin { animation: build-progress-spin 2s linear infinite; }
+
+@keyframes build-progress-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+    ::deep .build-progress__icon--spin { animation: none; }
+}

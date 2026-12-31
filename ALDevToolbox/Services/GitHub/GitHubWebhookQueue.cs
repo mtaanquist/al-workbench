@@ -122,6 +122,20 @@ public sealed record GitHubMergedPullRequestJob(
     : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId);
 
 /// <summary>
+/// A pull request closed without merging: <c>pull_request</c> with action
+/// <c>closed</c> and <c>merged: false</c>. Nothing landed, so nothing is recorded
+/// about the branch; it is only followed up when the workbench opened it, so the
+/// Repositories list stops showing it as waiting (#1942).
+/// </summary>
+public sealed record GitHubClosedPullRequestJob(
+    long InstallationId,
+    string RepositoryFullName,
+    string CloneUrl,
+    string DeliveryId,
+    int Number)
+    : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId);
+
+/// <summary>
 /// The hand-off from the webhook endpoint to
 /// <see cref="GitHubPullRequestBuildWorker"/>, plus the supersession bookkeeping
 /// that keeps a pull request to one build at a time. Push and merged-pull-request

@@ -494,6 +494,104 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         job.Should().BeNull();
     }
 
+    [Fact]
+    public void A_pull_request_closed_without_merging_is_read_as_closed_and_a_merge_is_not()
+    {
+        var closed = GitHubWebhookEndpoints.TryReadClosedPullRequest(
+            System.Text.Encoding.UTF8.GetBytes(GitHubWebhookPayloads.MergedPullRequest(number: 12, merged: false)), "delivery", NullLogger.Instance);
+        var merged = GitHubWebhookEndpoints.TryReadClosedPullRequest(
+            System.Text.Encoding.UTF8.GetBytes(GitHubWebhookPayloads.MergedPullRequest(number: 12)), "delivery", NullLogger.Instance);
+
+        closed.Should().NotBeNull();
+        closed!.Number.Should().Be(12);
+        closed.RepositoryFullName.Should().Be("cronus-dk/customer-app");
+        merged.Should().BeNull("a merge is recorded as one, not as a plain close");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_workbench_pull_request_that_merges_or_closes_stops_showing_as_waiting(bool merged)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new ALDevToolbox.Domain.Entities.GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                Repository = "cronus-dk/customer-app",
+                MissingPaths = [".gitignore"],
+                PullRequestNumber = 12,
+                PullRequestUrl = "https://github.com/cronus-dk/customer-app/pull/12",
+                TemplateKey = string.Empty,
+                CheckedAt = DateTime.UtcNow,
+            });
+            foreach (var (number, version) in new[] { (12, "27.1"), (13, "27.2") })
+            {
+                ctx.GitHubUpdatePullRequests.Add(new ALDevToolbox.Domain.Entities.GitHubUpdatePullRequest
+                {
+                    OrganizationId = TestDb.DefaultOrgId,
+                    Repository = "cronus-dk/customer-app",
+                    Version = version,
+                    PullRequestNumber = number,
+                    HtmlUrl = $"https://github.com/cronus-dk/customer-app/pull/{number}",
+                    OpenedAt = DateTime.UtcNow,
+                });
+            }
+            await ctx.SaveChangesAsync();
+        }
+        // Another organisation tracking the same repository, with its own row for the
+        // same number: the delivery's installation is not theirs, so it stays as it is.
+        var otherOrgId = await SeedOrganizationAsync("Other");
+        await ConnectAsync(otherOrgId, 99, "someone-else");
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new ALDevToolbox.Domain.Entities.GitHubRepositoryFileCheck
+            {
+                OrganizationId = otherOrgId,
+                Repository = "cronus-dk/customer-app",
+                PullRequestNumber = 12,
+                PullRequestUrl = "https://github.com/cronus-dk/customer-app/pull/12",
+                TemplateKey = string.Empty,
+                CheckedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        var body = System.Text.Encoding.UTF8.GetBytes(GitHubWebhookPayloads.MergedPullRequest(number: 12, merged: merged));
+        GitHubWebhookJob job = merged
+            ? GitHubWebhookEndpoints.TryReadMergedPullRequest(body, "delivery", NullLogger.Instance)!
+            : GitHubWebhookEndpoints.TryReadClosedPullRequest(body, "delivery", NullLogger.Instance)!;
+        await NewWorker().RunOneAsync(job, CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync(c => c.OrganizationId == TestDb.DefaultOrgId);
+        check.PullRequestNumber.Should().BeNull("the workspace files pull request is no longer open");
+        check.PullRequestUrl.Should().BeNull();
+        var updates = await read.GitHubUpdatePullRequests.AsNoTracking().ToDictionaryAsync(p => p.PullRequestNumber);
+        updates[12].SupersededAt.Should().NotBeNull("the update pull request that closed is no longer shown as open");
+        updates[13].SupersededAt.Should().BeNull("a different pull request closing leaves this one open");
+        (await read.GitHubRepositoryFileChecks.IgnoreQueryFilters().AsNoTracking().SingleAsync(c => c.OrganizationId == otherOrgId))
+            .PullRequestNumber.Should().Be(12, "another organisation's row is not this delivery's to change");
+    }
+
+    [Fact]
+    public async Task A_merged_pull_request_the_workbench_did_not_open_asks_GitHub_nothing()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = new FakeGitHubApi();
+
+        var job = GitHubWebhookEndpoints.TryReadMergedPullRequest(
+            System.Text.Encoding.UTF8.GetBytes(GitHubWebhookPayloads.MergedPullRequest(number: 77)), "delivery", NullLogger.Instance);
+        await NewWorker(api: api).RunOneAsync(job!, CancellationToken.None);
+
+        api.Calls.Should().BeEmpty();
+    }
+
     private static GitHubPushJob ReplayPush(string json)
     {
         var job = GitHubWebhookEndpoints.TryReadPush(System.Text.Encoding.UTF8.GetBytes(json), "delivery", NullLogger.Instance);
@@ -839,6 +937,12 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         services.AddScoped<CloneCredentialResolver>(_ => null!);
         services.AddScoped<GitHubBranchActivityService>();
         services.AddScoped<PushBuildService>();
+        // A workbench pull request that merges or closes is read again (#1942).
+        services.AddScoped<ALDevToolbox.Services.Generation.WorkspaceConfigService>();
+        services.AddSingleton<ALDevToolbox.Services.Generation.MustacheRenderer>();
+        services.AddScoped<ALDevToolbox.Services.Generation.WorkspaceZipBuilder>();
+        services.AddScoped<ALDevToolbox.Services.Generation.GenerationService>();
+        services.AddScoped<ALDevToolbox.Services.Templates.CatalogService>();
 
         var provider = services.BuildServiceProvider();
         return new GitHubPullRequestBuildWorker(

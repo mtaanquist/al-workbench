@@ -861,6 +861,18 @@ public sealed class DependencyDriftService
         if (!(await VisibleRepositoryNamesAsync(ct)).Contains(fullName)) return RepositoryCheckOutcome.NotTracked;
 
         using var scanning = await ScanGate.EnterAsync(orgId, ct);
+        return await CheckRepositoryHoldingGateAsync(fullName, ct);
+    }
+
+    /// <summary>
+    /// The body of <see cref="CheckRepositoryAsync"/> for a caller that already holds
+    /// <see cref="ScanGate"/> for the organisation and has no person to check visibility
+    /// for: the merged or closed pull request follow-up in
+    /// <see cref="RepositoryFilesService.RefreshAfterPullRequestClosedAsync"/> (#1942).
+    /// </summary>
+    internal async Task<RepositoryCheckOutcome> CheckRepositoryHoldingGateAsync(string fullName, CancellationToken ct)
+    {
+        var orgId = RequireOrganizationId();
         var status = await _connection.GetStatusAsync(ct);
         if (status.InstallationId is not { } installationId || string.IsNullOrWhiteSpace(status.OrgLogin))
         {
