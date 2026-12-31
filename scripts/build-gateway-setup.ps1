@@ -6,19 +6,28 @@
 #
 #   pwsh scripts/build-gateway-setup.ps1 -Version 12.6.0 -SourceDir out -OutputDir setup-out
 #
+# release.yml installs first (-InstallOnly) and builds later (-NoInstall), so no third-party
+# installer runs while the job is signed in for code signing.
+#
 # Writes <OutputDir>\ALWorkbench.Gateway.Setup.exe and prints its full path last.
 # Signing and hashing are the caller's: release.yml signs the file before hashing it.
+[CmdletBinding(DefaultParameterSetName = 'Build')]
 param(
-    [Parameter(Mandatory)] [string] $Version,
-    [Parameter(Mandatory)] [string] $SourceDir,
-    [Parameter(Mandatory)] [string] $OutputDir
+    [Parameter(Mandatory, ParameterSetName = 'Build')] [string] $Version,
+    [Parameter(Mandatory, ParameterSetName = 'Build')] [string] $SourceDir,
+    [Parameter(Mandatory, ParameterSetName = 'Build')] [string] $OutputDir,
+    [Parameter(ParameterSetName = 'Build')] [switch] $NoInstall,
+    [Parameter(Mandatory, ParameterSetName = 'Install')] [switch] $InstallOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $InnoSetupVersion = '6.7.1'
 
-choco install innosetup --version $InnoSetupVersion --allow-downgrade -y --no-progress
-if ($LASTEXITCODE -ne 0) { throw "Installing Inno Setup $InnoSetupVersion failed (exit code $LASTEXITCODE)." }
+if (-not $NoInstall) {
+    choco install innosetup --version $InnoSetupVersion --allow-downgrade -y --no-progress
+    if ($LASTEXITCODE -ne 0) { throw "Installing Inno Setup $InnoSetupVersion failed (exit code $LASTEXITCODE)." }
+}
+if ($InstallOnly) { return }
 
 # Wherever that major version put it, rather than a hard-coded "Inno Setup 6".
 $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
