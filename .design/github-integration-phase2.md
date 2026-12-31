@@ -607,7 +607,8 @@ on every pull request, inline in the Files tab.
   solution that tracks it gets a build and a check run named "AL Workbench / Build"
   (#1940): fixed, so one organisation ruleset can require it on every repository. A
   repository still shared by two solutions from before #1200 gives the oldest solution
-  that name and the others "AL Workbench / Build ({solution})".
+  that name and the others "AL Workbench / Build ({solution})"; if the oldest is deleted,
+  the next one takes the name.
 - **The clone uses the installation token** (`x-access-token:<token>` in the same
   `http.extraHeader` shape as a PAT). A webhook has no user, and the check runs as the
   App - the honest model the issue names. Manual builds keep the user's PAT; nothing

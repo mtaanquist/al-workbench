@@ -542,13 +542,32 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         // Two runs with one name would let the newer hide the older's result.
         await ConfigureDeploymentAsync();
         await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
-        await SeedSolutionTrackingTheRepositoryAsync();
+        var oldest = await SeedSolutionTrackingTheRepositoryAsync();
         await SeedSolutionTrackingTheRepositoryAsync("CRONUS Second Solution", "https://github.com/CRONUS-dk/customer-app");
+        // The oldest solution's repository row re-added last, so it comes back
+        // after the newer one's: the name must follow the solution, not row order.
+        await using (var ctx = _db.NewContext())
+        {
+            var row = await ctx.OeProjectRepositories.SingleAsync(r => r.ProjectId == oldest);
+            ctx.OeProjectRepositories.Remove(row);
+            await ctx.SaveChangesAsync();
+            ctx.OeProjectRepositories.Add(new ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectRepository
+            {
+                OrganizationId = row.OrganizationId,
+                ProjectId = oldest,
+                Url = row.Url,
+                Provider = row.Provider,
+                DisplayName = row.DisplayName,
+            });
+            await ctx.SaveChangesAsync();
+        }
         var api = ApiAnswering(HttpStatusCode.NoContent);
 
         await NewWorker(api: api, builds: new ProjectBuildQueue()).RunOneAsync(NewJob(), CancellationToken.None);
 
-        CheckRunNames(api).Should().Equal("AL Workbench / Build", "AL Workbench / Build (CRONUS Second Solution)");
+        CheckRunNames(api).Should().BeEquivalentTo("AL Workbench / Build", "AL Workbench / Build (CRONUS Second Solution)");
+        api.Bodies.First(b => b.Call.StartsWith("POST", StringComparison.Ordinal) && b.Call.Contains("/check-runs"))
+            .Body.Should().Contain($"\"external_id\":\"{oldest}\"", "the oldest solution's run has the fixed name");
     }
 
     private static List<string?> CheckRunNames(FakeGitHubApi api) => api.Bodies

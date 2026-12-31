@@ -346,7 +346,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
             try
             {
                 checkRunId = await checks.OpenAsync(
-                    job.InstallationId, job.RepositoryFullName, match.ProjectName, job.HeadSha, match.ProjectId, ct, primary)
+                    job.InstallationId, job.RepositoryFullName, match.ProjectName, job.HeadSha, match.ProjectId, primary, ct)
                     .ConfigureAwait(false);
 
                 await importer.StartPullRequestBuildAsync(

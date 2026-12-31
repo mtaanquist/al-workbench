@@ -80,8 +80,8 @@ public sealed class GitHubCheckRunService
         string solutionName,
         string headSha,
         int? projectId,
-        CancellationToken ct = default,
-        bool primary = true)
+        bool primary,
+        CancellationToken ct = default)
     {
         var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2) return null;
