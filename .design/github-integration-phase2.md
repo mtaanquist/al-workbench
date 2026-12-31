@@ -1396,14 +1396,15 @@ than `/solutions/repositories`, which `/solutions/{slug}` would have claimed.
   solution, last build, BC version, app.json, and a row menu. A Private solution the viewer
   is not on contributes nothing. `RepositoryListService.GetAsync` reads the database only.
 - **Open pull requests and branches (#1944)** sit beside the name as a glyph and a number
-  each, linking to the repository's `/pulls` and `/branches` on GitHub; a dash when it is
-  not on GitHub or not counted yet. Both are stored on the workspace files check row
-  (`open_pull_request_count`, `branch_count`), read with every check of it, and recounted
+  each, linking to the repository's `/pulls` and `/branches` on GitHub; a dash when there is
+  no count, labelled "Not on GitHub", "Not checked" (no check row, which a repository the
+  App cannot read never gets) or "Not counted". Both are stored on the workspace files check
+  row (`open_pull_request_count`, `branch_count`), read with every check of it, and recounted
   by the webhook worker when a pull request opens, reopens or closes, or a branch is
-  created or deleted. A count GitHub refuses leaves the check standing with that count
-  unknown. Each count is one call asking for one item a page: the `rel="last"` link's page
-  number is the count, and with no `Link` header the body's length (0 or 1) is, so there is
-  no cap. A pull request from a non-member's
+  created or deleted. A count GitHub refuses leaves the check standing with the last count
+  it gave (or unknown, if it never gave one). Each count is one call asking for one item a
+  page: the `rel="last"` link's page number is the count, and with no `Link` header the
+  body's length (0 or 1) is, so there is no cap. A pull request from a non-member's
   fork is not delivered to the worker when it opens, so it is counted at the next check;
   a whole-organisation check can write back counts it read before a recount, until the
   next delivery or check.
