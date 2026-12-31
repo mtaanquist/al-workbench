@@ -3906,6 +3906,61 @@ namespace ALDevToolbox.Data.Migrations
                     b.ToTable("oe_project_build_artifacts", (string)null);
                 });
 
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifactSource", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("ArtifactId")
+                        .HasColumnType("integer")
+                        .HasColumnName("artifact_id");
+
+                    b.Property<string>("CommitSha")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("commit_sha");
+
+                    b.Property<byte[]>("Content")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("content");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Folder")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("folder");
+
+                    b.Property<int>("OrganizationId")
+                        .HasColumnType("integer")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("RepositoryUrl")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("repository_url");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ArtifactId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_oe_project_build_artifact_sources_artifact");
+
+                    b.HasIndex("OrganizationId");
+
+                    b.ToTable("oe_project_build_artifact_sources", (string)null);
+                });
+
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildCommit", b =>
                 {
                     b.Property<int>("Id")
@@ -9774,6 +9829,25 @@ namespace ALDevToolbox.Data.Migrations
                     b.Navigation("Organization");
 
                     b.Navigation("ProjectBuild");
+                });
+
+            modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifactSource", b =>
+                {
+                    b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifact", "Artifact")
+                        .WithOne()
+                        .HasForeignKey("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifactSource", "ArtifactId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Artifact");
+
+                    b.Navigation("Organization");
                 });
 
             modelBuilder.Entity("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildCommit", b =>

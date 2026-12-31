@@ -276,41 +276,161 @@ public class GenerationService
     }
 
     /// <summary>
-    /// Adds the shared extensions a workspace plan picked (#1872) to the workspace's base
-    /// extension - the first one the template declares - as app.json dependencies at the
-    /// version their newest build offers. Each id is looked up again rather than trusted
-    /// from the form, so a shared extension that has gone since the page loaded is named
-    /// rather than written with a stale version. See <c>.design/shared-extensions.md</c>.
+    /// Copies the shared extensions a workspace plan picked into the workspace, each as its
+    /// own extension folder holding the source its newest build compiled (#1921), and makes
+    /// the workspace's base extension - the first one the template declares - depend on each
+    /// copy at the version its app.json gives. The copy keeps the shared extension's app id,
+    /// so it is that extension, pinned and from then on the customer's to change. Each id is
+    /// looked up again rather than trusted from the form, so a shared extension that has gone
+    /// since the page loaded is named rather than written from a stale build. See
+    /// <c>.design/shared-extensions.md</c>, "Copying them into a new workspace".
     /// </summary>
     private async Task<List<EmittableExtension>> AddSharedExtensionsAsync(
         List<EmittableExtension> extensions, IReadOnlyList<string>? appIds, CancellationToken ct)
     {
         if (appIds is not { Count: > 0 }) return extensions;
-        var offered = await Services.ObjectExplorer.Projects.SharedExtensionService.ReadAvailableAsync(_db, ct);
-        var picked = new List<EmittableDependency>();
-        foreach (var id in appIds.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            var app = offered.FirstOrDefault(a => string.Equals(a.AppId, id, StringComparison.OrdinalIgnoreCase))
-                ?? throw new PlanValidationException(new Dictionary<string, string>
-                {
-                    [nameof(ProjectPlan.SharedExtensionAppIds)] =
-                        "One of the shared extensions you picked has no successful build any more. Reload the page and pick again.",
-                });
-            picked.Add(new EmittableDependency(null, null, app.AppId, app.AppName, app.Publisher, app.Version));
-        }
         var baseIndex = extensions.FindIndex(e => !e.IsModuleClone);
         if (baseIndex < 0)
         {
-            throw new PlanValidationException(new Dictionary<string, string>
-            {
-                [nameof(ProjectPlan.SharedExtensionAppIds)] = "This template generates no extension of its own to add the shared extensions to.",
-            });
+            throw SharedExtensionRefusal("This template generates no extension of its own to add the shared extensions to.");
         }
+
+        var offered = await Services.ObjectExplorer.Projects.SharedExtensionService.ReadAvailableAsync(_db, ct);
+        var copies = new List<EmittableExtension>();
+        foreach (var id in appIds.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var app = offered.FirstOrDefault(a => string.Equals(a.AppId, id, StringComparison.OrdinalIgnoreCase))
+                ?? throw SharedExtensionRefusal(
+                    "One of the shared extensions you picked has no successful build any more. Reload the page and pick again.");
+            var source = app.CanCopy
+                ? await Services.ObjectExplorer.Projects.SharedExtensionService.ReadSourceAsync(_db, app.ArtifactId, ct)
+                : null;
+            if (source is null)
+            {
+                throw SharedExtensionRefusal(
+                    $"{app.AppName} can't be copied from its newest build, which was made before builds kept the code to copy. "
+                    + $"Build {app.SolutionName} again, then pick it.");
+            }
+            copies.Add(ToCopiedExtension(app, source));
+        }
+
         var target = extensions[baseIndex];
         var existing = target.Dependencies.Select(d => d.LitId).Where(i => i is not null).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var copy = extensions.ToList();
-        copy[baseIndex] = target with { Dependencies = [.. target.Dependencies, .. picked.Where(p => !existing.Contains(p.LitId!))] };
-        return copy;
+        var picked = copies
+            .Where(c => !existing.Contains(c.Id.ToString("D")))
+            .Select(c => new EmittableDependency(null, null, c.Id.ToString("D"), c.Name, c.Publisher, c.Copy!.Version));
+        var list = extensions.ToList();
+        list[baseIndex] = target with { Dependencies = [.. target.Dependencies, .. picked] };
+        list.AddRange(copies);
+        return list;
+    }
+
+    private static PlanValidationException SharedExtensionRefusal(string message) =>
+        new(new Dictionary<string, string> { [nameof(ProjectPlan.SharedExtensionAppIds)] = message });
+
+    /// <summary>
+    /// A shared extension's stored source as an extension of the workspace: named, identified
+    /// and ranged by the app.json in it, in a folder named after the one it had in its own
+    /// repository (or after the app, when that was the repository root).
+    /// </summary>
+    private static EmittableExtension ToCopiedExtension(
+        Services.ObjectExplorer.Projects.SharedExtensionApp app, Domain.Entities.ObjectExplorer.OeProjectBuildArtifactSource source)
+    {
+        IReadOnlyList<Services.ObjectExplorer.Projects.SharedExtensionFile> files;
+        try
+        {
+            files = Services.ObjectExplorer.Projects.SharedExtensionSource.Read(source.Content);
+        }
+        catch (InvalidDataException)
+        {
+            files = [];
+        }
+        var appJson = files.FirstOrDefault(f => string.Equals(f.Path, "app.json", StringComparison.OrdinalIgnoreCase));
+        var manifest = appJson is null ? null : ReadCopiedAppJson(appJson.Content);
+        if (manifest is null)
+        {
+            throw SharedExtensionRefusal(
+                $"The code kept from {app.AppName}'s newest build has no readable app.json. Build {app.SolutionName} again, then pick it.");
+        }
+
+        var folder = Services.ObjectExplorer.Projects.SharedExtensionSource.FolderName(source.Folder, manifest.Name);
+        (int From, int To) first = manifest.IdRanges.Count > 0 ? manifest.IdRanges[0] : (0, 0);
+        return new EmittableExtension(
+            Path: folder,
+            Name: manifest.Name,
+            Id: manifest.Id,
+            IdRangeFrom: first.From,
+            IdRangeTo: first.To,
+            Application: manifest.Application,
+            Runtime: manifest.Runtime,
+            Publisher: manifest.Publisher,
+            IsModuleClone: false,
+            ModuleKey: null,
+            ModuleName: manifest.Name,
+            FolderRoots: [],
+            Dependencies: [],
+            Required: false,
+            SourceRepository: string.IsNullOrEmpty(source.RepositoryUrl) ? null : source.RepositoryUrl,
+            SourceCommit: string.IsNullOrEmpty(source.CommitSha) ? null : source.CommitSha,
+            Copy: new SharedCopy(files, manifest.IdRanges, manifest.Version));
+    }
+
+    private sealed record CopiedAppJson(
+        Guid Id, string Name, string Publisher, string Version, string Application, string Runtime,
+        IReadOnlyList<(int From, int To)> IdRanges);
+
+    /// <summary>
+    /// What generation needs from a copied app.json, or null when it is not one: the id,
+    /// name, publisher and version a dependency on it is written with, and every id range
+    /// (<c>idRanges</c>, or the older single <c>idRange</c>).
+    /// </summary>
+    private static CopiedAppJson? ReadCopiedAppJson(byte[] content)
+    {
+        System.Text.Json.Nodes.JsonObject? json;
+        try
+        {
+            json = System.Text.Json.Nodes.JsonNode.Parse(content,
+                documentOptions: new System.Text.Json.JsonDocumentOptions
+                {
+                    CommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true,
+                }) as System.Text.Json.Nodes.JsonObject;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+        if (json is null) return null;
+
+        string Text(string name) =>
+            json.FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value is System.Text.Json.Nodes.JsonValue v
+                && v.TryGetValue<string>(out var t) ? t.Trim() : string.Empty;
+
+        var ranges = new List<(int From, int To)>();
+        foreach (var (key, value) in json)
+        {
+            if (key.Equals("idRanges", StringComparison.OrdinalIgnoreCase) && value is System.Text.Json.Nodes.JsonArray array)
+            {
+                ranges.AddRange(array.OfType<System.Text.Json.Nodes.JsonObject>().Select(Range).OfType<(int, int)>());
+            }
+            else if (key.Equals("idRange", StringComparison.OrdinalIgnoreCase) && value is System.Text.Json.Nodes.JsonObject single
+                     && Range(single) is { } r)
+            {
+                ranges.Add(r);
+            }
+        }
+
+        if (!Guid.TryParse(Text("id"), out var id) || Text("name").Length == 0 || Text("publisher").Length == 0
+            || !Version.TryParse(Text("version"), out _))
+        {
+            return null;
+        }
+        return new CopiedAppJson(id, Text("name"), Text("publisher"), Text("version"), Text("application"), Text("runtime"), ranges);
+
+        static (int From, int To)? Range(System.Text.Json.Nodes.JsonObject o) =>
+            o["from"] is System.Text.Json.Nodes.JsonValue f && f.TryGetValue<int>(out var from)
+            && o["to"] is System.Text.Json.Nodes.JsonValue t && t.TryGetValue<int>(out var to)
+                ? (from, to) : null;
     }
 
     /// <summary>
@@ -447,7 +567,10 @@ public class GenerationService
             .FirstOrDefault(e => e.IdRangeFrom <= plan.IdRangeTo && plan.IdRangeFrom <= e.IdRangeTo);
         if (clash is not null)
         {
-            var nextFree = sibling.SavedExtensions!.Max(e => e.IdRangeTo) + 1;
+            // A copied shared extension keeps its own ids, often far from the solution's
+            // (#1921), so it doesn't move where the solution's next free id is.
+            var own = sibling.SavedExtensions!.Where(e => e.Kind != WorkspaceExtensionIdentity.SharedKind).ToList();
+            var nextFree = (own.Count > 0 ? own : sibling.SavedExtensions!).Max(e => e.IdRangeTo) + 1;
             errors[nameof(plan.IdRangeFrom)] =
                 $"Overlaps the IDs {clash.Name} already uses ({clash.IdRangeFrom}-{clash.IdRangeTo}). "
                 + $"The first ID no extension in this solution uses is {nextFree}.";
@@ -820,12 +943,19 @@ public class GenerationService
     /// </summary>
     private static void ValidateExtensionFolders(IReadOnlyList<EmittableExtension> extensions)
     {
-        var clashes = extensions
+        var groups = extensions
             .GroupBy(e => e.Path, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() > 1)
+            .ToList();
+        if (groups.Count == 0) return;
+        var clashes = groups
             .Select(group => $"{string.Join(" and ", group.Select(Describe))} would share the folder {group.Key}")
             .ToList();
-        if (clashes.Count == 0) return;
+        if (groups.Any(g => g.Any(e => e.Copy is not null)))
+        {
+            // A copied shared extension takes the folder name it had in its own repository.
+            throw SharedExtensionRefusal($"{string.Join("; ", clashes)}. Leave one of them out.");
+        }
 
         throw new PlanValidationException(new Dictionary<string, string>
         {
@@ -834,7 +964,9 @@ public class GenerationService
         });
 
         static string Describe(EmittableExtension e) =>
-            e.IsModuleClone ? $"the {e.ModuleName} module ({e.ModuleKey})" : $"the template's {e.Path} extension";
+            e.Copy is not null ? $"the shared extension {e.Name}"
+            : e.IsModuleClone ? $"the {e.ModuleName} module ({e.ModuleKey})"
+            : $"the template's {e.Path} extension";
     }
 
     /// <summary>
@@ -908,14 +1040,33 @@ public class GenerationService
             for (var j = i + 1; j < extensions.Count; j++)
             {
                 var b = extensions[j];
-                if (a.IdRangeFrom <= b.IdRangeTo && b.IdRangeFrom <= a.IdRangeTo)
+                foreach (var ra in RangesOf(a))
                 {
-                    errors[$"Extensions[{j}].IdRange"] =
-                        $"Extension '{b.Path}' id range {b.IdRangeFrom}..{b.IdRangeTo} overlaps '{a.Path}' {a.IdRangeFrom}..{a.IdRangeTo}.";
+                    var rb = RangesOf(b).FirstOrDefault(r => ra.From <= r.To && r.From <= ra.To);
+                    if (rb == default) continue;
+                    if (a.Copy is null && b.Copy is null)
+                    {
+                        errors[$"Extensions[{j}].IdRange"] =
+                            $"Extension '{b.Path}' id range {b.IdRangeFrom}..{b.IdRangeTo} overlaps '{a.Path}' {a.IdRangeFrom}..{a.IdRangeTo}.";
+                    }
+                    else
+                    {
+                        // A copied shared extension keeps its object ids, so the way out is
+                        // to move the workspace's own ranges or leave the copy out.
+                        var (copy, copyRange, other, otherRange) = b.Copy is not null ? (b, rb, a, ra) : (a, ra, b, rb);
+                        var otherLabel = other.Copy is not null ? $"the shared extension {other.Name}" : other.Path;
+                        errors[nameof(ProjectPlan.SharedExtensionAppIds)] =
+                            $"The shared extension {copy.Name} uses object IDs {copyRange.From}-{copyRange.To}, which overlap "
+                            + $"{otherLabel} ({otherRange.From}-{otherRange.To}). Move the workspace's ID ranges, or leave {copy.Name} out.";
+                    }
+                    break;
                 }
             }
         }
         if (errors.Count > 0) throw new PlanValidationException(errors);
+
+        static IReadOnlyList<(int From, int To)> RangesOf(EmittableExtension e) =>
+            e.Copy?.IdRanges ?? [(e.IdRangeFrom, e.IdRangeTo)];
     }
 
     // ===== Mustache substitution =====

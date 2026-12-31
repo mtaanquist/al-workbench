@@ -27,7 +27,22 @@ internal sealed record EmittableExtension(
     // For a module copied from a GitHub repository (#1415): where the copy came
     // from, recorded in workspace.aldt.toml. A record, not a link.
     string? SourceRepository = null,
-    string? SourceCommit = null);
+    string? SourceCommit = null,
+    // For a shared extension copied in (#1921): its files, written as they are in
+    // place of the template's per-extension files and folder tree.
+    SharedCopy? Copy = null);
+
+/// <summary>
+/// A shared extension's source as its build kept it, copied into a new workspace as its own
+/// extension (#1921). Its <c>app.json</c> is among <see cref="Files"/>; nothing about it is
+/// rendered. <see cref="IdRanges"/> are every range that app.json declares, for the overlap
+/// check; <see cref="Version"/> is its version, which the workspace's first extension
+/// depends on.
+/// </summary>
+internal sealed record SharedCopy(
+    IReadOnlyList<ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionFile> Files,
+    IReadOnlyList<(int From, int To)> IdRanges,
+    string Version);
 
 /// <summary>Folder + its files + its children (recursive). Built once at load time.</summary>
 internal sealed record FolderNode(

@@ -366,6 +366,14 @@ public sealed class ProjectBuildService
                 discovered = kept;
             }
 
+            // 2b'. A shared extension's build keeps each app's folder as it was committed,
+            //      before 2c and 2d write versions into the clone, so New Workspace can copy
+            //      it into a customer's repository without asking GitHub (#1921).
+            var sources = build is not null && project.Kind == ProjectKind.SharedExtension
+                    && MayNumberApps(build.PipelineId, build.Trigger, options.Target)
+                ? CaptureSources(discovered, logs)
+                : new Dictionary<string, PendingSource>(StringComparer.Ordinal);
+
             // 2c. On a pipeline that publishes only what changed, find the apps with no
             //     change since the pipeline last produced them. They keep that earlier
             //     version (written into the clone so the app.json agrees), and the build
@@ -719,7 +727,7 @@ public sealed class ProjectBuildService
             // captured logs are persisted in the finally so they survive a throw too).
             if (build is not null)
             {
-                await PersistArtifactsAsync(build, artifacts, ct);
+                await PersistArtifactsAsync(build, artifacts, sources, ct);
                 await PersistSharedDependenciesAsync(build, sharedDependencies, ct);
             }
 
@@ -1657,8 +1665,48 @@ public sealed class ProjectBuildService
 
     // ── ProjectBuild artifacts + logs ───────────────────────────────────────
 
-    /// <summary>Replaces the build's retained deliverables with <paramref name="artifacts"/> (clears stale rows so a retry doesn't duplicate).</summary>
-    private async Task PersistArtifactsAsync(OeProjectBuild build, List<PendingArtifact> artifacts, CancellationToken ct)
+    /// <summary>
+    /// Zips each discovered app's folder for <see cref="OeProjectBuildArtifactSource"/>, keyed
+    /// by normalised app id. A folder past <see cref="SharedExtensionSource"/>'s limits, or one
+    /// that cannot be read, is left out with a line in the build log: the build itself is
+    /// never failed for it.
+    /// </summary>
+    private Dictionary<string, PendingSource> CaptureSources(IReadOnlyList<DiscoveredApp> discovered, List<PendingLog> logs)
+    {
+        var sources = new Dictionary<string, PendingSource>(StringComparer.Ordinal);
+        var dirs = discovered.Select(d => d.ProjectDir).ToList();
+        foreach (var app in discovered)
+        {
+            try
+            {
+                var (zip, refusal) = SharedExtensionSource.Capture(app.ProjectDir, dirs);
+                if (zip is null)
+                {
+                    logs.Add(new PendingLog(app.Repo.RepositoryId, "Build",
+                        $"New workspaces cannot copy {app.Manifest.Name} from this build, because {refusal}."));
+                    continue;
+                }
+                var folder = Path.GetRelativePath(app.Repo.Dir, app.ProjectDir).Replace('\\', '/');
+                sources[NormalizeAppId(app.Manifest.Id)] = new PendingSource(
+                    folder == "." ? string.Empty : folder, app.Repo.Url, app.Repo.CommitSha ?? string.Empty, zip);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not keep the source of {App} for new workspaces.", app.Manifest.Name);
+                logs.Add(new PendingLog(app.Repo.RepositoryId, "Build",
+                    $"New workspaces cannot copy {app.Manifest.Name} from this build, because its folder could not be read."));
+            }
+        }
+        return sources;
+    }
+
+    /// <summary>
+    /// Replaces the build's retained deliverables with <paramref name="artifacts"/> (clears stale
+    /// rows so a retry doesn't duplicate), each with its source when <paramref name="sources"/>
+    /// holds one for its app.
+    /// </summary>
+    private async Task PersistArtifactsAsync(OeProjectBuild build, List<PendingArtifact> artifacts,
+        IReadOnlyDictionary<string, PendingSource> sources, CancellationToken ct)
     {
         var stale = await _db.OeProjectBuildArtifacts.Where(a => a.ProjectBuildId == build.Id).ToListAsync(ct);
         if (stale.Count > 0) _db.OeProjectBuildArtifacts.RemoveRange(stale);
@@ -1666,7 +1714,7 @@ public sealed class ProjectBuildService
         var now = _clock.GetUtcNow().UtcDateTime;
         foreach (var a in artifacts)
         {
-            _db.OeProjectBuildArtifacts.Add(new OeProjectBuildArtifact
+            var row = new OeProjectBuildArtifact
             {
                 OrganizationId = build.OrganizationId,
                 ProjectBuildId = build.Id,
@@ -1679,7 +1727,21 @@ public sealed class ProjectBuildService
                 Content = a.Content,
                 CarriedFromBuildId = a.CarriedFromBuildId,
                 CreatedAt = now,
-            });
+            };
+            _db.OeProjectBuildArtifacts.Add(row);
+            if (a.AppId is not null && sources.TryGetValue(NormalizeAppId(a.AppId), out var source))
+            {
+                _db.OeProjectBuildArtifactSources.Add(new OeProjectBuildArtifactSource
+                {
+                    OrganizationId = build.OrganizationId,
+                    Artifact = row,
+                    Folder = Truncate(source.Folder, 400),
+                    RepositoryUrl = Truncate(source.RepositoryUrl, 500),
+                    CommitSha = Truncate(source.CommitSha, 64),
+                    Content = source.Zip,
+                    CreatedAt = now,
+                });
+            }
         }
         await _db.SaveChangesAsync(ct);
     }
@@ -3408,6 +3470,9 @@ public sealed class ProjectBuildService
     internal sealed record PendingLog(int? RepoId, string Section, string Content);
 
     /// <summary>A compiled deliverable held in memory, before it's persisted as a <see cref="OeProjectBuildArtifact"/>.</summary>
+    /// <summary>One app's folder as <see cref="SharedExtensionSource.Capture"/> zipped it, and where it came from.</summary>
+    private sealed record PendingSource(string Folder, string RepositoryUrl, string CommitSha, byte[] Zip);
+
     private sealed record PendingArtifact(string FileName, string? AppId, string AppName, string AppVersion, string? Runtime, byte[] Content, int? CarriedFromBuildId = null);
 
     /// <summary>One parsed compiler diagnostic with its path already made repository-relative, before it becomes a row.</summary>

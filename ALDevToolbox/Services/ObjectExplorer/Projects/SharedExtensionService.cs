@@ -24,9 +24,9 @@ public sealed class SharedExtensionService
     }
 
     /// <summary>
-    /// The apps of every shared extension's newest successful build, for New Workspace and
-    /// New Extension to offer as dependencies, ordered by solution and app name. A shared
-    /// extension that has not built yet offers nothing.
+    /// The apps of every shared extension's newest successful build, for New Workspace to copy
+    /// in and New Extension to offer as dependencies, ordered by solution and app name. A
+    /// shared extension that has not built yet offers nothing.
     /// </summary>
     public Task<List<SharedExtensionApp>> ListAvailableAsync(CancellationToken ct = default) => ReadAvailableAsync(_db, ct);
 
@@ -49,7 +49,11 @@ public sealed class SharedExtensionService
         var artifacts = await db.OeProjectBuildArtifacts.AsNoTracking()
             .Where(a => buildIds.Contains(a.ProjectBuildId))
             .OrderByDescending(a => a.ProjectBuild!.StartedAt).ThenByDescending(a => a.ProjectBuildId).ThenBy(a => a.Id)
-            .Select(a => new { a.Id, a.ProjectBuildId, a.AppId, a.AppName, a.AppVersion, a.ProjectBuild!.ReleaseId })
+            .Select(a => new
+            {
+                a.Id, a.ProjectBuildId, a.AppId, a.AppName, a.AppVersion, a.ProjectBuild!.ReleaseId,
+                SourceFolder = db.OeProjectBuildArtifactSources.Where(s => s.ArtifactId == a.Id).Select(s => s.Folder).FirstOrDefault(),
+            })
             .ToListAsync(ct);
         // The publisher, from the build's Object Explorer index where it has one, so the
         // package itself is read only for a build that was never indexed.
@@ -79,13 +83,21 @@ public sealed class SharedExtensionService
             // An app.json dependency needs a publisher; an app that gives none can't be offered.
             if (string.IsNullOrWhiteSpace(publisher) || !seen.Add(appGuid.ToString())) continue;
             var projectId = byBuild[artifact.ProjectBuildId];
-            result.Add(new SharedExtensionApp(projectId, names[projectId], appGuid.ToString(), artifact.AppName, publisher, artifact.AppVersion));
+            result.Add(new SharedExtensionApp(projectId, names[projectId], appGuid.ToString(), artifact.AppName, publisher, artifact.AppVersion,
+                artifact.Id, artifact.SourceFolder is null ? null : SharedExtensionSource.FolderName(artifact.SourceFolder, artifact.AppName)));
         }
         return result
             .OrderBy(a => a.SolutionName, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(a => a.AppName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
     }
+
+    /// <summary>
+    /// The source <paramref name="artifactId"/>'s build kept for New Workspace to copy (#1921),
+    /// or null when that build kept none. Read through the organisation's query filter.
+    /// </summary>
+    public static Task<OeProjectBuildArtifactSource?> ReadSourceAsync(AppDbContext db, int artifactId, CancellationToken ct) =>
+        db.OeProjectBuildArtifactSources.AsNoTracking().FirstOrDefaultAsync(s => s.ArtifactId == artifactId, ct);
 
     private static async Task<AppManifest?> ReadManifestAsync(AppDbContext db, int artifactId, CancellationToken ct)
     {
@@ -216,9 +228,19 @@ public sealed class SharedExtensionService
     }
 }
 
-/// <summary>One app a shared extension offers as a dependency: its newest successful build's version.</summary>
-public sealed record SharedExtensionApp(int ProjectId, string SolutionName, string AppId, string AppName, string Publisher, string Version)
+/// <summary>
+/// One app a shared extension offers: its newest successful build's version. New Workspace
+/// copies it in when <see cref="CanCopy"/>, which is false for a build made before builds
+/// kept the source (#1921); New Extension adds it as a dependency.
+/// </summary>
+/// <param name="ArtifactId">The newest build's <c>.app</c> row, which the copy is taken from.</param>
+/// <param name="CopyFolder">The folder a copy lands in, or null when that build kept no source to copy.</param>
+public sealed record SharedExtensionApp(int ProjectId, string SolutionName, string AppId, string AppName, string Publisher, string Version,
+    int ArtifactId, string? CopyFolder)
 {
+    /// <summary>Whether New Workspace can copy this app in.</summary>
+    public bool CanCopy => CopyFolder is not null;
+
     /// <summary>The dependency pickers' group for shared extensions.</summary>
     public const string Category = "Shared extensions";
 
