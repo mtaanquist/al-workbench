@@ -76,41 +76,30 @@ internal static class ObjectExplorerEndpoints
 
             try
             {
-                switch (await imports.SubmitAsync(submission, ct))
+                // An expression over the closed outcome hierarchy, so a new outcome
+                // without a destination fails the build (#1751).
+                ctx.Response.Redirect(await imports.SubmitAsync(submission, ct) switch
                 {
-                    case ReleaseImportOutcome.Imported imported:
-                        var summary = imported.Summary;
-                        // Apps left out are listed only on the manage page, so send
-                        // the admin there rather than to a release that looks complete.
-                        if (summary.Unreadable is { Count: > 0 })
-                        {
-                            ctx.Response.Redirect($"/admin/object-explorer/release/{summary.ReleaseId}/manage");
-                            break;
-                        }
-                        var query = $"/object-explorer/release/{summary.ReleaseId}"
-                            + $"?ok=imported"
-                            + $"&modules={summary.ModulesImported}"
-                            + $"&skipped={summary.ModulesSkipped}"
-                            + $"&refs={summary.ReferencesImported}"
-                            + $"&translations={summary.TranslationsImported}";
-                        ctx.Response.Redirect(query);
-                        break;
-
+                    // Apps left out are listed only on the manage page, so send
+                    // the admin there rather than to a release that looks complete.
+                    ReleaseImportOutcome.Imported { Summary.Unreadable.Count: > 0 } imported =>
+                        $"/admin/object-explorer/release/{imported.Summary.ReleaseId}/manage",
+                    ReleaseImportOutcome.Imported imported =>
+                        $"/object-explorer/release/{imported.Summary.ReleaseId}"
+                        + $"?ok=imported"
+                        + $"&modules={imported.Summary.ModulesImported}"
+                        + $"&skipped={imported.Summary.ModulesSkipped}"
+                        + $"&refs={imported.Summary.ReferencesImported}"
+                        + $"&translations={imported.Summary.TranslationsImported}",
                     // A queued import and one whose staging ran out of disk both
                     // land on the release list: the row is there either way, and
                     // a failed row explains itself.
-                    case ReleaseImportOutcome.Queued queued:
-                        RedirectQueued(ctx, queued.ReleaseId);
-                        break;
-                    case ReleaseImportOutcome.StagingFailed staged:
-                        RedirectQueued(ctx, staged.ReleaseId);
-                        break;
-                    case ReleaseImportOutcome.QueuedPackage package:
-                        ctx.Response.Redirect(package.ReleaseIds.Count == package.GroupCount
-                            ? $"/admin/object-explorer?ok=queued-package&id={package.ReleaseIds.Count}"
-                            : $"/admin/object-explorer?ok=queued-package-partly&id={package.ReleaseIds.Count}&skipped={package.GroupCount}");
-                        break;
-                }
+                    ReleaseImportOutcome.Queued queued => QueuedUrl(queued.ReleaseId),
+                    ReleaseImportOutcome.StagingFailed staged => QueuedUrl(staged.ReleaseId),
+                    ReleaseImportOutcome.QueuedPackage package => package.ReleaseIds.Count == package.GroupCount
+                        ? $"/admin/object-explorer?ok=queued-package&id={package.ReleaseIds.Count}"
+                        : $"/admin/object-explorer?ok=queued-package-partly&id={package.ReleaseIds.Count}&skipped={package.GroupCount}",
+                });
             }
             catch (PlanValidationException ex)
             {
@@ -306,17 +295,17 @@ internal static class ObjectExplorerEndpoints
 
             try
             {
-                switch (await imports.RetryAsync(id, submission, ct))
+                ctx.Response.Redirect(await imports.RetryAsync(id, submission, ct) switch
                 {
-                    case ReleaseImportOutcome.Queued:
-                        ctx.Response.Redirect($"/admin/object-explorer/release/{id}/manage?ok=retry-queued");
-                        break;
+                    ReleaseImportOutcome.Queued => $"/admin/object-explorer/release/{id}/manage?ok=retry-queued",
                     // Out of scratch disk: the failure is recorded on the release
                     // row, so the release list is where it explains itself.
-                    case ReleaseImportOutcome.StagingFailed staged:
-                        RedirectQueued(ctx, staged.ReleaseId);
-                        break;
-                }
+                    ReleaseImportOutcome.StagingFailed staged => QueuedUrl(staged.ReleaseId),
+                    // A retry re-runs one release in the background; it never imports
+                    // inline or fans out into a package.
+                    ReleaseImportOutcome.Imported or ReleaseImportOutcome.QueuedPackage => throw new System.Diagnostics.UnreachableException(
+                        "A retry only ever queues a release or fails to stage it."),
+                });
             }
             catch (PlanValidationException ex)
             {
@@ -608,8 +597,7 @@ internal static class ObjectExplorerEndpoints
             + "&msg=" + Uri.EscapeDataString(message));
     }
 
-    private static void RedirectQueued(HttpContext ctx, int releaseId) =>
-        ctx.Response.Redirect($"/admin/object-explorer?ok=queued&id={releaseId}");
+    private static string QueuedUrl(int releaseId) => $"/admin/object-explorer?ok=queued&id={releaseId}";
 
     private static void Redirect(HttpContext ctx, string errKey, string message, string? page = null)
     {

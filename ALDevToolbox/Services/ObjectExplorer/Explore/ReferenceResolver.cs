@@ -287,7 +287,7 @@ public sealed record ReferenceResolution(ResolutionTarget Target, string Reason)
 /// symbol id. Future variants — global variables (step 3b), platform
 /// virtual tables — slot in as additional members.
 /// </summary>
-public abstract record ResolutionTarget
+public closed record ResolutionTarget
 {
     public sealed record CatalogObject(long ObjectId) : ResolutionTarget;
     public sealed record MemberSymbol(long SymbolId) : ResolutionTarget;
