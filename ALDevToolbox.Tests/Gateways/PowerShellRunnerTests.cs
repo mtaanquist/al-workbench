@@ -206,6 +206,26 @@ public sealed class PowerShellRunnerTests
     }
 
     [Fact]
+    public async Task A_result_past_its_own_cap_fails_and_says_so()
+    {
+        var processes = new CapturingRunner();
+        processes.Answer = spec =>
+        {
+            var marker = Envelope(spec)["marker"]!.GetValue<string>();
+            var huge = new string('A', PowerShellRunner.MaxResultChars);
+            return new ProcessOutcome(0, $"some log\n{marker}\n{huge}\n{marker}\n", string.Empty, false);
+        };
+        processes.Kept = o => o with { StandardOutput = "some log\n" };
+
+        var outcome = await new PowerShellRunner(processes, Programs, new FakeFileAccess())
+            .RunAsync(Echo, new PowerShellTarget(PowerShellEdition.WindowsPowerShell, null), new JsonObject(), TimeSpan.FromMinutes(1), null, CancellationToken.None);
+
+        outcome.Succeeded.Should().BeFalse();
+        outcome.Error.Should().Contain("larger than the gateway accepts");
+        outcome.Log.Should().Equal("some log");
+    }
+
+    [Fact]
     public async Task A_result_line_dropped_by_the_cap_between_kept_markers_is_put_back()
     {
         var processes = new CapturingRunner();

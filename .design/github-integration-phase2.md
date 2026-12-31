@@ -1396,12 +1396,15 @@ than `/solutions/repositories`, which `/solutions/{slug}` would have claimed.
   solution, last build, BC version, app.json, and a row menu. A Private solution the viewer
   is not on contributes nothing. `RepositoryListService.GetAsync` reads the database only.
 - **Open pull requests and branches (#1944)** sit beside the name as a glyph and a number
-  each, linking to the repository's `/pulls` and `/branches` on GitHub; a dash when it is
-  not on GitHub or not counted yet. Both are stored on the workspace files check row
-  (`open_pull_request_count`, `branch_count`), read with every check of it, and recounted
+  each, linking to the repository's `/pulls` and `/branches` on GitHub; a dash when there is
+  no count, labelled "Not on GitHub", "Not checked" (no check row, which a repository the
+  App cannot read never gets) or "Not counted". Both are stored on the workspace files check
+  row (`open_pull_request_count`, `branch_count`), read with every check of it, and recounted
   by the webhook worker when a pull request opens, reopens or closes, or a branch is
-  created or deleted. A count GitHub refuses leaves the check standing with that count
-  unknown. Counting stops at 1,000 and shows "1000+". A pull request from a non-member's
+  created or deleted. A count GitHub refuses leaves the check standing with the last count
+  it gave (or unknown, if it never gave one). Each count is one call asking for one item a
+  page: the `rel="last"` link's page number is the count, and with no `Link` header the
+  body's length (0 or 1) is, so there is no cap. A pull request from a non-member's
   fork is not delivered to the worker when it opens, so it is counted at the next check;
   a whole-organisation check can write back counts it read before a recount, until the
   next delivery or check.
@@ -1462,13 +1465,17 @@ organisation has them now. `RepositoryFilesService` owns it.
   in `github_update_pull_requests` - the worker marks it closed and reads the repository
   again as Check again would, both the workspace files and the app.json drift, under the
   organisation that connected the installation and with no person in scope. If a check of
-  that organisation is already running it waits for it (up to two minutes, as the webhook
-  worker has other deliveries behind it), because that check may have read the repository
-  before the close and would write the open pull request back. Past that, the pull request
-  stays marked closed unless the running check had already read it, and the next check
-  corrects the row. Any other pull request is left to the nightly pass.
+  that organisation is already running, the read waits for it, because that check may have
+  read the repository before the close and would write the open pull request back - but not
+  in the webhook worker, which has every other delivery behind it: the repository is parked
+  in memory and `DependencyDriftScheduler` reads it on its first five-minute poll that finds
+  the check finished. A restart drops what is parked; the nightly pass reads it anyway. Any
+  other pull request is left to the nightly pass.
 - **The pull request** is opened with the person's own account on `aldt/workspace-files`,
-  added to while open, and started again from the default branch once merged or closed. It
+  added to while open, and started again from the default branch once merged or closed. A
+  branch of that name with no pull request open is stepped past to `-2`, `-3`..., and when
+  the workbench merges its own pull request it deletes the branch, so the next one starts on
+  the plain name again. It
   writes only the files that differ.
 - **Changing a repository's template** ("Change template" in the row's menu, #1913) goes
   through the same pull request: it rewrites only the `template = "..."` line of the

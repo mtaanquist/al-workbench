@@ -227,6 +227,35 @@ public sealed class RepositoriesListTests : IDisposable
     }
 
     [Fact]
+    public async Task A_count_shows_as_a_number_and_a_missing_one_does_not_promise_a_later_count()
+    {
+        // RepoB has no check row: GitHub may never let it be read, so "Not checked",
+        // never "yet". RepoA was checked but GitHub refused the branch count.
+        await ReadyAsync();
+        await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId, Repository = RepoA, CheckedAt = DateTime.UtcNow,
+                OpenPullRequestCount = 1234, BranchCount = null,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+
+        var counted = cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"));
+        counted.QuerySelector("a.repos__count")!.GetAttribute("title").Should().Be("1234 open pull requests");
+        counted.QuerySelectorAll(".u-sr-only").Select(s => s.TextContent).Should().Contain("Not counted");
+        var notChecked = cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("warehouse-ext"));
+        notChecked.QuerySelectorAll(".u-sr-only").Select(s => s.TextContent).Should().Contain("Not checked");
+        cut.Markup.Should().NotContain("Not counted yet");
+    }
+
+    [Fact]
     public async Task A_repository_whose_workspace_files_differ_says_how_many_and_offers_a_pull_request()
     {
         await ReadyAsync();

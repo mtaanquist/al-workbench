@@ -870,22 +870,24 @@
 
     /// <summary>
     /// A glyph and a number linking to that page of the repository on GitHub (#1944),
-    /// or a dash when it is not on GitHub or has not been counted yet.
+    /// or a dash when there is no count. The dash's label promises no later count: a
+    /// repository GitHub will not let the workbench read is never checked at all.
     /// </summary>
     private RenderFragment CountCell(RepositoryListRow row, int? count, string page, string icon, string one, string many) => __builder =>
     {
         if (row.FullName is null || count is not { } value)
         {
-            <span class="u-muted" title="@(row.FullName is null ? "Not on GitHub" : "Not counted yet")" aria-hidden="true">-</span>
-            <span class="u-sr-only">@(row.FullName is null ? "Not on GitHub" : "Not counted yet")</span>
+            var why = row.FullName is null ? "Not on GitHub" : row.Files is null ? "Not checked" : "Not counted";
+            <span class="u-muted" title="@why" aria-hidden="true">-</span>
+            <span class="u-sr-only">@why</span>
         }
         else
         {
-            var label = $"{value}{(value >= GitHubAppClient.MaxCount ? "+" : "")} {(value == 1 ? one : many)}";
+            var label = $"{value} {(value == 1 ? one : many)}";
             <a class="@CountClass(count.GetValueOrDefault())" href="@($"{row.HtmlUrl}/{page}")" target="_blank" rel="noopener"
                title="@label" aria-label="@($"{label} on {row.Repository}")">
                 <Icon Name="@icon" Width="13" Height="13" />
-                <span>@value@(value >= GitHubAppClient.MaxCount ? "+" : "")</span>
+                <span>@value</span>
             </a>
         }
     };

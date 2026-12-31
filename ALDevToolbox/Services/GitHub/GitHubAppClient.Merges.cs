@@ -160,6 +160,31 @@ public sealed partial class GitHubAppClient
         return null;
     }
 
+    /// <summary>
+    /// Deletes branch <paramref name="branch"/>. Used to tidy away the workbench's own
+    /// branch once its pull request is merged, so the next update starts on the plain name
+    /// again rather than stepping to <c>-2</c>, <c>-3</c>... (#1938). A branch that is
+    /// already gone (the repository deletes merged branches itself) is not an error: GitHub
+    /// answers 422 "Reference does not exist" for that, or 404.
+    /// </summary>
+    public async Task DeleteBranchAsync(
+        string credential, string owner, string repo, string branch, CancellationToken ct = default)
+    {
+        using var request = NewRequest(
+            HttpMethod.Delete, $"{RepoPath(owner, repo)}/git/refs/heads/{EscapePath(branch)}", credential);
+        using var response = await SendRawAsync(request, ct);
+        if (response.IsSuccessStatusCode
+            || response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity)
+        {
+            _logger.LogInformation("Deleted branch {Branch} on {Owner}/{Repo}.", branch, owner, repo);
+            return;
+        }
+
+        var body = await response.Content.ReadAsStringAsync(ct);
+        var (message, url) = ReadError(body);
+        throw new GitHubApiException(response.StatusCode, message, url);
+    }
+
     private static string StringOf(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? string.Empty

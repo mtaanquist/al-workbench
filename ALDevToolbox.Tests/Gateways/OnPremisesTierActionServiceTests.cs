@@ -199,9 +199,9 @@ public sealed class OnPremisesTierActionServiceTests : IDisposable
         return refused.Which;
     }
 
-    private async Task SetUpSettingsAsync(string[]? allow = null)
+    private async Task SetUpSettingsAsync(string[]? allow = null, string? changeHours = null, string? timeZone = null)
     {
-        await SetPolicyAsync(bc01Allow: allow ?? SettingsAllow, bc01ChangeSettings: ["SqlCommandTimeout"]);
+        await SetPolicyAsync(bc01Allow: allow ?? SettingsAllow, bc01ChangeSettings: ["SqlCommandTimeout"], changeHours: changeHours, timeZone: timeZone);
         await SetStoredSettingsAsync(
             new GatewayServerSetting { Key = "SqlCommandTimeout", Value = "00:30:00" },
             new GatewayServerSetting { Key = "DatabaseName", Value = "CRONUS" },
@@ -232,6 +232,22 @@ public sealed class OnPremisesTierActionServiceTests : IDisposable
         snapshot["OldValue"]!.GetValue<string>().Should().Be("00:30:00");
         snapshot["NewValue"]!.GetValue<string>().Should().Be("01:00:00");
         snapshot["Restart"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_setting_change_outside_the_change_hours_is_refused_before_it_is_sent()
+    {
+        // 09:00 UTC, and the customer allows changes from 20:00 to 06:00.
+        await SetUpSettingsAsync(changeHours: "20:00-06:00", timeZone: "UTC");
+
+        (await ChangeRefusedAsync()).Errors["environment"].Should().Contain("only from 20:00 to 06:00");
+        await using (var ctx = _db.NewContext())
+        {
+            (await Service(ctx).GetSettingChangeViewAsync(_environmentId))!.Unavailable.Should().Contain("only from 20:00 to 06:00");
+        }
+
+        await SetUpSettingsAsync(changeHours: "08:00-10:00", timeZone: "UTC");
+        await ChangeAsync();
     }
 
     [Fact]

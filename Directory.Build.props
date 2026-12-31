@@ -6,5 +6,9 @@
   -->
   <PropertyGroup>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Except NuGet's vulnerability audit: a new advisory against a package we already use
+         must not stop a release or hotfix image from restoring. It still shows as a warning,
+         to fix in its own change. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
   </PropertyGroup>
 </Project>

@@ -218,6 +218,69 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_merge_deletes_the_workbenchs_branch_so_the_next_update_starts_on_the_plain_name()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Merged);
+
+        var delete = api.Credentials.Single(c => c.Call.StartsWith("DELETE"));
+        delete.Call.Should().EndWith($"/repos/{Repository}/git/refs/heads/aldt/workspace-files");
+        delete.Token.Should().Be(InstallationToken);
+        api.Calls.FindIndex(c => c.StartsWith("DELETE")).Should().BeGreaterThan(api.Calls.FindIndex(c => c.StartsWith("PUT")),
+            "the branch goes only once the merge has happened");
+    }
+
+    [Fact]
+    public async Task A_numbered_workspace_files_branch_is_merged_and_deleted()
+    {
+        // The update steps to -2 when the plain branch is still there; that one is the
+        // workbench's too, and has to merge on its own like the first.
+        const string branch = RepositoryFilesService.Branch + "-2";
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(branch);
+        var api = Api(branch);
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Merged);
+
+        api.Calls.Should().ContainSingle(c => c.StartsWith("DELETE"))
+            .Which.Should().EndWith($"/git/refs/heads/{branch}");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.UnprocessableEntity)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task A_branch_that_cannot_be_deleted_still_counts_as_merged(HttpStatusCode status)
+    {
+        // 422 is GitHub's answer when the repository already deleted the branch itself;
+        // anything else is logged and left, since the merge is what mattered.
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+        api.On(HttpMethod.Delete, $"/repos/{Repository}/git/refs/heads/", status, """{"message":"Reference does not exist"}""");
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Merged);
+
+        await using var ctx = _db.NewContext();
+        (await ctx.GitHubWorkbenchBranchHeads.AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_pull_request_left_open_keeps_its_branch()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+        api.On(HttpMethod.Put, $"/repos/{Repository}/pulls/{Number}/merge", HttpStatusCode.MethodNotAllowed,
+            """{"message":"Pull Request is not mergeable"}""");
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Refused);
+        api.Calls.Should().NotContain(c => c.StartsWith("DELETE"));
+    }
+
+    [Fact]
     public async Task Another_branch_is_never_merged()
     {
         await ConfigureAsync(versionUpdates: true, workspaceFiles: true);
@@ -346,7 +409,12 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     [InlineData("aldt/workspace-files", WorkbenchPullRequestKind.WorkspaceFiles)]
     [InlineData("aldt/bump-bc-27.0", WorkbenchPullRequestKind.VersionUpdate)]
     [InlineData("aldt/bump-bc-27.0-2", WorkbenchPullRequestKind.VersionUpdate)]
+    [InlineData("aldt/workspace-files-2", WorkbenchPullRequestKind.WorkspaceFiles)]
+    [InlineData("aldt/workspace-files-12", WorkbenchPullRequestKind.WorkspaceFiles)]
     [InlineData("aldt/workspace-files-old", WorkbenchPullRequestKind.None)]
+    [InlineData("aldt/workspace-files-", WorkbenchPullRequestKind.None)]
+    [InlineData("aldt/workspace-files-02", WorkbenchPullRequestKind.None)]
+    [InlineData("aldt/workspace-files-2-mine", WorkbenchPullRequestKind.None)]
     [InlineData("main", WorkbenchPullRequestKind.None)]
     public void Branches_are_classified_by_the_names_the_workbench_gives_them(string branch, WorkbenchPullRequestKind kind) =>
         WorkbenchPullRequestMergeService.Classify(branch).Should().Be(kind);
@@ -478,7 +546,8 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
             .On(HttpMethod.Get, $"/repos/{Repository}", HttpStatusCode.OK,
                 """{"default_branch":"main","allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}""")
             .On(HttpMethod.Put, $"/repos/{Repository}/pulls/{Number}/merge", HttpStatusCode.OK,
-                """{"merged":true}""");
+                """{"merged":true}""")
+            .On(HttpMethod.Delete, $"/repos/{Repository}/git/refs/heads/", HttpStatusCode.NoContent);
     }
 
     private static string PullJson(string headRef, string headRepository, string headSha, string mergeable, string mergeableState, string baseRef = "main") =>
