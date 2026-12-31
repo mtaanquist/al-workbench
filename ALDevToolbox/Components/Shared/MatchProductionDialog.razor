@@ -1,0 +1,118 @@
+@*
+    Give a sandbox a production environment's database configuration for the period
+    Microsoft sets (72 hours), for a performance test or an upgrade rehearsal (#1837).
+
+    The dialog only shows what the person needs to decide - how many requests the
+    customer has left this month, why one can't be made when it can't, and who is signed
+    in to the sandbox it will restart - and returns their answer. The caller reads the
+    preview (ProjectConnectionService.GetProductionMatchPreviewAsync), sends the write and
+    reports the outcome. See .design/environment-updates.md, "Matching production".
+*@
+@using ALDevToolbox.Services.ObjectExplorer.Bc
+
+<ConfirmDialog @ref="_confirm"
+               Wide="true"
+               Title="@($"Match production on {_environment}?")"
+               Message="@DialogMessage"
+               ConfirmLabel="Match production"
+               ConfirmButtonClass="@ConfirmClass"
+               ConfirmIcon="database"
+               ConfirmDisabled="@(Blocked is not null)">
+    <div class="match-prod__notes">
+        @if (Blocked is { } blocked)
+        {
+            <p class="note note--danger">
+                <span class="note__icon"><Icon Name="circle-x" Width="17" Height="17" /></span>
+                <span class="note__body">@blocked</span>
+            </p>
+        }
+        else
+        {
+            <p class="note note--warn">
+                <span class="note__icon"><Icon Name="triangle-alert" Width="17" Height="17" /></span>
+                <span class="note__body">@RestartText</span>
+            </p>
+        }
+
+        @if (_preview?.Metrics is { RequestsRemaining: { } left, RequestsPerMonth: { } perMonth } metrics)
+        {
+            <p class="match-prod__quota">
+                @_customer has @(left == 1 ? "1 request" : $"{left} requests") of @perMonth left this month, shared by all
+                their sandboxes.
+                @if (metrics.ResetsAtUtc is { } resets)
+                {
+                    @* Midnight UTC on the 1st: a calendar date, not a moment, so not shifted into a time zone. *@
+                    <text> The count starts again on @ResetDay(resets).</text>
+                }
+            </p>
+        }
+        else if (_preview?.MetricsFailure is { } failure)
+        {
+            <p class="match-prod__quota">
+                Couldn't read how many requests @_customer has left this month. @failure Business Central checks again when you start it.
+            </p>
+        }
+    </div>
+</ConfirmDialog>
+
+@code {
+    private ConfirmDialog? _confirm;
+    private ProductionMatchPreview? _preview;
+    private string _customer = string.Empty;
+    private string _environment = string.Empty;
+
+    private int Hours => _preview?.Metrics?.Hours ?? BcProductionMatchMetrics.DefaultDurationInHours;
+
+    private string DialogMessage =>
+        $"For {Hours} hours, Business Central gives {_environment} the database configuration a production "
+        + "environment has, so performance tests and upgrade rehearsals run as they would in production. "
+        + $"After that it puts {_environment} back on its own, in the first update window.";
+
+    /// <summary>Why it can't be started now, or null. Taken from the allowance read; Business Central rechecks on the write.</summary>
+    private string? Blocked => _preview?.Metrics?.BlockedSentence(_environment);
+
+    /// <summary>Red when somebody would be signed out, or we couldn't tell.</summary>
+    private string ConfirmClass => _preview?.Sessions.NeedsConfirmation == false ? "btn--primary" : "btn--danger";
+
+    /// <summary>The restart, and who it reaches, in the words a deployment's check uses.</summary>
+    private string RestartText
+    {
+        get
+        {
+            const string restart = "Starting it restarts the environment, and anyone signed in loses unsaved work.";
+            if (_preview?.Sessions is not { } sessions) return restart;
+            if (sessions.Failure is { } failure)
+            {
+                return $"{restart} Couldn't check who is signed in. {failure}";
+            }
+            var people = sessions.EndUsers + sessions.DelegatedUsers;
+            if (people == 0) return $"{restart} Nobody is signed in right now.";
+            return $"{restart} Right now {Count(sessions.EndUsers, "end-user", "end-users")} and "
+                + $"{Count(sessions.DelegatedUsers, "delegated user", "delegated users")} {(people == 1 ? "is" : "are")} signed in.";
+        }
+    }
+
+    /// <summary>The UTC calendar day the count resets, as "1 February" - a day, not a moment to convert.</summary>
+    private static string ResetDay(DateTimeOffset resets) =>
+        $"{resets.UtcDateTime.Day} {System.Globalization.CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(resets.UtcDateTime.Month)}";
+
+    private static string Count(int n, string one, string many) => n == 1 ? $"1 {one}" : $"{n} {many}";
+
+    /// <summary>Shows the preview and asks. True only when the person confirmed and nothing blocks it.</summary>
+    public async Task<bool> OpenAsync(string projectName, string environmentName, ProductionMatchPreview preview)
+    {
+        if (_confirm is null) return false;
+        _customer = projectName;
+        _environment = environmentName;
+        _preview = preview;
+        StateHasChanged();
+
+        var confirmed = await _confirm.OpenAsync();
+        return confirmed && Blocked is null;
+    }
+
+    /// <summary>The sentence for the page's success notice.</summary>
+    public static string DoneMessage(string environmentName) =>
+        $"Business Central is giving {environmentName} production's database configuration. It restarts first; "
+        + "the Operations tab shows when it is done.";
+}
