@@ -1619,6 +1619,11 @@ public sealed class DependencyDriftService
 
         await RecordPullRequestAsync(
             repo.FullName, version, pullRequest, automatic && target.ExistingPullRequest is null, ct);
+        // So the workbench can later tell its own commit from anybody else's (#1938).
+        await WorkbenchPullRequestMergeService.RecordPushAsync(
+            _db, RequireOrganizationId(), repo.FullName, target.Branch, pullRequest.Number,
+            target.ParentSha, commit, fromDefaultBranch: target.ExistingPullRequest is null,
+            _clock.GetUtcNow().UtcDateTime, ct);
 
         _logger.LogInformation(
             "Bumped {FileCount} manifest(s) in {RepoFullName} to Business Central {Version} on {Branch} as pull "

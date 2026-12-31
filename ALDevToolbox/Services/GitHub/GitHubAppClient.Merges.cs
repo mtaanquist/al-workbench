@@ -15,19 +15,24 @@ namespace ALDevToolbox.Services.GitHub;
 /// which it does in the background after every push to either branch.
 /// </param>
 /// <param name="MergeableState">GitHub's <c>mergeable_state</c>: <c>clean</c>, <c>dirty</c> (conflicts), <c>blocked</c>, <c>behind</c>, <c>unstable</c>, <c>unknown</c>.</param>
+/// <param name="BaseRef">The branch it merges into.</param>
 public sealed record GitHubPullRequestMergeState(
     bool IsOpen,
     string HeadSha,
     string HeadRef,
     string HeadRepositoryFullName,
     bool? Mergeable,
-    string MergeableState);
+    string MergeableState,
+    string BaseRef);
 
 /// <summary>One check run on a commit, as far as deciding a merge needs it.</summary>
 public sealed record GitHubCheckRunSummary(long Id, string Name, string Status, string? Conclusion);
 
-/// <summary>Which merge buttons a repository allows.</summary>
-public sealed record GitHubMergeMethods(bool Squash, bool MergeCommit, bool Rebase);
+/// <summary>The check runs on a commit as far as they were read, and how many GitHub says there are.</summary>
+public sealed record GitHubCheckRuns(IReadOnlyList<GitHubCheckRunSummary> Runs, int TotalCount);
+
+/// <summary>Which merge buttons a repository allows, and its default branch.</summary>
+public sealed record GitHubMergeMethods(bool Squash, bool MergeCommit, bool Rebase, string DefaultBranch);
 
 /// <summary>
 /// The merge half of <see cref="GitHubAppClient"/>: what the workbench reads and
@@ -63,14 +68,15 @@ public sealed partial class GitHubAppClient
                     ? StringOf(headRepo, "full_name")
                     : string.Empty,
             Mergeable: mergeable,
-            MergeableState: StringOf(root, "mergeable_state"));
+            MergeableState: StringOf(root, "mergeable_state"),
+            BaseRef: root.TryGetProperty("base", out var b) && b.ValueKind == JsonValueKind.Object ? StringOf(b, "ref") : string.Empty);
     }
 
     /// <summary>
-    /// The check runs on <paramref name="sha"/>, the first hundred. A commit with more
-    /// than that is not one the workbench opened.
+    /// The check runs on <paramref name="sha"/>, the first hundred, with GitHub's count of
+    /// them all so a caller can tell when it did not see every one.
     /// </summary>
-    public async Task<IReadOnlyList<GitHubCheckRunSummary>> ListCheckRunsAsync(
+    public async Task<GitHubCheckRuns> ListCheckRunsAsync(
         string credential, string owner, string repo, string sha, CancellationToken ct = default)
     {
         using var request = NewRequest(
@@ -88,7 +94,10 @@ public sealed partial class GitHubAppClient
                 runs.Add(new GitHubCheckRunSummary(id, StringOf(item, "name"), StringOf(item, "status"), conclusion));
             }
         }
-        return runs;
+        var total = document.RootElement.TryGetProperty("total_count", out var t) && t.TryGetInt32(out var count)
+            ? count
+            : runs.Count;
+        return new GitHubCheckRuns(runs, total);
     }
 
     /// <summary>
@@ -108,7 +117,7 @@ public sealed partial class GitHubAppClient
         return total == 0 ? null : StringOf(root, "state");
     }
 
-    /// <summary>Which merge methods the repository allows.</summary>
+    /// <summary>Which merge methods the repository allows, and its default branch.</summary>
     public async Task<GitHubMergeMethods> GetMergeMethodsAsync(
         string credential, string owner, string repo, CancellationToken ct = default)
     {
@@ -120,15 +129,16 @@ public sealed partial class GitHubAppClient
         static bool Allowed(JsonElement root, string name) =>
             !root.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.False;
         return new GitHubMergeMethods(
-            Allowed(root, "allow_squash_merge"), Allowed(root, "allow_merge_commit"), Allowed(root, "allow_rebase_merge"));
+            Allowed(root, "allow_squash_merge"), Allowed(root, "allow_merge_commit"), Allowed(root, "allow_rebase_merge"),
+            StringOf(root, "default_branch"));
     }
 
     /// <summary>
     /// Merges pull request <paramref name="number"/>, but only while its head is still
     /// <paramref name="sha"/>: a commit pushed after the build is never merged unbuilt.
     /// Returns null when it merged, or GitHub's reason when it refused for one of the
-    /// ordinary reasons (405: a rule blocks it or it cannot merge; 409: the head moved;
-    /// 422: the method is not allowed). Anything else throws.
+    /// ordinary reasons (405: it cannot be merged; 409: the head moved; 422: the method is
+    /// not allowed). Anything else throws.
     /// </summary>
     public async Task<string?> MergePullRequestAsync(
         string credential, string owner, string repo, int number, string sha, string mergeMethod, CancellationToken ct = default)

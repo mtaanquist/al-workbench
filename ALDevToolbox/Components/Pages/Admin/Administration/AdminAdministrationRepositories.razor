@@ -227,8 +227,8 @@
 
                     @* The workbench's own pull requests, merged once its build of them
                        passes (#1938). Saved with the page's Save changes. *@
-                    <SettingRow Name="Merge the workbench's pull requests"
-                                Hint="Merged once the workbench's build and every other check pass, with no conflicts. Otherwise they stay open.">
+                    <SettingRow Name="Merge the workbench's pull requests automatically"
+                                Hint="Merged when every check passes, the repository's rules allow it, and there are no conflicts. Otherwise they stay open for review.">
                         <div class="check-list">
                             <label class="check @(_saving ? "is-disabled" : "")">
                                 <input type="checkbox" @bind="_mergeVersionUpdates" disabled="@_saving" />
@@ -469,7 +469,7 @@
                 ? (_myGitHub is { IsLinked: true, NeedsRelink: false }
                     ? "Saved - but your GitHub organisation is not connected yet. Choose Connect a GitHub organisation above to finish setting it up."
                     : "Saved - but your GitHub organisation is not connected yet. Connect your own GitHub account above first; we will bring you back here.")
-                : "Saved.";
+                : "Saved. Your team can now add repositories from the hosts you ticked.";
         }
         catch (PlanValidationException ex)
         {

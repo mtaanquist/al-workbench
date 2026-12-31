@@ -22,6 +22,9 @@ public enum WorkbenchMergeOutcome
 {
     Merged,
     NotWorkbenchPullRequest,
+    NotWorkbenchCommit,
+    NotTargetingDefaultBranch,
+    Blocked,
     TurnedOff,
     NotConnected,
     NotOpen,
@@ -44,14 +47,18 @@ public sealed record WorkbenchAutoMergeSettings(bool VersionUpdates, bool Worksp
 /// pull-request build's check run. Every condition is checked again against GitHub at
 /// that moment, and anything short of a clean yes leaves the pull request open for a
 /// person: a conflict, a check of somebody else's that failed or is still running, a
-/// branch rule that blocks it, or a commit pushed after the build. The merge itself
+/// branch rule GitHub says is not met yet, or a commit pushed after the build. The merge itself
 /// names the head commit that was built, so GitHub refuses it if the branch moved in
 /// between.</para>
 ///
 /// <para>Only two branches qualify, and only from the repository itself, never a fork:
-/// <see cref="DependencyDriftService.BranchPrefix"/> (and only when the workbench recorded
-/// opening that pull request) and <see cref="RepositoryFilesService.Branch"/>. Merging
-/// is done on the installation token: it is the app's act, not any one person's.</para>
+/// <see cref="DependencyDriftService.BranchPrefix"/> and <see cref="RepositoryFilesService.Branch"/>,
+/// and only at a commit the workbench pushed itself on top of nothing but its own
+/// (<see cref="Domain.Entities.GitHubWorkbenchBranchHead"/>). Merging is done on the
+/// installation token, and a ruleset may let the app past required reviews, so that record
+/// is what stops somebody's own commits riding in on the workbench's pull request.
+/// <see cref="WorkbenchPullRequestMergeScheduler"/> asks again every few minutes for a pull
+/// request left open because a check was still running.</para>
 /// </summary>
 public sealed class WorkbenchPullRequestMergeService
 {
@@ -66,6 +73,9 @@ public sealed class WorkbenchPullRequestMergeService
     private readonly GitHubAppClient _github;
     private readonly OrganizationConfigService _config;
     private readonly ILogger<WorkbenchPullRequestMergeService> _logger;
+
+    /// <summary>Whether the current attempt logs a pull request left open at Debug. See <see cref="TryMergeAsync"/>.</summary>
+    private bool _quiet;
 
     public WorkbenchPullRequestMergeService(
         AppDbContext db,
@@ -88,6 +98,40 @@ public sealed class WorkbenchPullRequestMergeService
     internal TimeSpan MergeablePollDelay { get; set; } = TimeSpan.FromSeconds(3);
 
     internal const int MergeablePollAttempts = 5;
+
+    /// <summary>
+    /// Records a commit the workbench pushed to one of its own pull-request branches, so a
+    /// later merge can tell its work from anybody else's (#1938). Called by the two places
+    /// that push them. <paramref name="fromDefaultBranch"/> is true when the branch was just
+    /// created from the default branch; otherwise the commit is trusted only if it was built
+    /// on the commit recorded here before, so a commit somebody else slipped in underneath
+    /// keeps the branch untrusted until a fresh branch replaces it.
+    /// </summary>
+    public static async Task RecordPushAsync(
+        AppDbContext db, int organizationId, string repositoryFullName, string branch, int pullRequestNumber,
+        string parentSha, string headSha, bool fromDefaultBranch, DateTime nowUtc, CancellationToken ct)
+    {
+        var key = repositoryFullName.ToLowerInvariant();
+        var row = await db.GitHubWorkbenchBranchHeads
+            .FirstOrDefaultAsync(h => h.Repository == key && h.Branch == branch, ct);
+        var trusted = fromDefaultBranch
+            || (row is { Trusted: true } && string.Equals(row.HeadSha, parentSha, StringComparison.OrdinalIgnoreCase));
+        if (row is null)
+        {
+            row = new Domain.Entities.GitHubWorkbenchBranchHead
+            {
+                OrganizationId = organizationId,
+                Repository = key,
+                Branch = branch,
+            };
+            db.GitHubWorkbenchBranchHeads.Add(row);
+        }
+        row.PullRequestNumber = pullRequestNumber;
+        row.HeadSha = headSha;
+        row.Trusted = trusted;
+        row.UpdatedAt = nowUtc;
+        await db.SaveChangesAsync(ct);
+    }
 
     /// <summary>Which kind of workbench pull request a branch name is, if any.</summary>
     public static WorkbenchPullRequestKind Classify(string headRef)
@@ -144,13 +188,20 @@ public sealed class WorkbenchPullRequestMergeService
     /// <summary>
     /// Merges pull request <paramref name="number"/> of <paramref name="repositoryFullName"/>
     /// when it is one the workbench opened, the organisation lets it, and everything on
-    /// GitHub agrees; the caller has already established that the workbench's build of
-    /// <paramref name="headSha"/> passed. Never throws for GitHub's refusals: a pull
-    /// request that is not merged simply stays open, and the reason is logged.
+    /// GitHub agrees. Never throws for GitHub's refusals: a pull request that is not merged
+    /// simply stays open, and the reason is logged.
     /// </summary>
+    /// <param name="fromSweep">
+    /// False when called straight after the workbench's own build of <paramref name="headSha"/>
+    /// passed. True from <see cref="WorkbenchPullRequestMergeScheduler"/>, which has no build
+    /// in hand: then the workbench's own check run on the commit has to be there and green,
+    /// and a pull request left open is logged at Debug, since it asks again every few minutes.
+    /// </param>
     public async Task<WorkbenchMergeOutcome> TryMergeAsync(
-        long installationId, string repositoryFullName, int number, string headSha, CancellationToken ct = default)
+        long installationId, string repositoryFullName, int number, string headSha, CancellationToken ct = default,
+        bool fromSweep = false)
     {
+        _quiet = fromSweep;
         var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2) return WorkbenchMergeOutcome.NotWorkbenchPullRequest;
         var (owner, repo) = (parts[0], parts[1]);
@@ -175,14 +226,17 @@ public sealed class WorkbenchPullRequestMergeService
             var allowed = kind == WorkbenchPullRequestKind.VersionUpdate ? settings.VersionUpdates : settings.WorkspaceFiles;
             if (!allowed) return WorkbenchMergeOutcome.TurnedOff;
 
-            // A version update counts only if the workbench recorded opening it. A branch a
-            // person happened to name the same way is theirs to merge.
-            if (kind == WorkbenchPullRequestKind.VersionUpdate)
+            // Only commits the workbench pushed itself: anyone who can push to the branch
+            // could otherwise get their own commits merged past the repository's reviews,
+            // since the merge goes through the app.
+            var key = repositoryFullName.ToLowerInvariant();
+            var recorded = await _db.GitHubWorkbenchBranchHeads.AsNoTracking()
+                .FirstOrDefaultAsync(h => h.Repository == key && h.Branch == state.HeadRef, ct);
+            if (recorded is not { Trusted: true } || recorded.PullRequestNumber != number
+                || !string.Equals(recorded.HeadSha, headSha, StringComparison.OrdinalIgnoreCase))
             {
-                var key = repositoryFullName.ToLowerInvariant();
-                var recorded = await _db.GitHubUpdatePullRequests.AsNoTracking()
-                    .AnyAsync(p => p.Repository == key && p.PullRequestNumber == number, ct);
-                if (!recorded) return WorkbenchMergeOutcome.NotWorkbenchPullRequest;
+                return Skip(WorkbenchMergeOutcome.NotWorkbenchCommit, repositoryFullName, number,
+                    "the commit was not pushed by the workbench, or somebody else pushed to the branch");
             }
 
             if (!string.Equals(state.HeadSha, headSha, StringComparison.OrdinalIgnoreCase))
@@ -206,14 +260,33 @@ public sealed class WorkbenchPullRequestMergeService
             {
                 return Skip(WorkbenchMergeOutcome.Conflicts, repositoryFullName, number, "it has conflicts");
             }
+            // The app may be allowed past the repository's rules, but its own merges should
+            // not be: a required review or check that is still missing leaves it open.
+            if (state.MergeableState == "blocked")
+            {
+                return Skip(WorkbenchMergeOutcome.Blocked, repositoryFullName, number, "the repository's rules do not allow it yet");
+            }
 
-            // Every other check on the commit has to have finished and passed: the
-            // workbench's build is one opinion, a repository's own workflows are others.
-            var runs = await _github.ListCheckRunsAsync(token, owner, repo, headSha, ct);
-            var notPassed = runs
+            var settingsOnGitHub = await _github.GetMergeMethodsAsync(token, owner, repo, ct);
+            if (!string.Equals(state.BaseRef, settingsOnGitHub.DefaultBranch, StringComparison.Ordinal))
+            {
+                return Skip(WorkbenchMergeOutcome.NotTargetingDefaultBranch, repositoryFullName, number,
+                    $"it targets {state.BaseRef}, not the default branch");
+            }
+
+            // Every check on the commit has to have finished and passed: the workbench's
+            // build is one opinion, a repository's own workflows are others.
+            var checks = await _github.ListCheckRunsAsync(token, owner, repo, headSha, ct);
+            var notPassed = checks.Runs
                 .Where(r => r.Status != "completed" || r.Conclusion is null || !PassingConclusions.Contains(r.Conclusion))
                 .Select(r => r.Name)
                 .ToList();
+            if (checks.TotalCount > checks.Runs.Count) notPassed.Add($"{checks.TotalCount - checks.Runs.Count} more not read");
+            if (fromSweep && !checks.Runs.Any(r => r.Name.StartsWith(GitHubCheckRunService.CheckRunName(string.Empty), StringComparison.Ordinal)
+                    && r.Conclusion == GitHubCheckConclusion.Success))
+            {
+                notPassed.Add("the workbench's own build");
+            }
             var combined = await _github.GetCombinedStatusAsync(token, owner, repo, headSha, ct);
             if (combined is not null && combined != "success") notPassed.Add("commit status");
             if (notPassed.Count > 0)
@@ -222,7 +295,7 @@ public sealed class WorkbenchPullRequestMergeService
                     $"these checks have not passed: {string.Join(", ", notPassed)}");
             }
 
-            var methods = await _github.GetMergeMethodsAsync(token, owner, repo, ct);
+            var methods = settingsOnGitHub;
             var method = methods.Squash ? "squash" : methods.MergeCommit ? "merge" : "rebase";
             var refusal = await _github.MergePullRequestAsync(token, owner, repo, number, headSha, method, ct);
             if (refusal is not null)
@@ -230,6 +303,7 @@ public sealed class WorkbenchPullRequestMergeService
                 return Skip(WorkbenchMergeOutcome.Refused, repositoryFullName, number, $"GitHub refused the merge: {refusal}");
             }
 
+            await _db.GitHubWorkbenchBranchHeads.Where(h => h.Id == recorded.Id).ExecuteDeleteAsync(ct);
             _logger.LogInformation(
                 "Merged the workbench's pull request #{PullRequestNumber} on {Repository} ({Kind}) after a green build of {HeadSha}.",
                 number, repositoryFullName, kind, headSha);
@@ -245,7 +319,7 @@ public sealed class WorkbenchPullRequestMergeService
 
     private WorkbenchMergeOutcome Skip(WorkbenchMergeOutcome outcome, string repository, int number, string reason)
     {
-        _logger.LogInformation(
+        _logger.Log(_quiet ? LogLevel.Debug : LogLevel.Information,
             "Left the workbench's pull request #{PullRequestNumber} on {Repository} open: {Reason}.", number, repository, reason);
         return outcome;
     }

@@ -216,6 +216,7 @@ public class AppDbContext : DbContext
     // Every Business Central update pull request the workbench opened, so the
     // automatic run never offers a closed one again (#1104).
     public DbSet<GitHubUpdatePullRequest> GitHubUpdatePullRequests => Set<GitHubUpdatePullRequest>();
+    public DbSet<GitHubWorkbenchBranchHead> GitHubWorkbenchBranchHeads => Set<GitHubWorkbenchBranchHead>();
     // Object Explorer (.app ingest) — see .design/object-explorer.md.
     public DbSet<OeRelease> OeReleases => Set<OeRelease>();
     // Vendor Releases a pipeline build resolved symbols from (#901).
@@ -367,6 +368,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<GitHubRepositoryCheck>(modelBuilder);
         ScopeToOrganization<GitHubRepositoryFileCheck>(modelBuilder);
         ScopeToOrganization<GitHubUpdatePullRequest>(modelBuilder);
+        ScopeToOrganization<GitHubWorkbenchBranchHead>(modelBuilder);
         ScopeToOrganization<OeRelease>(modelBuilder);
         ScopeToOrganization<OeReleaseDependency>(modelBuilder);
         ScopeToOrganization<OeModule>(modelBuilder);

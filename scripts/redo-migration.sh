@@ -109,6 +109,8 @@ grep -q "Migration(\"${STAMP}_${NAME}\")" "$MIGRATIONS_DIR/${STAMP}_${NAME}.Desi
 # the generated id; both have to follow the re-stamp.
 sed -i "s/LastMigrationId => \"$NEW_ID\"/LastMigrationId => \"${STAMP}_${NAME}\"/" "$SNAPSHOT"
 sed -i "s/partial class _${NEW_ID}\b/partial class ${NAME}/" "$MIGRATIONS_DIR/${STAMP}_${NAME}.Designer.cs" "$MIGRATIONS_DIR/${STAMP}_${NAME}.cs"
+grep -q "LastMigrationId => \"${STAMP}_${NAME}\"" "$SNAPSHOT" \
+    || die "failed to rewrite LastMigrationId in $SNAPSHOT"
 
 echo "  5/5 checking the model matches the snapshot"
 dotnet ef migrations has-pending-model-changes --project "$PROJECT" --startup-project "$PROJECT"

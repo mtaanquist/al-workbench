@@ -7,6 +7,7 @@ using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ALDevToolbox.Tests.GitHub;
@@ -33,6 +34,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task A_green_workspace_files_pull_request_is_merged_on_the_built_commit_with_the_installation_token()
     {
         await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
         var api = Api(RepositoryFilesService.Branch);
 
         var outcome = await TryMergeAsync(api);
@@ -63,7 +65,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task Each_kind_has_its_own_switch()
     {
         await ConfigureAsync(workspaceFiles: true);
-        await RecordVersionUpdateAsync();
+        await RecordHeadAsync(DependencyDriftService.BranchPrefix + "27.0");
         var api = Api(DependencyDriftService.BranchPrefix + "27.0");
 
         var outcome = await TryMergeAsync(api);
@@ -76,20 +78,143 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task A_recorded_version_update_is_merged()
     {
         await ConfigureAsync(versionUpdates: true);
-        await RecordVersionUpdateAsync();
+        await RecordHeadAsync(DependencyDriftService.BranchPrefix + "27.0");
         var api = Api(DependencyDriftService.BranchPrefix + "27.0");
 
         (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Merged);
     }
 
     [Fact]
-    public async Task A_version_update_branch_the_workbench_did_not_record_is_left_alone()
+    public async Task A_branch_the_workbench_never_pushed_to_is_left_alone()
     {
         await ConfigureAsync(versionUpdates: true);
         var api = Api(DependencyDriftService.BranchPrefix + "27.0");
 
-        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.NotWorkbenchPullRequest);
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.NotWorkbenchCommit);
         api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
+    }
+
+    [Fact]
+    public async Task A_commit_somebody_else_pushed_to_the_workbenchs_branch_is_not_merged()
+    {
+        // The merge goes through the app, which a ruleset may let past required reviews:
+        // a person's own commit must not ride in on the workbench's pull request.
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch, sha: "workbench1");
+        var api = Api(RepositoryFilesService.Branch);
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.NotWorkbenchCommit);
+        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
+    }
+
+    [Fact]
+    public async Task A_workbench_commit_built_on_somebody_elses_is_not_trusted()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await using (var ctx = _db.NewContext())
+        {
+            await WorkbenchPullRequestMergeService.RecordPushAsync(ctx, TestDb.DefaultOrgId, Repository,
+                RepositoryFilesService.Branch, Number, "main1", "workbench1", fromDefaultBranch: true, DateTime.UtcNow, default);
+            // Somebody pushed "theirs" on top of workbench1; the workbench then added HeadSha on top of that.
+            await WorkbenchPullRequestMergeService.RecordPushAsync(ctx, TestDb.DefaultOrgId, Repository,
+                RepositoryFilesService.Branch, Number, "theirs", HeadSha, fromDefaultBranch: false, DateTime.UtcNow, default);
+        }
+        var api = Api(RepositoryFilesService.Branch);
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.NotWorkbenchCommit);
+    }
+
+    [Fact]
+    public async Task A_workbench_commit_built_on_its_own_stays_trusted()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await using (var ctx = _db.NewContext())
+        {
+            await WorkbenchPullRequestMergeService.RecordPushAsync(ctx, TestDb.DefaultOrgId, Repository,
+                RepositoryFilesService.Branch, Number, "main1", "workbench1", fromDefaultBranch: true, DateTime.UtcNow, default);
+            await WorkbenchPullRequestMergeService.RecordPushAsync(ctx, TestDb.DefaultOrgId, Repository,
+                RepositoryFilesService.Branch, Number, "workbench1", HeadSha, fromDefaultBranch: false, DateTime.UtcNow, default);
+        }
+        var api = Api(RepositoryFilesService.Branch);
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Merged);
+    }
+
+    [Fact]
+    public async Task Another_organisations_record_does_not_count()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await using (var ctx = _db.NewContext())
+        {
+            var other = new Organization { Name = "Other " + Guid.NewGuid().ToString("N")[..8], Slug = "other-" + Guid.NewGuid().ToString("N")[..8] };
+            ctx.Organizations.Add(other);
+            await ctx.SaveChangesAsync();
+            ctx.GitHubWorkbenchBranchHeads.Add(new GitHubWorkbenchBranchHead
+            {
+                OrganizationId = other.Id, Repository = Repository, Branch = RepositoryFilesService.Branch,
+                PullRequestNumber = Number, HeadSha = HeadSha, Trusted = true, UpdatedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        var api = Api(RepositoryFilesService.Branch);
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.NotWorkbenchCommit);
+    }
+
+    [Fact]
+    public async Task A_pull_request_the_repositorys_rules_still_block_stays_open()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch, mergeableState: "blocked");
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Blocked);
+        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
+    }
+
+    [Fact]
+    public async Task A_pull_request_moved_to_another_base_stays_open()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch, baseRef: "release");
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.NotTargetingDefaultBranch);
+    }
+
+    [Fact]
+    public async Task More_checks_than_were_read_keeps_it_open()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch, totalCount: 150);
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.OtherChecksNotPassed);
+    }
+
+    [Fact]
+    public async Task The_sweep_needs_the_workbenchs_own_green_check_on_the_commit()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch, ourCheck: false);
+
+        await using var ctx = _db.NewContext();
+        var outcome = await NewService(ctx, api).TryMergeAsync(InstallationId, Repository, Number, HeadSha, fromSweep: true);
+
+        outcome.Should().Be(WorkbenchMergeOutcome.OtherChecksNotPassed);
+    }
+
+    [Fact]
+    public async Task A_merge_forgets_the_branch()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+
+        await TryMergeAsync(Api(RepositoryFilesService.Branch));
+
+        await using var ctx = _db.NewContext();
+        (await ctx.GitHubWorkbenchBranchHeads.AnyAsync()).Should().BeFalse();
     }
 
     [Fact]
@@ -116,6 +241,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task A_pull_request_with_conflicts_stays_open()
     {
         await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
         var api = Api(RepositoryFilesService.Branch, mergeable: "false", mergeableState: "dirty");
 
         (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Conflicts);
@@ -126,6 +252,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task It_waits_while_GitHub_is_still_working_out_whether_it_merges()
     {
         await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
         var api = Api(RepositoryFilesService.Branch);
         api.OnSequence(HttpMethod.Get, $"/repos/{Repository}/pulls/{Number}",
             (HttpStatusCode.OK, PullJson(RepositoryFilesService.Branch, Repository, HeadSha, "null", "unknown")),
@@ -138,6 +265,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task A_commit_pushed_after_the_build_is_not_merged()
     {
         await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
         var api = Api(RepositoryFilesService.Branch, headSha: "def456");
 
         (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.HeadMoved);
@@ -150,6 +278,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task Another_check_that_has_not_passed_keeps_it_open(string status, string? conclusion)
     {
         await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
         var other = conclusion is null
             ? $$"""{"id":2,"name":"CI / test","status":"{{status}}","conclusion":null}"""
             : $$"""{"id":2,"name":"CI / test","status":"{{status}}","conclusion":"{{conclusion}}"}""";
@@ -163,6 +292,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task A_failing_commit_status_keeps_it_open()
     {
         await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
         var api = Api(RepositoryFilesService.Branch);
         api.On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/status", HttpStatusCode.OK,
             """{"state":"failure","total_count":1}""");
@@ -174,9 +304,10 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task The_repositorys_own_merge_method_is_used_when_squash_is_not_allowed()
     {
         await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
         var api = Api(RepositoryFilesService.Branch);
         api.On(HttpMethod.Get, $"/repos/{Repository}", HttpStatusCode.OK,
-            """{"allow_squash_merge":false,"allow_merge_commit":true,"allow_rebase_merge":true}""");
+            """{"default_branch":"main","allow_squash_merge":false,"allow_merge_commit":true,"allow_rebase_merge":true}""");
 
         await TryMergeAsync(api);
 
@@ -188,6 +319,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public async Task A_merge_GitHub_refuses_leaves_it_open_without_throwing()
     {
         await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
         var api = Api(RepositoryFilesService.Branch);
         api.On(HttpMethod.Put, $"/repos/{Repository}/pulls/{Number}/merge", HttpStatusCode.MethodNotAllowed,
             """{"message":"Required status check \"build\" is expected."}""");
@@ -219,6 +351,63 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     public void Branches_are_classified_by_the_names_the_workbench_gives_them(string branch, WorkbenchPullRequestKind kind) =>
         WorkbenchPullRequestMergeService.Classify(branch).Should().Be(kind);
 
+    [Fact]
+    public async Task The_sweep_merges_a_pull_request_whose_other_checks_finished_after_the_build()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+
+        (await NewScheduler(api).SweepAsync(default)).Should().Be(1);
+        api.Calls.Should().Contain(c => c.StartsWith("PUT"));
+    }
+
+    [Fact]
+    public async Task The_sweep_forgets_a_pull_request_that_was_closed()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+        api.On(HttpMethod.Get, $"/repos/{Repository}/pulls/{Number}", HttpStatusCode.OK,
+            """{"state":"closed","merged":false,"head":{"ref":"aldt/workspace-files","sha":"abc123"}}""");
+
+        await NewScheduler(api).SweepAsync(default);
+
+        await using var ctx = _db.NewContext();
+        (await ctx.GitHubWorkbenchBranchHeads.AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task The_sweep_asks_nothing_while_the_setting_is_off()
+    {
+        await ConfigureAsync();
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+
+        (await NewScheduler(api).SweepAsync(default)).Should().Be(0);
+        api.Calls.Should().BeEmpty();
+    }
+
+    private WorkbenchPullRequestMergeScheduler NewScheduler(FakeGitHubApi api)
+    {
+        var services = new ServiceCollection();
+        services.AddScoped(_ => _db.NewContext());
+        services.AddScoped(sp =>
+        {
+            var ctx = sp.GetRequiredService<Data.AppDbContext>();
+            return NewService(ctx, api);
+        });
+        services.AddScoped(sp =>
+        {
+            var ctx = sp.GetRequiredService<Data.AppDbContext>();
+            var client = _db.NewGitHubAppClient(ctx, api);
+            return _db.NewGitHubConnectionService(ctx, _db.NewGitHubAccessService(ctx, client));
+        });
+        return new WorkbenchPullRequestMergeScheduler(
+            services.BuildServiceProvider(), TimeProvider.System,
+            NullLogger<WorkbenchPullRequestMergeScheduler>.Instance, new ALDevToolbox.Services.Workers.WorkerHeartbeatRegistry());
+    }
+
     private async Task<WorkbenchMergeOutcome> TryMergeAsync(FakeGitHubApi api)
     {
         await using var ctx = _db.NewContext();
@@ -247,22 +436,17 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         }
         row.AutoMergeVersionUpdates = versionUpdates;
         row.AutoMergeWorkspaceFiles = workspaceFiles;
+        row.GitHubInstallationId = InstallationId;
+        row.GitHubOrgLogin = "cronus-dk";
+        row.GitHubConnectedAt = DateTime.UtcNow;
         await ctx.SaveChangesAsync();
     }
 
-    private async Task RecordVersionUpdateAsync()
+    private async Task RecordHeadAsync(string branch, string sha = HeadSha)
     {
         await using var ctx = _db.NewContext();
-        ctx.GitHubUpdatePullRequests.Add(new GitHubUpdatePullRequest
-        {
-            OrganizationId = TestDb.DefaultOrgId,
-            Repository = Repository,
-            Version = "27.0",
-            PullRequestNumber = Number,
-            HtmlUrl = $"https://github.com/{Repository}/pull/{Number}",
-            OpenedAt = DateTime.UtcNow,
-        });
-        await ctx.SaveChangesAsync();
+        await WorkbenchPullRequestMergeService.RecordPushAsync(
+            ctx, TestDb.DefaultOrgId, Repository, branch, Number, "main1", sha, fromDefaultBranch: true, DateTime.UtcNow, default);
     }
 
     /// <summary>Everything green: our own check run passed, GitHub sees no conflicts.</summary>
@@ -272,26 +456,32 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         string headSha = HeadSha,
         string mergeable = "true",
         string mergeableState = "clean",
-        string? extraCheckRun = null)
+        string? extraCheckRun = null,
+        string baseRef = "main",
+        int totalCount = 0,
+        bool ourCheck = true)
     {
-        var ours = """{"id":1,"name":"AL Workbench / CRONUS","status":"completed","conclusion":"success"}""";
+        var ours = ourCheck
+            ? """{"id":1,"name":"AL Workbench / CRONUS","status":"completed","conclusion":"success"}"""
+            : """{"id":1,"name":"CI / lint","status":"completed","conclusion":"success"}""";
         var runs = extraCheckRun is null ? ours : ours + "," + extraCheckRun;
+        var total = totalCount > 0 ? totalCount : extraCheckRun is null ? 1 : 2;
         return new FakeGitHubApi()
             .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
                 HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson(InstallationToken))
             .On(HttpMethod.Get, $"/repos/{Repository}/pulls/{Number}", HttpStatusCode.OK,
-                PullJson(headRef, headRepository, headSha, mergeable, mergeableState))
+                PullJson(headRef, headRepository, headSha, mergeable, mergeableState, baseRef))
             .On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/check-runs", HttpStatusCode.OK,
-                $$"""{"total_count":2,"check_runs":[{{runs}}]}""")
+                $$"""{"total_count":{{total}},"check_runs":[{{runs}}]}""")
             .On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/status", HttpStatusCode.OK,
                 """{"state":"pending","total_count":0}""")
             .On(HttpMethod.Get, $"/repos/{Repository}", HttpStatusCode.OK,
-                """{"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}""")
+                """{"default_branch":"main","allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}""")
             .On(HttpMethod.Put, $"/repos/{Repository}/pulls/{Number}/merge", HttpStatusCode.OK,
                 """{"merged":true}""");
     }
 
-    private static string PullJson(string headRef, string headRepository, string headSha, string mergeable, string mergeableState) =>
-        $"{{\"number\":{Number},\"state\":\"open\",\"merged\":false,\"mergeable\":{mergeable},\"mergeable_state\":\"{mergeableState}\","
+    private static string PullJson(string headRef, string headRepository, string headSha, string mergeable, string mergeableState, string baseRef = "main") =>
+        $"{{\"number\":{Number},\"base\":{{\"ref\":\"{baseRef}\"}},\"state\":\"open\",\"merged\":false,\"mergeable\":{mergeable},\"mergeable_state\":\"{mergeableState}\","
         + $"\"head\":{{\"ref\":\"{headRef}\",\"sha\":\"{headSha}\",\"repo\":{{\"full_name\":\"{headRepository}\"}}}}}}";
 }

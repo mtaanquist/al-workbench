@@ -75,6 +75,9 @@ public static class BackgroundWorkerRegistration
         // repository against its solution's environment again, then opens the update
         // pull requests of the solutions that asked for that (#1104).
         services.AddHostedService<ALDevToolbox.Services.GitHub.DependencyDriftScheduler>();
+        // Asks again for the workbench's own pull requests whose other checks finished
+        // after its build, so they can still be merged (#1938).
+        services.AddHostedService<ALDevToolbox.Services.GitHub.WorkbenchPullRequestMergeScheduler>();
         // Daily refresh of the modules copied from a GitHub repository, for the
         // repositories that send no pushes (#1415).
         services.AddHostedService<ALDevToolbox.Services.Templates.ModuleSourceRefreshScheduler>();

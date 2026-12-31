@@ -276,7 +276,7 @@ public sealed class AdminRepositoryStandardsTests : IDisposable
             .Single(b => b.ParentElement!.TextContent.Contains("Workspace file updates")).Change(true);
         cut.FindAll("button").Single(b => b.TextContent.Contains("Save changes")).Click();
 
-        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Saved."));
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Saved"));
         await using var ctx = _db.NewContext();
         var row = await ctx.OrganizationSettings.AsNoTracking().SingleAsync(s => s.OrganizationId == TestDb.DefaultOrgId);
         row.AutoMergeWorkspaceFiles.Should().BeTrue();
