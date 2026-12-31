@@ -110,6 +110,13 @@ public sealed class PowerShellRunner
     public const int MaxCommandLineChars = 30_000;
 
     /// <summary>
+    /// The most characters the result block may hold, counted as the process runner counts its
+    /// output cap. The block is kept apart from that cap (#1846), so it needs a limit of its own:
+    /// a script that returns more fails rather than growing the gateway's memory without bound.
+    /// </summary>
+    public const int MaxResultChars = SystemProcessRunner.MaxOutputChars;
+
+    /// <summary>
     /// The fixed script every operation runs inside, and the whole of the encoded
     /// command. It runs the envelope's <c>operation</c>, the operation's constant
     /// script, with the envelope's <c>parameters</c> as <c>$Parameters</c>.
@@ -240,6 +247,8 @@ public sealed class PowerShellRunner
         // comes after its log and be reported as returning nothing (#1846).
         var markers = 0;
         var resultLines = new List<string>();
+        var resultChars = 0L;
+        var resultTooLarge = false;
         var spec = BuildSpec(operation, target, parameters, timeout, marker) with
         {
             OnOutputLine = line =>
@@ -252,7 +261,15 @@ public sealed class PowerShellRunner
                 }
                 if (insideResult)
                 {
-                    if (markers == 1) resultLines.Add(line);
+                    if (markers != 1 || resultTooLarge) return;
+                    resultChars += line.Length + 1;
+                    if (resultChars > MaxResultChars)
+                    {
+                        resultTooLarge = true;
+                        resultLines.Clear();
+                        return;
+                    }
+                    resultLines.Add(line);
                 }
                 else
                 {
@@ -261,6 +278,12 @@ public sealed class PowerShellRunner
             },
         };
         var outcome = await _processes.RunAsync(spec, ct).ConfigureAwait(false);
+        if (resultTooLarge && !outcome.TimedOut && outcome.ExitCode == 0)
+        {
+            return new PowerShellResult(false, [],
+                $"PowerShell returned a result larger than the gateway accepts ({MaxResultChars / (1024 * 1024)} MB).",
+                Interpret(outcome, marker).Log, false);
+        }
         return Interpret(WithResultBlock(outcome, marker, markers, resultLines), marker);
     }
 
