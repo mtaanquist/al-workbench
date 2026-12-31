@@ -46,6 +46,9 @@ public sealed class GatewayCommandSweep : PolledScheduler
     /// </summary>
     internal DateTime? ListeningSince { get; set; }
 
+    /// <summary>When machine readings were last pruned; null before the first pass.</summary>
+    private DateTime? _metricsPrunedAt;
+
     protected override Task TickAsync(CancellationToken ct)
     {
         ListeningSince ??= (_services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
@@ -55,6 +58,9 @@ public sealed class GatewayCommandSweep : PolledScheduler
     /// <summary>One pass over every organisation. Internal so a test can drive it without the loop.</summary>
     internal async Task SweepAsync(CancellationToken ct)
     {
+        var now = (_services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        var pruneMetrics = _metricsPrunedAt is not { } pruned || now - pruned >= GatewayMetricsService.PruneInterval;
+        if (pruneMetrics) _metricsPrunedAt = now;
         foreach (var (orgId, isSystem) in await SweptOrganizations.ListAsync(_services, ct).ConfigureAwait(false))
         {
             try
@@ -64,8 +70,8 @@ public sealed class GatewayCommandSweep : PolledScheduler
                 await using var scope = _services.CreateAsyncScope();
                 await scope.ServiceProvider.GetRequiredService<GatewayCommandService>().SweepAsync(ListeningSince, ct).ConfigureAwait(false);
                 await scope.ServiceProvider.GetRequiredService<GatewayNotifier>().NotifyTransitionsAsync(ListeningSince, ct).ConfigureAwait(false);
-                // Machine readings past their retention (#1809).
-                await scope.ServiceProvider.GetRequiredService<GatewayMetricsService>().PruneAsync(ct).ConfigureAwait(false);
+                // Machine readings past their retention (#1809), once an hour.
+                if (pruneMetrics) await scope.ServiceProvider.GetRequiredService<GatewayMetricsService>().PruneAsync(ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {

@@ -20,7 +20,8 @@ internal sealed class WindowsMachineSampler : IMachineSampler
     private readonly long _stopwatchFrequency = Stopwatch.Frequency;
     private (ulong Idle, ulong Kernel, ulong User)? _lastSystem;
     private long _lastAt;
-    private readonly Dictionary<int, TimeSpan> _lastProcessTime = [];
+    /// <summary>Each tier process's processor time at the last reading, by id and start time, so a restart or a reused id starts afresh.</summary>
+    private readonly Dictionary<(int Pid, DateTime Started), TimeSpan> _lastProcessTime = [];
 
     public MachineSample? Sample(IReadOnlyList<string> instances)
     {
@@ -51,20 +52,23 @@ internal sealed class WindowsMachineSampler : IMachineSampler
         }
 
         var tiers = new List<TierSample>();
-        var seen = new HashSet<int>();
+        var seen = new HashSet<(int, DateTime)>();
         foreach (var instance in instances)
         {
             if (ProcessId(ServiceTierInstall.ServiceName(instance)) is not { } pid) continue;
             try
             {
                 using var process = Process.GetProcessById(pid);
+                var key = (pid, process.StartTime);
                 var cpuTime = process.TotalProcessorTime;
                 var memoryBytes = process.WorkingSet64;
-                seen.Add(pid);
-                double tierCpu = 0;
-                if (previous is not null && _lastProcessTime.TryGetValue(pid, out var before) && elapsedSeconds > 0)
-                    tierCpu = 100.0 * (cpuTime - before).TotalSeconds / (elapsedSeconds * Environment.ProcessorCount);
-                _lastProcessTime[pid] = cpuTime;
+                seen.Add(key);
+                var had = _lastProcessTime.TryGetValue(key, out var before);
+                _lastProcessTime[key] = cpuTime;
+                // A process seen for the first time has nothing to measure against yet; it is
+                // left out of this one reading rather than shown as idle.
+                if (!had || previous is null || elapsedSeconds <= 0) continue;
+                var tierCpu = 100.0 * (cpuTime - before).TotalSeconds / (elapsedSeconds * Environment.ProcessorCount);
                 tiers.Add(new TierSample(instance, tierCpu, memoryBytes));
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)

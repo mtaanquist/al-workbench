@@ -76,7 +76,16 @@ public sealed class MetricsCollector
         {
             while (!ct.IsCancellationRequested)
             {
-                Tick();
+                try
+                {
+                    Tick();
+                }
+                catch (Exception ex)
+                {
+                    // Never ends the loop: the next beat tries again.
+                    if (!_failureLogged) _logger.MetricsFailed(ex.Message);
+                    _failureLogged = true;
+                }
                 await _clock.Delay(GatewayMachineMetrics.SampleInterval, ct).ConfigureAwait(false);
             }
         }

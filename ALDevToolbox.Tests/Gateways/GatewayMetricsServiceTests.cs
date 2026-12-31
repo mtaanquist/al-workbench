@@ -119,6 +119,35 @@ public sealed class GatewayMetricsServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_name_with_a_control_character_or_memory_that_does_not_add_up_is_dropped()
+    {
+        var gatewayId = await GatewayAsync();
+        var good = Summary(4, 10, 10, 4_000, 300);
+
+        await RecordAsync(gatewayId, good with { Drives = [new GatewayDriveMetrics { Name = "C:\0", Free = 1, Total = 2 }] });
+        await RecordAsync(gatewayId, good with { MemoryTotal = 0 });
+        await RecordAsync(gatewayId, good with { MemoryUsedPeak = good.MemoryTotal + 1 });
+
+        (await RowsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_row_never_holds_more_drives_than_one_summary_may()
+    {
+        var gatewayId = await GatewayAsync();
+        for (var i = 0; i < 3; i++)
+        {
+            var drives = Enumerable.Range(0, GatewayMachineMetrics.MaxDrives)
+                .Select(n => new GatewayDriveMetrics { Name = $"X{i}-{n}", Free = 1, Total = 2 }).ToList();
+            await RecordAsync(gatewayId, Summary(4, 10, 10, 4_000, 300) with { Drives = drives });
+        }
+
+        var minute = (await RowsAsync()).First(r => !r.Hourly);
+        System.Text.Json.JsonSerializer.Deserialize<List<GatewayDriveMetrics>>(minute.DrivesJson)!
+            .Should().HaveCount(GatewayMachineMetrics.MaxDrives);
+    }
+
+    [Fact]
     public async Task The_prune_keeps_minutes_a_week_and_hours_ninety_days()
     {
         var gatewayId = await GatewayAsync();

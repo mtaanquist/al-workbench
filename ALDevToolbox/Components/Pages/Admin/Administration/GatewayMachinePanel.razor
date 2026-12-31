@@ -67,7 +67,7 @@
                 <ul class="gw-machine__drives">
                     @foreach (var row in _readings.Drives)
                     {
-                        var share = row.Total > 0 ? (double)row.Free / row.Total : 1;
+                        var share = row.Total > 0 ? Math.Clamp((double)row.Free / row.Total, 0, 1) : 1;
                         <li class="gw-machine__drive @(IsLow(row) ? "is-low" : "")">
                             <span class="gw-machine__drive-name">@row.Name</span>
                             <span class="gw-machine__drive-bar" aria-hidden="true"><span style="width: @((100 - share * 100).ToString("0.#", CultureInfo.InvariantCulture))%"></span></span>

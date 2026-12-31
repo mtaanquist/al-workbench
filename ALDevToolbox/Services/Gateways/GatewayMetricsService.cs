@@ -102,6 +102,9 @@ public sealed class GatewayMetricsService
         var minute = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
         var hour = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerHour, DateTimeKind.Utc);
 
+        // Read, add and save without a lock: one gateway sends one heartbeat at a time and
+        // waits for the answer, so two only overlap when a retry follows a timed-out request,
+        // and then one minute's numbers are lost, which the chart can bear.
         var rows = await _db.GatewayMetricSamples
             .Where(s => s.GatewayId == gatewayId && ((!s.Hourly && s.At == minute) || (s.Hourly && s.At == hour)))
             .ToListAsync(ct);
@@ -135,20 +138,25 @@ public sealed class GatewayMetricsService
         if (m.Drives is null || m.Drives.Count > GatewayMachineMetrics.MaxDrives) return "too many drives.";
         if (m.Tiers is null || m.Tiers.Count > GatewayMachineMetrics.MaxTiers) return "too many service tiers.";
         if (!Percent(m.CpuAverage) || !Percent(m.CpuPeak)) return "processor use outside 0 to 100.";
-        if (m.MemoryTotal < 0 || m.MemoryUsedAverage < 0 || m.MemoryUsedPeak < 0) return "negative memory.";
+        if (m.MemoryTotal <= 0 || m.MemoryUsedAverage < 0 || m.MemoryUsedPeak < 0
+            || m.MemoryUsedAverage > m.MemoryTotal || m.MemoryUsedPeak > m.MemoryTotal) return "memory that does not add up.";
         foreach (var d in m.Drives)
         {
-            if (d is null || string.IsNullOrWhiteSpace(d.Name) || d.Name.Length > 260 || d.Free < 0 || d.Total < 0) return "a drive that cannot be read.";
+            if (d is null || !Name(d.Name, 260) || d.Free < 0 || d.Total < 0) return "a drive that cannot be read.";
         }
         foreach (var t in m.Tiers)
         {
-            if (t is null || string.IsNullOrWhiteSpace(t.Instance) || t.Instance.Length > GatewayInventoryService.MaxNameLength
-                || (t.Machine?.Length ?? 0) > GatewayInventoryService.MaxNameLength) return "a service tier that cannot be read.";
+            if (t is null || !Name(t.Instance, GatewayInventoryService.MaxNameLength)
+                || (t.Machine is not null && t.Machine.Length > 0 && !Name(t.Machine, GatewayInventoryService.MaxNameLength))) return "a service tier that cannot be read.";
             if (!Percent(t.CpuAverage) || !Percent(t.CpuPeak) || t.MemoryAverage < 0 || t.MemoryPeak < 0
                 || t.RunningSamples < 0 || t.RunningSamples > m.Samples) return $"readings for {t.Instance} out of range.";
         }
         return null;
     }
+
+    /// <summary>A name to store: not blank, not too long, and no control characters (jsonb refuses a NUL).</summary>
+    private static bool Name(string? value, int max) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= max && !value.Any(char.IsControl);
 
     private static bool Percent(double value) => double.IsFinite(value) && value is >= 0 and <= 100;
 
@@ -166,9 +174,9 @@ public sealed class GatewayMetricsService
             .ToDictionary(d => d.Name, StringComparer.OrdinalIgnoreCase);
         foreach (var d in m.Drives)
         {
-            drives[d.Name] = drives.TryGetValue(d.Name, out var seen)
-                ? d with { Free = Math.Min(seen.Free, d.Free) }
-                : d;
+            if (drives.TryGetValue(d.Name, out var seen)) drives[d.Name] = d with { Free = Math.Min(seen.Free, d.Free) };
+            // The row stays within the contract's limits whatever names later heartbeats bring.
+            else if (drives.Count < GatewayMachineMetrics.MaxDrives) drives[d.Name] = d;
         }
         row.DrivesJson = JsonSerializer.Serialize(drives.Values.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList(), Json);
 
@@ -178,7 +186,7 @@ public sealed class GatewayMetricsService
         {
             if (!tiers.TryGetValue(TierKey(t), out var seen))
             {
-                tiers[TierKey(t)] = t;
+                if (tiers.Count < GatewayMachineMetrics.MaxTiers) tiers[TierKey(t)] = t;
                 continue;
             }
             var running = seen.RunningSamples + t.RunningSamples;
@@ -199,7 +207,10 @@ public sealed class GatewayMetricsService
 
     // ---------------------------------------------------------------- the sweep
 
-    /// <summary>Deletes the current organisation's readings past their retention. Called by <see cref="GatewayCommandSweep"/>.</summary>
+    /// <summary>How often the sweep prunes: the retention is days, so once an hour is plenty.</summary>
+    public static readonly TimeSpan PruneInterval = TimeSpan.FromHours(1);
+
+    /// <summary>Deletes the current organisation's readings past their retention. Called by <see cref="GatewayCommandSweep"/> once every <see cref="PruneInterval"/>.</summary>
     public async Task<int> PruneAsync(CancellationToken ct = default)
     {
         RequireOrganizationId();

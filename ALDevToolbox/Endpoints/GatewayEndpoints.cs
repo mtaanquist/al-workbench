@@ -84,7 +84,17 @@ public static class GatewayEndpoints
                 // as read with this heartbeat; a pending one may be a key in the wrong hands.
                 if (response.Approved && request.Metrics is not null)
                 {
-                    await metrics.RecordAsync(gatewayId, request.Metrics, ct);
+                    try
+                    {
+                        await metrics.RecordAsync(gatewayId, request.Metrics, ct);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // A reading that cannot be stored never costs the heartbeat: the
+                        // gateway would back off and look offline over a chart.
+                        ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("ALDevToolbox.Endpoints.GatewayEndpoints")
+                            .LogWarning(ex, "Machine readings from gateway {GatewayId} were not stored.", gatewayId);
+                    }
                 }
                 return Results.Json(response);
             }

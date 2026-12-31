@@ -80,6 +80,7 @@ public sealed class GatewayRunner
     private readonly GatewayInventory? _inventory;
     private readonly RestartGroup.StoppedTierRecovery? _recovery;
     private readonly Metrics.MetricsCollector? _metrics;
+    private Task? _samplingTask;
 
     private readonly Lock _lock = new();
     private readonly HashSet<long> _running = [];
@@ -155,6 +156,9 @@ public sealed class GatewayRunner
         finally
         {
             await sampling.CancelAsync().ConfigureAwait(false);
+            // Waited for, so a reading still in progress never overlaps the next run's.
+            if (_samplingTask is { } running) await running.ConfigureAwait(false);
+            _samplingTask = null;
         }
     }
 
@@ -174,7 +178,7 @@ public sealed class GatewayRunner
         // (#1368): started before any command, and their command reported as failed.
         if (_recovery is not null) await _recovery.RecoverAsync(_policy.InForce).ConfigureAwait(false);
         // Readings of this computer for the heartbeat (#1809), on their own 15-second beat.
-        if (_metrics is not null) _ = Task.Run(() => _metrics.RunAsync(samplingToken), CancellationToken.None);
+        if (_metrics is not null) _samplingTask = Task.Run(() => _metrics.RunAsync(samplingToken), CancellationToken.None);
         // Results that finished before the last stop but never arrived: listed as
         // running until they are posted, not reported as interrupted.
         var savedResults = _runOnce.PendingResults();

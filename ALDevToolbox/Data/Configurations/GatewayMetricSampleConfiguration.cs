@@ -25,9 +25,8 @@ internal sealed class GatewayMetricSampleConfiguration : IEntityTypeConfiguratio
         entity.Property(e => e.TiersJson).HasColumnName("tiers_json").HasColumnType("jsonb").IsRequired();
 
         // One row per gateway, resolution and minute or hour: the heartbeat finds the row
-        // to add to with it, and the charts read a range of it. The prune deletes by
-        // (hourly, at) across the organisation's gateways, which the same index serves per
-        // gateway.
+        // to add to with it, and the charts read a range of it. The prune, once an hour per
+        // organisation, reads by organisation and goes without an index of its own.
         entity.HasIndex(e => new { e.GatewayId, e.Hourly, e.At }).IsUnique();
 
         entity.HasOne<Organization>()

@@ -2118,8 +2118,9 @@ about the computer rather than a tier. `check` says which it is.
   found it running). A heartbeat that fails loses its summary; the chart shows the gap.
 - **How it is stored.** Only from an approved gateway. `gateway_metric_samples` holds a minute row
   and an hour row per gateway, both added to as heartbeats arrive, averages weighted by samples, so
-  no roll-up job is needed. The 30-second gateway sweep prunes minute rows after 7 days and hour rows
-  after 90. A summary outside the contract's limits is dropped with a warning, never refused, so a
+  no roll-up job is needed. The gateway sweep prunes minute rows after 7 days and hour rows after 90,
+  once an hour. Names with control characters, and a row past the contract's drive and tier
+  limits, are kept out; a reading that cannot be stored is logged and the heartbeat still answers. A summary outside the contract's limits is dropped with a warning, never refused, so a
   bad reading never costs the heartbeat. Not in per-tenant snapshots, like the rest of the mirror.
 - **Where it shows.** The gateway's page has a "Server load" card: processor and memory over the
   last 24 hours (minute rows) or 7 days (hour rows), and free space per drive, marked under 10%.
