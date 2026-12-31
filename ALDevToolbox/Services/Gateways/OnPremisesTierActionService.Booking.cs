@@ -123,12 +123,9 @@ public sealed partial class OnPremisesTierActionService
         // hours would otherwise be accepted now and refused when it comes due.
         if (GatewayZone(facts) is { } zone
             && AllChangeHours(facts, plan.Tiers).FirstOrDefault(h =>
-                !h.Contains(TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(runAtUtc, zone)))) is { } hours)
+                !h.ContainsBooking(TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(runAtUtc, zone)))) is { } hours)
         {
-            throw new PlanValidationException(new Dictionary<string, string>
-            {
-                ["runAt"] = $"The customer's gateway allows changes only from {hours.StartText} to {hours.EndText}, its local time. Pick a time in that window.",
-            });
+            throw new PlanValidationException(new Dictionary<string, string> { ["runAt"] = hours.BookingRefusal });
         }
 
         var (_, kind, words) = Describe(action);
@@ -462,6 +459,9 @@ public sealed partial class OnPremisesTierActionService
         return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(opening, DateTimeKind.Unspecified), zone);
     }
 
+    /// <summary>How long before the change hours close the latest booking may be.</summary>
+    internal static readonly TimeSpan BookingEndMargin = TimeSpan.FromMinutes(5);
+
     /// <summary>A tier's <c>change_hours</c> as the gateway reports them (<c>20:00-06:00</c>), read as the gateway reads them.</summary>
     internal sealed record ChangeHours(TimeOnly Start, TimeOnly End)
     {
@@ -471,6 +471,25 @@ public sealed partial class OnPremisesTierActionService
 
         /// <summary>From the start, up to but not including the end; a window past midnight wraps.</summary>
         public bool Contains(TimeOnly time) => Start < End ? time >= Start && time < End : time >= Start || time < End;
+
+        /// <summary>
+        /// For a booking: inside the window with at least <see cref="BookingEndMargin"/> left
+        /// before it closes. A booking is sent by a sweep every 30 seconds and the gateway
+        /// checks the hours again when it starts, so one booked for the last minute could
+        /// reach the gateway after the window has closed and be refused (#1846).
+        /// </summary>
+        public bool ContainsBooking(TimeOnly time)
+        {
+            if (!Contains(time)) return false;
+            var left = End.ToTimeSpan() - time.ToTimeSpan();
+            if (left <= TimeSpan.Zero) left += TimeSpan.FromDays(1);
+            return left >= BookingEndMargin;
+        }
+
+        /// <summary>The refusal for a booking outside the window or too close to its end.</summary>
+        public string BookingRefusal =>
+            $"The customer's gateway allows changes only from {StartText} to {EndText}, its local time. "
+            + $"Pick a time in that window, at least {(int)BookingEndMargin.TotalMinutes} minutes before it ends.";
 
         public static ChangeHours? Parse(string? text)
         {

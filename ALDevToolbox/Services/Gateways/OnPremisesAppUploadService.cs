@@ -188,11 +188,12 @@ public sealed class OnPremisesAppUploadService
         {
             var tiers = TouchedTiers(facts, await RestartGroupPlan.LoadAsync(_db, facts, ct));
             var local = TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(when, zone));
-            if (OnPremisesTierActionService.AllChangeHours(facts, tiers).FirstOrDefault(h => !h.Contains(local)) is { } hours)
+            if (OnPremisesTierActionService.AllChangeHours(facts, tiers)
+                    .FirstOrDefault(h => runAtUtc is null ? !h.Contains(local) : !h.ContainsBooking(local)) is { } hours)
             {
                 throw Refused(runAtUtc is null ? "environment" : "runAt", runAtUtc is null
                     ? $"The customer's gateway allows changes only from {hours.StartText} to {hours.EndText}, its local time. Book the install for a time in that window."
-                    : $"The customer's gateway allows changes only from {hours.StartText} to {hours.EndText}, its local time. Pick a time in that window.");
+                    : hours.BookingRefusal);
             }
         }
 

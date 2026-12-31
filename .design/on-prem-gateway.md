@@ -1814,9 +1814,11 @@ that stop, start or restart tiers (the four tier verbs, `publish-install` and `i
 A deployment, a licence import or a restart of every tier reaches the whole restart group when the
 tier it names is in it; the single-tier verbs reach their own tier. If any reaches a tier this
 action touches, it is refused with what is running ("A deployment to this server is still running;
-try again when it has finished."). The same check greys the buttons out. Deployments and licence
-imports do not take this lock themselves, so one of those queued in the same instant as a tier
-action can still get past this check (to verify, below).
+try again when it has finished."). The same check greys the buttons out. Every command in those verbs is queued under the same
+lock (`GatewayCommandService.EnqueueAsync` takes it, in its own transaction when the caller has
+none), so a deployment, app upload or licence import queued in the same instant as a tier action
+is either seen by its check or queued after it (#1846). A deployment queued after a restart does
+not itself check for one; what the gateway does with the two in a row is still to verify, below.
 
 **The outcome is read, not stored.** As for licences, the history row stays as written and
 `ServiceTierActionOutcome` reads the command each time: queued or claimed reads *Waiting*, running
@@ -1872,9 +1874,8 @@ tier and outcome ("MCP parity").
   next inventory, and that the inventory reads it `Stopped`, so the card offers Start.
 - That the dialog's session count, taken from the last inventory, is close enough to what the
   consultant sees in the Business Central admin tool to be trusted.
-- What the gateway does when a deployment and a tier action on the same tiers reach it together
-  (deployments and licence imports do not take the per-gateway lock); whether it runs them one
-  after the other or both at once.
+- What the gateway does when a deployment is queued just after a tier action on the same tiers;
+  whether it runs them one after the other or both at once.
 
 ## MCP parity
 

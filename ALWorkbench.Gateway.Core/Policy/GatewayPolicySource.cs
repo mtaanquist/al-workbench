@@ -84,7 +84,9 @@ public sealed class GatewayPolicySource : IGatewayPolicy
     private readonly GatewayPolicyOptions _options;
     private readonly IFileAccessCheck _access;
     private readonly IGatewayClock _clock;
-    private readonly TimeZoneInfo _zone;
+    private readonly Func<TimeZoneInfo> _zoneSource;
+    /// <summary>The computer's time zone as last read, on every <see cref="Refresh"/>.</summary>
+    private TimeZoneInfo _zone;
     private readonly ILogger _logger;
     private readonly Lock _lock = new();
 
@@ -102,11 +104,22 @@ public sealed class GatewayPolicySource : IGatewayPolicy
     private string? _readFailure;
 
     public GatewayPolicySource(GatewayPolicyOptions options, IFileAccessCheck access, IGatewayClock clock, TimeZoneInfo zone, ILogger logger)
+        : this(options, access, clock, () => zone, logger)
+    {
+    }
+
+    /// <param name="zoneSource">
+    /// Reads the computer's time zone. Called on every refresh, so a time zone changed while
+    /// the service runs counts for change hours and is reported within a minute, rather
+    /// than only after a restart (#1846).
+    /// </param>
+    public GatewayPolicySource(GatewayPolicyOptions options, IFileAccessCheck access, IGatewayClock clock, Func<TimeZoneInfo> zoneSource, ILogger logger)
     {
         _options = options;
         _access = access;
         _clock = clock;
-        _zone = zone;
+        _zoneSource = zoneSource;
+        _zone = zoneSource();
         _logger = logger;
     }
 
@@ -126,6 +139,7 @@ public sealed class GatewayPolicySource : IGatewayPolicy
     {
         lock (_lock)
         {
+            _zone = ReadZone();
             ReadFile();
             var (state, problems, inForce) = Evaluate();
             _state = state;
@@ -194,6 +208,7 @@ public sealed class GatewayPolicySource : IGatewayPolicy
         Refresh();
         GatewayPolicy policy;
         string state;
+        TimeZoneInfo zone;
         lock (_lock)
         {
             if (_state == GatewayPolicyStates.Unsafe)
@@ -209,10 +224,11 @@ public sealed class GatewayPolicySource : IGatewayPolicy
             }
             policy = _inForce;
             state = _state;
+            zone = _zone;
         }
         var request = PolicyRequest.FromCommand(command, out var problem);
         if (request is null) return PolicyDecision.Refuse(problem ?? "The gateway could not read the command's parameters.");
-        var decision = PolicyEnforcer.Check(policy, request, _clock.UtcNow, _zone);
+        var decision = PolicyEnforcer.Check(policy, request, _clock.UtcNow, zone);
         if (!decision.Allowed && state == GatewayPolicyStates.Invalid && request.Verb != GatewayVerb.RefreshInventory)
         {
             return PolicyDecision.Refuse(decision.Reason + " The customer's gateway.toml has mistakes or could not be read, so only reading is allowed until that is fixed.") with { Policy = policy };
@@ -226,17 +242,33 @@ public sealed class GatewayPolicySource : IGatewayPolicy
         Refresh();
         GatewayPolicy policy;
         string state;
+        TimeZoneInfo zone;
         lock (_lock)
         {
             policy = _inForce;
             state = _state;
+            zone = _zone;
         }
         if (state != GatewayPolicyStates.Valid)
         {
             return PolicyDecision.Refuse(
                 "the customer's gateway settings changed while the apps were installed and now only allow reading") with { Policy = policy };
         }
-        return PolicyEnforcer.CheckRestart(policy, tier, startedByAgent, _clock.UtcNow, _zone) with { Policy = policy };
+        return PolicyEnforcer.CheckRestart(policy, tier, startedByAgent, _clock.UtcNow, zone) with { Policy = policy };
+    }
+
+    /// <summary>The time zone now, or the last one read when reading it fails. Called under the lock.</summary>
+    private TimeZoneInfo ReadZone()
+    {
+        try
+        {
+            return _zoneSource();
+        }
+        catch (Exception ex) when (ex is InvalidTimeZoneException or TimeZoneNotFoundException or System.Security.SecurityException)
+        {
+            _logger.LogWarning(ex, "Could not read the computer's time zone; keeping {TimeZone}.", _zone.Id);
+            return _zone;
+        }
     }
 
     /// <summary>Reads and parses the file when its content changed. Called under the lock.</summary>

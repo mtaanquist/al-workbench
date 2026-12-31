@@ -60,8 +60,9 @@ public class OeProjectLicense
     public DateTime UploadedAt { get; set; }
 
     /// <summary>
-    /// The <c>import-licence</c> command that imports it. A plain id, as on a deployment: the
-    /// command is history, and a command row is never removed on its own.
+    /// The <c>import-licence</c> command that imports it. Deliberately a plain id with no
+    /// foreign key, as on a deployment: the command is history, and a command row is never
+    /// removed on its own.
     /// </summary>
     public long? GatewayCommandId { get; set; }
 }
