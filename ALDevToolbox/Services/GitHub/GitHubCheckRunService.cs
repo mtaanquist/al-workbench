@@ -26,16 +26,29 @@ namespace ALDevToolbox.Services.GitHub;
 public sealed class GitHubCheckRunService
 {
     /// <summary>
-    /// How the run is named on the pull request. The prefix says who is speaking
-    /// - a repository may be tracked by more than one solution, and each gets its
-    /// own run, so the solution's name is what tells them apart.
+    /// What every pull-request build's run is called (#1940). Fixed rather than
+    /// per solution so one organisation-wide ruleset can require it across every
+    /// customer repository: GitHub matches a required status check by its exact
+    /// name.
     ///
-    /// <para>This string is load-bearing outside the codebase: GitHub matches a
-    /// required status check by name. An organisation that typed the old
-    /// "AL Dev Toolbox / {solution}" into Repository standards -> Required status
-    /// checks has to retype it, or its ruleset waits for a check that no longer
-    /// reports. Renaming it again carries the same cost.</para>
-    public static string CheckRunName(string solutionName) => $"AL Workbench / {solutionName}";
+    /// <para>This string is load-bearing outside the codebase. A ruleset that
+    /// names it waits for it, so renaming it again means every organisation
+    /// retyping its required checks.</para>
+    /// </summary>
+    public const string BuildCheckName = "AL Workbench / Build";
+
+    /// <summary>
+    /// The run name for one of the solutions tracking a repository.
+    ///
+    /// <para>A repository belongs to one solution (#1200), but pairs that shared
+    /// one before that rule still build. GitHub reads the newest run of a name,
+    /// so two runs called the same could let one solution's pass hide the
+    /// other's failure. The first solution keeps the fixed name, so a required
+    /// check still follows one solution consistently; the others say which
+    /// solution they are.</para>
+    /// </summary>
+    public static string CheckRunName(string solutionName, bool primary) =>
+        primary ? BuildCheckName : $"{BuildCheckName} ({solutionName})";
 
     private readonly AppDbContext _db;
     private readonly GitHubAppClient _github;
@@ -67,7 +80,8 @@ public sealed class GitHubCheckRunService
         string solutionName,
         string headSha,
         int? projectId,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool primary = true)
     {
         var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2) return null;
@@ -89,7 +103,7 @@ public sealed class GitHubCheckRunService
         {
             return await _github.CreateCheckRunAsync(
                 token, parts[0], parts[1],
-                name: CheckRunName(solutionName),
+                name: CheckRunName(solutionName, primary),
                 headSha: headSha,
                 status: "in_progress",
                 detailsUrl: DetailsUrl(projectId),

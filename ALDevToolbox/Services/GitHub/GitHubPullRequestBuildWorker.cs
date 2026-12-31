@@ -323,6 +323,9 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
             // One solution, one build, even when it lists the repository twice.
             .GroupBy(r => r.ProjectId)
             .Select(g => g.First())
+            // Oldest solution first: it is the one whose run carries the fixed
+            // check name (#1940), so it must not depend on row order.
+            .OrderBy(r => r.ProjectId)
             .ToList();
 
         if (matches.Count == 0)
@@ -338,11 +341,12 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
 
         foreach (var match in matches)
         {
+            var primary = match.ProjectId == matches[0].ProjectId;
             long? checkRunId = null;
             try
             {
                 checkRunId = await checks.OpenAsync(
-                    job.InstallationId, job.RepositoryFullName, match.ProjectName, job.HeadSha, match.ProjectId, ct)
+                    job.InstallationId, job.RepositoryFullName, match.ProjectName, job.HeadSha, match.ProjectId, ct, primary)
                     .ConfigureAwait(false);
 
                 await importer.StartPullRequestBuildAsync(

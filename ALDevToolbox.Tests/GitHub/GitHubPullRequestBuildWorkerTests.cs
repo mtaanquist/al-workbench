@@ -520,6 +520,42 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
     // follows the ambient scope the worker enters, so a scope entered for the
     // wrong organisation, or too late, shows up here.
 
+    // --- Check run names (#1940) ----------------------------------------------
+
+    [Fact]
+    public async Task The_check_run_has_the_fixed_name_an_organisation_ruleset_can_require()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiAnswering(HttpStatusCode.NoContent);
+
+        await NewWorker(api: api, builds: new ProjectBuildQueue()).RunOneAsync(NewJob(), CancellationToken.None);
+
+        CheckRunNames(api).Should().Equal("AL Workbench / Build");
+    }
+
+    [Fact]
+    public async Task A_repository_two_solutions_still_share_gives_the_fixed_name_to_the_oldest_only()
+    {
+        // From before a repository could belong to only one solution (#1200).
+        // Two runs with one name would let the newer hide the older's result.
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await SeedSolutionTrackingTheRepositoryAsync("CRONUS Second Solution", "https://github.com/CRONUS-dk/customer-app");
+        var api = ApiAnswering(HttpStatusCode.NoContent);
+
+        await NewWorker(api: api, builds: new ProjectBuildQueue()).RunOneAsync(NewJob(), CancellationToken.None);
+
+        CheckRunNames(api).Should().Equal("AL Workbench / Build", "AL Workbench / Build (CRONUS Second Solution)");
+    }
+
+    private static List<string?> CheckRunNames(FakeGitHubApi api) => api.Bodies
+        .Where(b => b.Call.StartsWith("POST", StringComparison.Ordinal) && b.Call.Contains("/check-runs"))
+        .Select(b => System.Text.Json.JsonDocument.Parse(b.Body).RootElement.GetProperty("name").GetString())
+        .ToList();
+
     [Fact]
     public async Task A_pull_request_builds_only_the_solution_of_the_organisation_that_connected_the_installation()
     {
