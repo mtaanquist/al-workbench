@@ -1,5 +1,6 @@
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
+using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.ObjectExplorer.Import;
 using Microsoft.EntityFrameworkCore;
 
@@ -100,10 +101,10 @@ public sealed class SharedExtensionService
     /// The solutions the caller can see whose newest successful build compiled against
     /// <paramref name="sharedProjectId"/>'s apps, with the version each took.
     /// </summary>
-    /// <exception cref="ProjectAccessDeniedException">The caller may not see that solution.</exception>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see that solution, or it does not exist.</exception>
     public async Task<List<SharedExtensionUse>> ListUsedByAsync(int sharedProjectId, CancellationToken ct = default)
     {
-        await _access.EnsureCanViewAsync(sharedProjectId, ct);
+        await EnsureVisibleAsync(sharedProjectId, ct);
         var snapshot = await _access.GetSnapshotAsync(ct);
         var visible = await _db.OeProjects.AsNoTracking()
             .Where(p => p.DeletedAt == null && p.Id != sharedProjectId)
@@ -132,10 +133,10 @@ public sealed class SharedExtensionService
     /// build compiled against, with the solution each came from. Empty when it has not
     /// built, or used nothing from another solution.
     /// </summary>
-    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution.</exception>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution, or it does not exist.</exception>
     public async Task<List<SharedExtensionUse>> ListUsesAsync(int projectId, CancellationToken ct = default)
     {
-        await _access.EnsureCanViewAsync(projectId, ct);
+        await EnsureVisibleAsync(projectId, ct);
         if (!(await NewestBuildsAsync(_db, [projectId], ct)).TryGetValue(projectId, out var buildId)) return [];
         var rows = await _db.OeProjectBuildDependencies.AsNoTracking()
             // Shared extensions only: a build can also take an app from another customer's
@@ -172,7 +173,7 @@ public sealed class SharedExtensionService
     /// <c>.alpackages</c> so the customer's code compiles locally. Gated like the solution
     /// itself; a package whose build has since been deleted is left out.
     /// </summary>
-    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution.</exception>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution, or it does not exist.</exception>
     public async Task<List<SharedExtensionUse>> ListSymbolPackagesAsync(int projectId, CancellationToken ct = default)
     {
         return (await ListUsesAsync(projectId, ct)).Where(u => u.SourceArtifactId is not null).ToList();
@@ -196,6 +197,21 @@ public sealed class SharedExtensionService
             .Select(a => new { a.FileName, a.Content })
             .FirstOrDefaultAsync(ct);
         return file is null ? null : (file.FileName, file.Content);
+    }
+
+    /// <summary>
+    /// Refuses a solution the caller may not see, and one that does not exist or has been
+    /// deleted, the same way, so the MCP tools' "not found" cannot tell a Private solution's
+    /// id apart from an unused one (#1894). <see cref="ProjectAccess.CanViewAsync"/> alone
+    /// lets a missing id through.
+    /// </summary>
+    private async Task EnsureVisibleAsync(int projectId, CancellationToken ct)
+    {
+        await _access.EnsureCanViewAsync(projectId, ct);
+        if (!await _db.OeProjects.AsNoTracking().AnyAsync(p => p.Id == projectId && p.DeletedAt == null, ct))
+        {
+            throw new ProjectAccessDeniedException("This solution was not found.");
+        }
     }
 
     /// <summary>

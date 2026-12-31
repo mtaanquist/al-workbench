@@ -54,7 +54,7 @@ public sealed class SharedExtensionTools
         }
         catch (ProjectAccessDeniedException)
         {
-            // Said the same way as a solution that does not exist, which would otherwise be confirmed.
+            // A Private solution reads the same as one that does not exist, so its id is not confirmed.
             throw new McpException($"Solution {solutionId} was not found in this organisation.");
         }
         return new SolutionSharedSymbols(

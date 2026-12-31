@@ -1,4 +1,5 @@
 using ALDevToolbox.Data;
+using ALDevToolbox.Domain.Entities;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Services.ObjectExplorer;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
@@ -100,18 +101,44 @@ public sealed class SharedExtensionServiceTests : IDisposable
         (await service.GetSymbolPackageAsync(user, userArtifact)).Should().BeNull("only the shared extensions' packages are handed out here");
     }
 
+    [Fact]
+    public async Task Used_by_leaves_out_a_Private_solution_the_caller_has_no_grant_on()
+    {
+        var editor = await Auth.GatewayTestKit.SeedUserAsync(_db, TestDb.DefaultOrgId, UserRole.Editor, "consultant@cronus.example");
+        await using var ctx = _db.NewContext();
+        var shared = await AddProjectAsync(ctx, "CRONUS Profiles", ProjectKind.SharedExtension);
+        var appId = Guid.NewGuid().ToString();
+        var (sharedBuild, sharedArtifact) = await AddBuildAsync(ctx, shared, ProjectBuildStatus.Ready, DateTime.UtcNow.AddDays(-1), (appId, "CRONUS Profiles", "1.2.0.0"));
+        var open = await AddProjectAsync(ctx, "CRONUS Open", ProjectKind.Customer);
+        var (openBuild, _) = await AddBuildAsync(ctx, open, ProjectBuildStatus.Ready, DateTime.UtcNow, (Guid.NewGuid().ToString(), "CRONUS Sales", "1.0.0.0"));
+        await LinkAsync(ctx, openBuild, shared, sharedBuild, sharedArtifact, appId, "1.2.0.0");
+        var secret = await AddProjectAsync(ctx, "CRONUS Secret", ProjectKind.Customer, ProjectVisibility.Private);
+        var (secretBuild, _) = await AddBuildAsync(ctx, secret, ProjectBuildStatus.Ready, DateTime.UtcNow, (Guid.NewGuid().ToString(), "CRONUS Hidden", "1.0.0.0"));
+        await LinkAsync(ctx, secretBuild, shared, sharedBuild, sharedArtifact, appId, "1.2.0.0");
+        _db.OrgContext.CurrentUserId = editor.Id;
+
+        await using var asEditor = _db.NewContext();
+        var usedBy = await NewService(asEditor).ListUsedByAsync(shared);
+
+        usedBy.Select(u => u.SolutionName).Should().Equal(["CRONUS Open"], "a Private solution the caller is not on is not named");
+    }
+
     private SharedExtensionService NewService(AppDbContext ctx) => new(ctx, new ProjectAccess(ctx, _db.OrgContext));
 
-    private static async Task<int> AddProjectAsync(AppDbContext ctx, string name, ProjectKind kind)
+    internal static async Task<int> AddProjectAsync(AppDbContext ctx, string name, ProjectKind kind,
+        ProjectVisibility visibility = ProjectVisibility.Public)
     {
         var now = DateTime.UtcNow;
-        var project = new OeProject { OrganizationId = TestDb.DefaultOrgId, Name = name, Kind = kind, CreatedAt = now, UpdatedAt = now };
+        var project = new OeProject
+        {
+            OrganizationId = TestDb.DefaultOrgId, Name = name, Kind = kind, Visibility = visibility, CreatedAt = now, UpdatedAt = now,
+        };
         ctx.OeProjects.Add(project);
         await ctx.SaveChangesAsync();
         return project.Id;
     }
 
-    private static async Task<(int BuildId, int ArtifactId)> AddBuildAsync(AppDbContext ctx, int projectId, string status, DateTime startedAt,
+    internal static async Task<(int BuildId, int ArtifactId)> AddBuildAsync(AppDbContext ctx, int projectId, string status, DateTime startedAt,
         (string Id, string Name, string Version) app)
     {
         var pipeline = new OePipeline { OrganizationId = TestDb.DefaultOrgId, ProjectId = projectId, Name = "Build " + Guid.NewGuid().ToString("N"), CreatedAt = startedAt, UpdatedAt = startedAt };
@@ -134,7 +161,7 @@ public sealed class SharedExtensionServiceTests : IDisposable
         return (build.Id, artifact.Id);
     }
 
-    private static async Task LinkAsync(AppDbContext ctx, int buildId, int sourceProjectId, int sourceBuildId, int sourceArtifactId, string appId, string version)
+    internal static async Task LinkAsync(AppDbContext ctx, int buildId, int sourceProjectId, int sourceBuildId, int sourceArtifactId, string appId, string version)
     {
         ctx.OeProjectBuildDependencies.Add(new OeProjectBuildDependency
         {
