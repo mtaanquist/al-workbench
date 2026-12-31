@@ -462,7 +462,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         bool ourCheck = true)
     {
         var ours = ourCheck
-            ? """{"id":1,"name":"AL Workbench / CRONUS","status":"completed","conclusion":"success"}"""
+            ? """{"id":1,"name":"AL Workbench / Build","status":"completed","conclusion":"success"}"""
             : """{"id":1,"name":"CI / lint","status":"completed","conclusion":"success"}""";
         var runs = extraCheckRun is null ? ours : ours + "," + extraCheckRun;
         var total = totalCount > 0 ? totalCount : extraCheckRun is null ? 1 : 2;

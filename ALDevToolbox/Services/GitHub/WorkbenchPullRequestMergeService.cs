@@ -282,7 +282,7 @@ public sealed class WorkbenchPullRequestMergeService
                 .Select(r => r.Name)
                 .ToList();
             if (checks.TotalCount > checks.Runs.Count) notPassed.Add($"{checks.TotalCount - checks.Runs.Count} more not read");
-            if (fromSweep && !checks.Runs.Any(r => r.Name.StartsWith(GitHubCheckRunService.CheckRunName(string.Empty), StringComparison.Ordinal)
+            if (fromSweep && !checks.Runs.Any(r => r.Name.StartsWith(GitHubCheckRunService.BuildCheckName, StringComparison.Ordinal)
                     && r.Conclusion == GitHubCheckConclusion.Success))
             {
                 notPassed.Add("the workbench's own build");
