@@ -20,6 +20,7 @@
     word-break: break-all;
 }
 
-.gw-download__note {
+.gw-download__note,
+.gw-download__alt {
     margin: var(--space-2) 0 0;
 }

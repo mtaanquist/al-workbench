@@ -15,7 +15,7 @@ namespace ALDevToolbox.Services.GitHub;
 /// costs one channel write and nothing else. The worker is where the installation
 /// is resolved back to an organisation and where anything is trusted.</para>
 /// </summary>
-public abstract record GitHubWebhookJob(
+public closed record GitHubWebhookJob(
     long InstallationId,
     string RepositoryFullName,
     string CloneUrl,

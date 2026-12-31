@@ -124,18 +124,8 @@ public sealed partial class OnPremisesTierActionService
     /// <summary>The permission every tier acted on needs in the customer's gateway settings.</summary>
     public const string ServiceControlPermission = "service_control";
 
-    /// <summary>
-    /// The first key of the transaction lock that lets one request at a time per gateway
-    /// decide whether something else is already working on its tiers ("STAC").
-    /// </summary>
-    private const int TierActionLockClass = 0x53_54_41_43;
-
     /// <summary>The verbs that stop, start or restart tiers, so overlap with a tier action.</summary>
-    private static readonly GatewayVerb[] TierVerbs =
-    [
-        GatewayVerb.PublishInstall, GatewayVerb.ImportLicence, GatewayVerb.RestartGroup,
-        GatewayVerb.RestartInstance, GatewayVerb.StopInstance, GatewayVerb.StartInstance,
-    ];
+    private static readonly GatewayVerb[] TierVerbs = GatewayCommandService.TierVerbs;
 
     private readonly AppDbContext _db;
     private readonly IOrganizationContext _orgContext;
@@ -388,14 +378,9 @@ public sealed partial class OnPremisesTierActionService
         return row.Id;
     }
 
-    /// <summary>
-    /// Takes the gateway's tier-action lock for the rest of the transaction: sending and
-    /// booking both decide under it, so two people at once end with one restart or one
-    /// booking. Keyed on the id of a gateway already read through the query filter; reads
-    /// and writes no rows.
-    /// </summary>
+    /// <summary>The gateway's tier-action lock (<see cref="GatewayCommandService.LockTierActionsAsync"/>).</summary>
     private Task LockTierActionsAsync(int gatewayId, CancellationToken ct) =>
-        _db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({TierActionLockClass}, {gatewayId})", ct);
+        GatewayCommandService.LockTierActionsAsync(_db, gatewayId, ct);
 
     /// <summary>The <see cref="PlanValidationException"/> key for "something else is working on these tiers": try again later.</summary>
     internal const string BusyKey = "busy";

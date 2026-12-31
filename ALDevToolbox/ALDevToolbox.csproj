@@ -7,8 +7,11 @@
     <!-- The project prizes nullable discipline, so fail the build on nullable
          (CS86xx) warnings rather than only Nullable=enable's advisory output.
          Scoped to nullable (not all warnings) so platform-analyzer warnings like
-         CA1416 stay advisory. See issue #396. -->
-    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+         CA1416 stay advisory. See issue #396.
+         CS8509 (a switch expression that misses a case) is an error too: over a
+         closed hierarchy it is how a new case finds every place that must handle
+         it (#1751). -->
+    <WarningsAsErrors>$(WarningsAsErrors);nullable;CS8509</WarningsAsErrors>
     <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
     <!-- Reproducible restores: pin the dependency graph in packages.lock.json so
          two runs of the same commit can't resolve different package versions.
@@ -36,6 +39,7 @@
          passes its SHA-256 and whether it was signed, so the Gateways page can show
          the hash beside the download. Read by Services/Gateways/GatewayBuild. -->
     <AssemblyMetadata Include="GatewaySha256" Value="$(GatewaySha256)" Condition="'$(GatewaySha256)' != ''" />
+    <AssemblyMetadata Include="GatewaySetupSha256" Value="$(GatewaySetupSha256)" Condition="'$(GatewaySetupSha256)' != ''" />
     <AssemblyMetadata Include="GatewaySigned" Value="$(GatewaySigned)" Condition="'$(GatewaySigned)' != ''" />
   </ItemGroup>
 

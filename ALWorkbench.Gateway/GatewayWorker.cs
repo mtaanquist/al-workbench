@@ -65,7 +65,7 @@ internal sealed class GatewayWorker : BackgroundService
 
         var clock = SystemGatewayClock.Instance;
         using var http = GatewayHttp.Create();
-        var policy = new GatewayPolicySource(PolicyOptions(), new WindowsFileAccessCheck(), clock, TimeZoneInfo.Local, _logger);
+        var policy = new GatewayPolicySource(PolicyOptions(), new WindowsFileAccessCheck(), clock, LocalTimeZone.Read, _logger);
         var fileAccess = new WindowsFileAccessCheck();
         var powerShell = new PowerShellRunner(new SystemProcessRunner(new JobObjectContainment()), PowerShellExecutables.Windows(), fileAccess);
         var locator = new RegistryServiceTierLocator();

@@ -22,6 +22,76 @@ function handleReconnectStateChanged(event) {
         document.addEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
     } else if (event.detail.state === "rejected") {
         location.reload();
+    } else if (event.detail.state === "paused") {
+        showModalIfClosed();
+        // The server pauses every open page when it shuts down for a deploy
+        // (CircuitShutdownPause). Keep trying to resume until the new
+        // container answers, so the page carries on without a click.
+        if (event.detail.remote) {
+            resumeWhenServerIsBack();
+            document.addEventListener("visibilitychange", resumeWhenVisible);
+        }
+    } else if (event.detail.state === "resume-failed") {
+        showModalIfClosed();
+    }
+}
+
+function showModalIfClosed() {
+    if (reconnectModal && !reconnectModal.open) {
+        reconnectModal.showModal();
+    }
+}
+
+// The first attempt waits past the server's five-second pause budget, so it
+// does not land on the process that is shutting down. The schedule then
+// covers about two minutes of image pull and startup work; after that the
+// dialog says the resume failed and leaves the Resume button to the user.
+const resumeAttemptDelaysMs = [6000, 2000, 2000, 3000, 3000, 5000, 5000, 5000, 5000, 5000, 5000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000];
+let autoResuming = false;
+
+async function resumeWhenServerIsBack() {
+    if (autoResuming) {
+        return;
+    }
+    autoResuming = true;
+    let refusedWhileReady = 0;
+    try {
+        for (const delay of resumeAttemptDelaysMs) {
+            await new Promise(resolve => setTimeout(resolve, delay));
+            // Resumed in the meantime, by the Resume button or another path.
+            if (!reconnectModal?.open) {
+                return;
+            }
+            if (!await serverIsReady()) {
+                continue;
+            }
+            try {
+                if (await Blazor.resumeCircuit()) {
+                    reconnectModal?.close();
+                    return;
+                }
+            } catch {
+                continue;
+            }
+            // False can also mean the pause has not finished yet, so only a
+            // second refusal from a ready server means the page is gone.
+            if (++refusedWhileReady >= 2) {
+                location.reload();
+                return;
+            }
+        }
+        reconnectModal?.classList.replace("components-reconnect-paused", "components-reconnect-resume-failed");
+    } finally {
+        autoResuming = false;
+    }
+}
+
+async function serverIsReady() {
+    try {
+        const response = await fetch("/readyz", { cache: "no-store" });
+        return response.ok;
+    } catch {
+        return false;
     }
 }
 
@@ -58,6 +128,16 @@ async function resume() {
         }
     } catch {
         reconnectModal?.classList.replace("components-reconnect-paused", "components-reconnect-resume-failed");
+    }
+}
+
+// Hidden tabs have their timers slowed down, so a tab brought back to the
+// front tries again at once rather than waiting out its schedule.
+function resumeWhenVisible() {
+    if (!reconnectModal?.open) {
+        document.removeEventListener("visibilitychange", resumeWhenVisible);
+    } else if (document.visibilityState === "visible") {
+        resumeWhenServerIsBack();
     }
 }
 

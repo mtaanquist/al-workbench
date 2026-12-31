@@ -64,6 +64,22 @@ public sealed class GatewayPolicySourceTests : IDisposable
     }
 
     [Fact]
+    public void A_time_zone_changed_while_running_is_reported_at_the_next_look()
+    {
+        File.WriteAllText(_file, Good);
+        var zone = TimeZoneInfo.Utc;
+        var tokyo = TimeZoneInfo.CreateCustomTimeZone("Tokyo Standard Time", TimeSpan.FromHours(9), "Tokyo", "Tokyo");
+        var source = new GatewayPolicySource(
+            new GatewayPolicyOptions(_file, _scratch.Path, "CRONUS-BC01"), _access, _clock, () => zone, _log);
+        source.Refresh().Report.TimeZone.Should().Be("UTC");
+
+        zone = tokyo;
+
+        var next = source.Refresh();
+        next.Report.TimeZone.Should().Be("Tokyo Standard Time", "the service is not restarted when the clock's zone changes");
+    }
+
+    [Fact]
     public void An_edit_takes_effect_at_the_next_look_and_moves_the_report_version()
     {
         File.WriteAllText(_file, Good);

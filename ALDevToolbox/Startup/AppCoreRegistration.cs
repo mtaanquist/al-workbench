@@ -3,6 +3,7 @@ using ALDevToolbox.Services;
 using ALDevToolbox.Services.Email;
 using ALDevToolbox.Services.Notifications;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using ALDevToolbox.Services.Operations;
 
 namespace ALDevToolbox.Startup;
@@ -38,6 +39,10 @@ public static class AppCoreRegistration
         // MaintenanceModeState is a process-local flag — singleton lifetime so the
         // middleware and BackupService share the same instance.
         services.AddSingleton<MaintenanceModeState>();
+        // Pauses open interactive pages on shutdown so they resume on the next
+        // container instead of showing the reconnect dialog (#1763).
+        services.AddSingleton<CircuitShutdownPause>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<Microsoft.AspNetCore.Components.Server.Circuits.CircuitHandler, CircuitShutdownPauseHandler>());
         // Its partner: the backup inventory kept across a failed full restore,
         // which has to outlive the request that failed (#1321).
         services.AddSingleton<ALDevToolbox.Services.Backups.RestoreInventoryHold>();

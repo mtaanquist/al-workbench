@@ -143,6 +143,24 @@ public sealed class OnPremisesEnvironmentServiceTests : IDisposable
     // ---------------------------------------------------------------- linking
 
     [Fact]
+    public async Task Linking_waits_while_the_solutions_hosting_is_being_saved()
+    {
+        await ReportAsync(Tier("BC250", "production", Tenant("default")));
+        var solution = await SolutionAsync("CRONUS Danmark");
+        // A save of the solution's hosting, holding the lock it checks the linked tiers under.
+        await using var holder = _db.NewContext();
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        await ProjectCustomerInfoService.LockProjectAsync(holder, solution, TestDb.DefaultOrgId, CancellationToken.None);
+
+        var link = LinkAsync(solution, "BC250", "Production");
+        (await Task.WhenAny(link, Task.Delay(TimeSpan.FromSeconds(1)))).Should().NotBeSameAs(link,
+            "the hosting it read could otherwise change before the link is saved");
+
+        await tx.CommitAsync();
+        (await link).Should().BePositive();
+    }
+
+    [Fact]
     public async Task Linking_makes_an_on_premises_environment_carrying_what_the_gateway_read()
     {
         await ReportAsync(Tier("BC250", "production", Tenant("default", App(AppA, "CRONUS Freight"), App(AppB, "Base Application", "25.4.0.0", "Microsoft"))));

@@ -273,16 +273,15 @@
 
     <h2 id="gs-install">Install and register it</h2>
     <p>
-        You need an AL Workbench Admin for steps 4 and 5: they create the one-time registration
-        code and approve the gateway once it has registered. Run every command on the gateway's
-        server from a command prompt or PowerShell window opened with
-        <strong>Run as administrator</strong>.
+        You need an AL Workbench Admin for this: they create the one-time registration code and
+        approve the gateway once it has registered. Run everything on the gateway's server as an
+        administrator.
     </p>
 
-    <h3 id="gs-download">1. Download it and check the file</h3>
+    <h3 id="gs-download">1. Download the setup program and check it</h3>
     <p>
-        The gateway is one file, <code>ALWorkbench.Gateway.exe</code>, for 64-bit Windows, with the
-        same version as the AL Workbench it connects to.
+        The setup program, <code>ALWorkbench.Gateway.Setup.exe</code>, installs the gateway for
+        64-bit Windows, with the same version as the AL Workbench it connects to.
     </p>
     @if (Build.Download is not null)
     {
@@ -292,7 +291,7 @@
         </div>
         <p>
             If the hash is different, do not run the file. The same value, in lower case, is in
-            <code>ALWorkbench.Gateway.exe.sha256</code>, published beside the program.
+            <code>ALWorkbench.Gateway.Setup.exe.sha256</code>, published beside it.
         </p>
     }
     else
@@ -311,7 +310,7 @@
                 <span class="code-block__spacer"></span>
                 <CopyButton Target="#gs-hash-command" />
             </div>
-            <pre id="gs-hash-command">Get-FileHash .\ALWorkbench.Gateway.exe -Algorithm SHA256</pre>
+            <pre id="gs-hash-command">Get-FileHash .\ALWorkbench.Gateway.Setup.exe -Algorithm SHA256</pre>
         </div>
         <p>
             The <code>Hash</code> it prints must be exactly the SHA-256 shown with the download. If it
@@ -338,76 +337,59 @@
                 <span class="code-block__spacer"></span>
                 <CopyButton Target="#gs-signature-command" />
             </div>
-            <pre id="gs-signature-command">Get-AuthenticodeSignature .\ALWorkbench.Gateway.exe</pre>
+            <pre id="gs-signature-command">Get-AuthenticodeSignature .\ALWorkbench.Gateway.Setup.exe</pre>
         </div>
     }
 
-    <h3 id="gs-folder">2. Put it in a folder only administrators can change</h3>
+    <h3 id="gs-run-setup">2. Run it</h3>
     <p>
-        Create <code>C:\Program Files\AL Workbench Gateway</code> and copy
-        <code>ALWorkbench.Gateway.exe</code> into it. The default rights on
-        <code>C:\Program Files</code> are what the gateway needs. A folder you create elsewhere,
-        such as <code>C:\ALWorkbench</code>, usually lets ordinary users add files there, and the
-        gateway refuses to run from it until that is removed (see
-        <a href="/docs/gateway-setup#gs-rights">who may change the files</a>).
+        Before you run it, the AL Workbench Admin opens <strong>Administration → Gateways</strong>
+        and presses <strong>Add gateway</strong>. AL Workbench shows its address and a one-time
+        registration code, valid for one hour. Setup asks for both; leave them empty to register
+        later with the command under <a href="/docs/gateway-setup#gs-register">installing by hand</a>.
     </p>
-
-    <h3 id="gs-service">3. Install the service</h3>
-    <div class="code-block">
-        <div class="code-block__bar">
-            <span class="code-block__lang">cmd</span>
-            <span class="code-block__spacer"></span>
-            <CopyButton Target="#gs-install-command" />
-        </div>
-        <pre id="gs-install-command">cd "C:\Program Files\AL Workbench Gateway"
-ALWorkbench.Gateway install</pre>
-    </div>
+    <p>Setup then:</p>
+    <ul>
+        <li>
+            installs the gateway in <code>C:\Program Files\AL Workbench Gateway</code>, a folder only
+            administrators can change (the gateway refuses to run from one others can change);
+        </li>
+        <li>
+            creates the Windows service <strong>AL Workbench Gateway</strong>
+            (<code>ALWorkbenchGateway</code>), running as its virtual account, set to start
+            automatically (delayed) with the computer and restarted by Windows if it stops on an
+            error: after one minute, again after one minute, then every five minutes, counting
+            afresh after a day without one;
+        </li>
+        <li>
+            writes a starter <code>gateway.toml</code> that lists the Business Central service tiers
+            on this computer and allows the gateway only to report on them, so they show up in
+            AL Workbench while nothing can be published or restarted yet. An existing
+            <code>gateway.toml</code> is never replaced;
+        </li>
+        <li>
+            if you entered the address and code, registers the gateway in a window that stays
+            open and shows its <strong>key fingerprint</strong>. Keep it open for the next step.
+            Without them, the service stays stopped until you
+            <a href="/docs/gateway-setup#gs-register">register it</a>. An upgrade never asks.
+        </li>
+    </ul>
     <p>
-        This creates the Windows service <strong>AL Workbench Gateway</strong>
-        (<code>ALWorkbenchGateway</code>), set to start automatically (delayed) with the computer,
-        and restarted by Windows if it stops on an error: after one minute, again after one
-        minute, then every five minutes, counting afresh after a day without one. It runs as the
-        virtual account. To use a
-        group managed service account instead, name it; its name ends in <code>$</code>:
+        To register, the gateway creates its own key in the Windows key store (in the TPM when the
+        server has one), which cannot be exported. Only administrators, SYSTEM and the service
+        account can use it. It sends AL Workbench the public half and prints the fingerprint. No
+        password or shared secret is stored anywhere, and the registration code is useless once it
+        has been used. Registering writes to the gateway's log files, not the event log.
     </p>
-    <div class="code-block">
-        <div class="code-block__bar">
-            <span class="code-block__lang">cmd</span>
-            <span class="code-block__spacer"></span>
-            <CopyButton Target="#gs-install-account-command" />
-        </div>
-        <pre id="gs-install-account-command">ALWorkbench.Gateway install --account CRONUS\svc-bcgateway$</pre>
-    </div>
     <p class="prose__cap">
-        The install uses Windows' own <code>sc.exe</code>, so <code>sc qc ALWorkbenchGateway</code>,
-        <code>sc qfailure ALWorkbenchGateway</code> and <code>sc qsidtype ALWorkbenchGateway</code>
-        show exactly what it set up. It also creates the event log source and the data folder
+        Setup does nothing you could not do yourself: it runs the gateway's own <code>install</code>,
+        <code>init</code> and <code>register</code> commands, described under
+        <a href="/docs/gateway-setup#gs-by-hand">installing by hand</a>. It appears in Settings → Apps
+        as <strong>AL Workbench Gateway</strong>. It also creates the event log source and the data folder
         <code>%ProgramData%\AL Workbench Gateway</code>, with rights only administrators can change.
     </p>
 
-    <h3 id="gs-register">4. Register it with AL Workbench</h3>
-    <p>
-        The AL Workbench Admin opens <strong>Administration → Gateways</strong> and presses
-        <strong>Add gateway</strong>. AL Workbench shows a command with a one-time registration
-        code, valid for one hour. Run it on the server exactly as shown; it looks like this:
-    </p>
-    <div class="code-block">
-        <div class="code-block__bar">
-            <span class="code-block__lang">example</span>
-        </div>
-        <pre>ALWorkbench.Gateway register --url https://workbench.cronus.example --code &lt;registration code&gt;</pre>
-    </div>
-    <p>
-        The gateway creates its own key in the Windows key store (in the TPM when the server has
-        one), which cannot be exported. Only administrators, SYSTEM and the service account can
-        use it. It sends AL Workbench the public half, prints a <strong>key fingerprint</strong>,
-        and, when the service is installed, restarts it so it uses the new key (waiting up to 60
-        seconds for it to stop). No password or shared secret is stored anywhere, and the
-        registration code is useless once it has been used. <code>register</code> writes to the
-        log files only, not the event log.
-    </p>
-
-    <h3 id="gs-approve">5. Have the Admin approve it</h3>
+    <h3 id="gs-approve">3. Have the Admin approve it</h3>
     <p>
         Read out the key fingerprint to the AL Workbench Admin, by phone or another channel you
         trust. They approve the gateway only if it matches the fingerprint shown under
@@ -415,10 +397,11 @@ ALWorkbench.Gateway install</pre>
         work, so a code that leaked cannot connect a stranger's server.
     </p>
 
-    <h3 id="gs-settings-step">6. Write the settings file and check it</h3>
+    <h3 id="gs-settings-step">4. Decide what it may do, and check it</h3>
     <p>
-        Create <code>gateway.toml</code> in the program folder (<a href="/docs/gateway-setup#gs-policy">the settings
-        file</a> below has every setting and two examples). Then run:
+        Edit <code>gateway.toml</code> in the program folder as an administrator to allow more than
+        reporting (<a href="/docs/gateway-setup#gs-policy">the settings file</a> below has every
+        setting and two examples). Then run:
     </p>
     <div class="code-block">
         <div class="code-block__bar">
@@ -426,7 +409,8 @@ ALWorkbench.Gateway install</pre>
             <span class="code-block__spacer"></span>
             <CopyButton Target="#gs-check-command" />
         </div>
-        <pre id="gs-check-command">ALWorkbench.Gateway check</pre>
+        <pre id="gs-check-command">cd "C:\Program Files\AL Workbench Gateway"
+ALWorkbench.Gateway check</pre>
     </div>
     <p>
         It lists any mistakes in the file with their line numbers, anyone other than administrators
@@ -444,6 +428,60 @@ ALWorkbench.Gateway install</pre>
         (state, apps, licence), one file per tier, without sending anything. The files hold the
         tiers' app lists and licence information: share them only with whoever looks after
         AL Workbench, if they ask for them.
+    </p>
+
+    <h3 id="gs-by-hand">Installing by hand</h3>
+    <p>
+        Without the setup program, the gateway is one file, <code>ALWorkbench.Gateway.exe</code>,
+        and the same steps are commands, run from a command prompt opened with
+        <strong>Run as administrator</strong>.
+    </p>
+    <ol>
+        <li>
+            Download the program and check its SHA-256 as above.
+            <div class="gs-download">
+                <GatewayDownloadLink IdPrefix="gs-program" Kind="GatewayDownloadKind.Program" />
+            </div>
+        </li>
+        <li>
+            Create <code>C:\Program Files\AL Workbench Gateway</code> and copy
+            <code>ALWorkbench.Gateway.exe</code> into it. A folder you create elsewhere, such as
+            <code>C:\ALWorkbench</code>, usually lets ordinary users add files there, and the
+            gateway refuses to run from it until that is removed (see
+            <a href="/docs/gateway-setup#gs-rights">who may change the files</a>).
+        </li>
+        <li id="gs-service">
+            Install the service. To run it as a group managed service account instead of the virtual
+            account, add <code>--account CRONUS\svc-bcgateway$</code>; its name ends in <code>$</code>.
+            <code>init</code> writes the starter <code>gateway.toml</code>, and leaves an existing one alone.
+            <div class="code-block">
+                <div class="code-block__bar">
+                    <span class="code-block__lang">cmd</span>
+                    <span class="code-block__spacer"></span>
+                    <CopyButton Target="#gs-install-command" />
+                </div>
+                <pre id="gs-install-command">cd "C:\Program Files\AL Workbench Gateway"
+ALWorkbench.Gateway install
+ALWorkbench.Gateway init</pre>
+            </div>
+        </li>
+        <li id="gs-register">
+            Register it with the command AL Workbench shows after <strong>Add gateway</strong>. It
+            looks like this, and restarts the service so it uses the new key (waiting up to 60
+            seconds for it to stop):
+            <div class="code-block">
+                <div class="code-block__bar">
+                    <span class="code-block__lang">example</span>
+                </div>
+                <pre>"C:\Program Files\AL Workbench Gateway\ALWorkbench.Gateway.exe" register --url https://workbench.cronus.example --code &lt;registration code&gt;</pre>
+            </div>
+        </li>
+        <li>Then <a href="/docs/gateway-setup#gs-approve">have the Admin approve it</a> and decide what it may do, as above.</li>
+    </ol>
+    <p class="prose__cap">
+        The install uses Windows' own <code>sc.exe</code>, so <code>sc qc ALWorkbenchGateway</code>,
+        <code>sc qfailure ALWorkbenchGateway</code> and <code>sc qsidtype ALWorkbenchGateway</code>
+        show exactly what it set up.
     </p>
 
     <h2 id="gs-policy">The settings file</h2>
@@ -858,24 +896,32 @@ method = "service-manager"</pre>
     <p>
         The gateway does not update itself. When AL Workbench is updated, its Gateways page marks an
         older gateway <strong>Out of date</strong>; it keeps working, but update it when you can. A
-        gateway marked <strong>Unsupported</strong> is refused until it is updated. On the gateway's
-        server, as an administrator:
+        gateway marked <strong>Unsupported</strong> is refused until it is updated.
     </p>
+    <p>
+        <a href="/docs/gateway-setup#gs-download">Download the new setup program, check its SHA-256</a>
+        and run it on the gateway's server. It stops the service, replaces the program, and starts
+        the service again. Stopping waits for any service tier the gateway had stopped to be started
+        again, which can take several minutes; setup gives up after 15 minutes and changes nothing.
+    </p>
+    <p>A gateway installed by hand is updated by hand, as an administrator:</p>
     <ol>
-        <li><a href="/docs/gateway-setup#gs-download">Download the new <code>ALWorkbench.Gateway.exe</code> and check its SHA-256.</a></li>
+        <li>Download the new <code>ALWorkbench.Gateway.exe</code> and check its SHA-256.</li>
         <li>Stop the service: <code>sc stop ALWorkbenchGateway</code> (or Services, "AL Workbench Gateway").</li>
         <li>Replace <code>ALWorkbench.Gateway.exe</code> in its folder with the new file.</li>
         <li>Start it: <code>sc start ALWorkbenchGateway</code>.</li>
     </ol>
     <p>
-        The registration, its key, the settings file and the record of operations in progress are
-        kept, so there is
-        nothing to approve again. An operation that was running when you stopped it is reported to
-        AL Workbench as interrupted and is not run again. Stopping waits for any service tier the
-        gateway had stopped to be started again, which can take several minutes.
+        Either way, the registration, its key, the settings file and the record of operations in
+        progress are kept, so there is nothing to approve again. An operation that was running when
+        the service stopped is reported to AL Workbench as interrupted and is not run again.
     </p>
 
     <h2 id="gs-uninstall">Removing it</h2>
+    <p>
+        Uninstall <strong>AL Workbench Gateway</strong> from Settings → Apps. A gateway installed by
+        hand is removed with:
+    </p>
     <div class="code-block">
         <div class="code-block__bar">
             <span class="code-block__lang">cmd</span>
@@ -886,13 +932,13 @@ method = "service-manager"</pre>
 ALWorkbench.Gateway uninstall</pre>
     </div>
     <p>
-        This stops and removes the service (it waits up to 60 seconds for the service to stop, so
-        run it when no deployment is in progress), deletes the gateway's key from the Windows key store,
-        its registration and its state, and removes the event log source. It keeps the log files in
-        <code>%ProgramData%\AL Workbench Gateway\logs</code>; delete them when you no longer need
-        them, then delete the program folder with <code>gateway.toml</code>. Ask the AL Workbench
-        Admin to <strong>revoke</strong> the gateway under Administration → Gateways, so it is
-        shown as gone there too.
+        Both stop and remove the service (waiting up to 60 seconds for it to stop, so do it when no
+        deployment is in progress), delete the gateway's key from the Windows key store, its
+        registration and its state, and remove the event log source. The log files in
+        <code>%ProgramData%\AL Workbench Gateway\logs</code> and <code>gateway.toml</code> are kept;
+        delete them when you no longer need them. Ask the AL Workbench Admin to
+        <strong>revoke</strong> the gateway under Administration → Gateways, so it is shown as gone
+        there too.
     </p>
 
     <h2 id="gs-offline">When it is offline or revoked</h2>
@@ -981,6 +1027,7 @@ ALWorkbench.Gateway uninstall</pre>
         new("What you need", "gs-requirements"),
         new("The service account", "gs-account"),
         new("Install and register", "gs-install"),
+        new("Installing by hand", "gs-by-hand", Sub: true),
         new("The settings file", "gs-policy"),
         new("Permissions", "gs-permissions", Sub: true),
         new("[[instance]]", "gs-instance", Sub: true),

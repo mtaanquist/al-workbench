@@ -384,7 +384,7 @@ internal static class GatewayProgram
             throw new UsageException("check takes one option: --inventory <folder>.");
         }
         var options = GatewayWorker.PolicyOptions();
-        var source = new GatewayPolicySource(options, new WindowsFileAccessCheck(), SystemGatewayClock.Instance, TimeZoneInfo.Local, NullLogger.Instance);
+        var source = new GatewayPolicySource(options, new WindowsFileAccessCheck(), SystemGatewayClock.Instance, LocalTimeZone.Read, NullLogger.Instance);
         source.Refresh();
         var report = source.FullReport;
 

@@ -74,6 +74,8 @@ Standard:
 2. Stop container.
 3. Start new container against the same volume.
 
+Open pages ride through it. When the app is told to stop it asks every open interactive page to pause (`CircuitShutdownPause`, up to five seconds, inside Docker's ten-second stop grace). A paused page shows "AL Workbench is restarting" and, for about two minutes, keeps trying to resume once `/readyz` answers again. The page then picks up on the new container at the same address without a full reload; its components start fresh, so anything typed and not saved is lost, as it would be with a reload. Resuming needs the Data Protection key ring that paused the page, so it depends on `app-keys` surviving the upgrade like everything else does. A page that could not pause in time, or did not come back within the two minutes, falls back to the reconnect dialog or the Resume button, as before (#1763).
+
 ### Upgrading an install that ran as root (one-off)
 
 Named volumes created by an older image are owned by `root`, and the non-root app cannot write to them. Do the one-off chown after pulling the new image and before starting it:
