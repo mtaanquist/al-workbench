@@ -413,6 +413,10 @@ public sealed class RepositoryFilesServiceTests : IDisposable
 
         await using var read = _db.NewContext();
         (await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync()).PullRequestNumber.Should().Be(31);
+        // The commit is remembered as the workbench's own, so it can be merged for the
+        // organisation later (#1938).
+        var head = await read.GitHubWorkbenchBranchHeads.AsNoTracking().SingleAsync();
+        (head.Branch, head.PullRequestNumber, head.Trusted).Should().Be((RepositoryFilesService.Branch, 31, true));
     }
 
     [Fact]

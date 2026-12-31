@@ -175,6 +175,19 @@ public sealed class GitHubCheckRunServiceTests : IDisposable
             .Should().NotContain("fork");
     }
 
+    [Fact]
+    public async Task Completing_says_what_the_build_earned_so_a_green_one_can_be_merged()
+    {
+        // The workbench's own merge of its pull requests reads this (#1938).
+        await ConfigureDeploymentAsync();
+        var seed = await SeedBuildAsync();
+
+        await using var ctx = _db.NewContext();
+        var conclusion = await NewService(ctx, ApiWithChecks()).CompleteAsync(InstallationId, UnderReview, seed.ReleaseId);
+
+        conclusion.Should().Be(GitHubCheckConclusion.Success);
+    }
+
     private async Task CompleteAsync(FakeGitHubApi api, int releaseId)
     {
         await using var ctx = _db.NewContext();

@@ -49,6 +49,8 @@ public static class GitHubRegistration
         // anonymous webhook endpoint and the worker both hold it, and the worker
         // is the hosted service that drains it.
         services.AddScoped<GitHubCheckRunService>();
+        // Merging the workbench's own pull requests once their build is green (#1938).
+        services.AddScoped<WorkbenchPullRequestMergeService>();
         services.AddSingleton<GitHubWebhookQueue>();
         // The endpoint's slots for reading a push body past a megabyte (#1126, #1174).
         services.AddSingleton<GitHubWebhookBodyGate>();
