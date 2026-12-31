@@ -769,13 +769,16 @@
         else
         {
             var label = $"{value}{(value >= GitHubAppClient.MaxCount ? "+" : "")} {(value == 1 ? one : many)}";
-            <a class="repos__count @(value == 0 ? "u-muted" : "")" href="@($"{row.HtmlUrl}/{page}")" target="_blank" rel="noopener"
+            <a class="@CountClass(count.GetValueOrDefault())" href="@($"{row.HtmlUrl}/{page}")" target="_blank" rel="noopener"
                title="@label" aria-label="@($"{label} on {row.Repository}")">
                 <Icon Name="@icon" Width="13" Height="13" />
                 <span>@value@(value >= GitHubAppClient.MaxCount ? "+" : "")</span>
             </a>
         }
     };
+
+    /// <summary>A zero reads quieter than a count worth a look.</summary>
+    private static string CountClass(int count) => count == 0 ? "repos__count u-muted" : "repos__count";
 
     private RenderFragment FilesCell(RepositoryListRow row) => __builder =>
     {
