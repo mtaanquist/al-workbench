@@ -653,6 +653,85 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         api.Calls.Should().BeEmpty();
     }
 
+    // ── Open pull request and branch counts (#1944) ──────────────────────
+
+    [Fact]
+    public async Task A_check_counts_the_open_pull_requests_and_branches()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = RepositoryApi()
+            .On(HttpMethod.Get, $"/repos/{Repo}/pulls", HttpStatusCode.OK, "[{\"number\":4},{\"number\":5},{\"number\":6}]")
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.OK, "[{\"name\":\"main\"},{\"name\":\"test\"}]");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckRepositoryAsync(Repo)).Should().Be(RepositoryCheckOutcome.Checked);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.OpenPullRequestCount.Should().Be(3);
+        check.BranchCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_count_GitHub_refuses_leaves_the_check_standing_with_the_count_unknown()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = RepositoryApi()
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.InternalServerError, "{\"message\":\"boom\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckRepositoryAsync(Repo)).Should().Be(RepositoryCheckOutcome.Checked);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.BranchCount.Should().BeNull();
+        check.OpenPullRequestCount.Should().Be(0, "the count GitHub did answer is kept");
+        check.MissingPaths.Should().NotBeEmpty("the files were still compared");
+    }
+
+    [Fact]
+    public async Task A_recount_updates_only_the_counts_with_no_person_in_scope()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi()
+            .On(HttpMethod.Get, $"/repos/{Repo}/pulls", HttpStatusCode.OK, "[{\"number\":31}]")
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.OK, "[{\"name\":\"main\"}]");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        _db.OrgContext.CurrentUserId = null;
+
+        await service.RecountAsync(Repo);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.OpenPullRequestCount.Should().Be(1);
+        check.BranchCount.Should().Be(1);
+        check.MissingPaths.Should().Equal(["stale.txt"], "a recount leaves what the last check found");
+        check.PullRequestNumber.Should().Be(31);
+    }
+
+    [Fact]
+    public async Task A_recount_of_a_repository_never_checked_asks_GitHub_nothing()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        await service.RecountAsync(Repo);
+
+        api.Calls.Should().BeEmpty();
+        await using var read = _db.NewContext();
+        (await read.GitHubRepositoryFileChecks.AsNoTracking().AnyAsync()).Should().BeFalse();
+    }
+
     private async Task SeedFileCheckAsync(int pullRequestNumber)
     {
         await using var ctx = _db.NewContext();

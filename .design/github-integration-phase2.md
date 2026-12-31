@@ -1395,6 +1395,16 @@ than `/solutions/repositories`, which `/solutions/{slug}` would have claimed.
 - **One row per repository on a solution the viewer may see**, any provider: repository,
   solution, last build, BC version, app.json, and a row menu. A Private solution the viewer
   is not on contributes nothing. `RepositoryListService.GetAsync` reads the database only.
+- **Open pull requests and branches (#1944)** sit beside the name as a glyph and a number
+  each, linking to the repository's `/pulls` and `/branches` on GitHub; a dash when it is
+  not on GitHub or not counted yet. Both are stored on the workspace files check row
+  (`open_pull_request_count`, `branch_count`), read with every check of it, and recounted
+  by the webhook worker when a pull request opens, reopens or closes, or a branch is
+  created or deleted. A count GitHub refuses leaves the check standing with that count
+  unknown. Counting stops at 1,000 and shows "1000+". A pull request from a non-member's
+  fork is not delivered to the worker when it opens, so it is counted at the next check;
+  a whole-organisation check can write back counts it read before a recount, until the
+  next delivery or check.
 - **Last build** is the newest build that recorded a commit of that repository
   (`oe_project_build_repo_commits`), leaving out pull-request builds and preview checks:
   the column answers "does the branch build".

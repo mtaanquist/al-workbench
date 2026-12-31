@@ -22,7 +22,8 @@
 }
 
 .repos__warn,
-.repos__pr {
+.repos__pr,
+.repos__count {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
@@ -30,6 +31,21 @@
 
 .repos__warn {
     color: var(--warning-text);
+}
+
+/* The open pull request and branch counts (#1944): a glyph and a digit, no more. */
+.repos__count-col {
+    width: 1%;
+    white-space: nowrap;
+}
+
+.repos__count {
+    color: var(--ink-2);
+    text-decoration: none;
+}
+
+.repos__count:hover {
+    text-decoration: underline;
 }
 
 /* Keeps the pill off the solution name it follows. */

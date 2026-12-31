@@ -393,7 +393,9 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
 
         response.StatusCode.Should().Be(HttpStatusCode.Accepted);
         _factory.Services.GetRequiredService<GitHubWebhookQueue>()
-            .Reader.TryRead(out _).Should().BeTrue();
+            .Reader.TryRead(out var job).Should().BeTrue();
+        // Opening and reopening change the Repositories list's open count; a push does not (#1944).
+        job.Should().BeOfType<GitHubPullRequestJob>().Which.IsOpened.Should().Be(action != "synchronize");
     }
 
     [Fact]

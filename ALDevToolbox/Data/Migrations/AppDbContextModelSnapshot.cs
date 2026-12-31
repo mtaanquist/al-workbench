@@ -18,7 +18,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20270522000000_AddAutoMergeSettings";
+    public override string LastMigrationId => "20270523000000_AddRepositoryCounts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1538,6 +1538,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
 
+                b.Property<int?>("BranchCount")
+                    .HasColumnType("integer")
+                    .HasColumnName("branch_count");
+
                 b.PrimitiveCollection<List<string>>("ChangedPaths")
                     .IsRequired()
                     .HasColumnType("text[]")
@@ -1551,6 +1555,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("text[]")
                     .HasColumnName("missing_paths");
+
+                b.Property<int?>("OpenPullRequestCount")
+                    .HasColumnType("integer")
+                    .HasColumnName("open_pull_request_count");
 
                 b.Property<int>("OrganizationId")
                     .HasColumnType("integer")

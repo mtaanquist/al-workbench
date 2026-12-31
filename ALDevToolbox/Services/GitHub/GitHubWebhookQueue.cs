@@ -48,7 +48,8 @@ public sealed record GitHubPullRequestJob(
     string DeliveryId,
     string AuthorLogin = "",
     bool IsMemberFork = false,
-    DateTimeOffset? UpdatedAt = null)
+    DateTimeOffset? UpdatedAt = null,
+    bool IsOpened = false)
     : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId)
 {
     /// <summary>
