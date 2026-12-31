@@ -69,6 +69,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         GitHubPullRequestJob pr => $"{pr.RepositoryFullName}#{pr.PullRequestNumber}@{pr.HeadSha}",
         GitHubPushJob push => $"{push.RepositoryFullName}:{push.Branch}@{push.HeadSha}",
         GitHubMergedPullRequestJob merged => $"{merged.RepositoryFullName}#{merged.Number} merged",
+        GitHubClosedPullRequestJob closed => $"{closed.RepositoryFullName}#{closed.Number} closed",
     };
 
     /// <summary>
@@ -133,6 +134,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
     {
         GitHubPullRequestJob pullRequest => BuildPullRequestAsync(pullRequest, ct),
         GitHubPushJob or GitHubMergedPullRequestJob => RecordBranchActivityAsync(job, ct),
+        GitHubClosedPullRequestJob closed => FollowClosedPullRequestAsync(closed, ct),
     };
 
     /// <summary>
@@ -162,9 +164,10 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         {
             GitHubPushJob push => await activity.RecordPushAsync(push, ct).ConfigureAwait(false),
             GitHubMergedPullRequestJob merged => await activity.RecordMergedPullRequestAsync(merged, ct).ConfigureAwait(false),
-            // RunDeliveryAsync sends an open pull request to the build, never here.
-            GitHubPullRequestJob => throw new System.Diagnostics.UnreachableException(
-                "An open pull request is built, not recorded as branch activity."),
+            // RunDeliveryAsync sends an open pull request to the build, and a closed one
+            // to the follow-up, never here.
+            GitHubPullRequestJob or GitHubClosedPullRequestJob => throw new System.Diagnostics.UnreachableException(
+                "Only a push or a merged pull request is recorded as branch activity."),
         };
         if (matched == 0)
         {
@@ -185,6 +188,53 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         if (job is GitHubPushJob pushed)
         {
             await RefreshModulesAsync(pushed, ct).ConfigureAwait(false);
+        }
+
+        // A workbench pull request that merged stops showing as waiting on the
+        // Repositories list (#1942). Whether or not a solution's row matched: the
+        // list follows the repository, not the solution.
+        if (job is GitHubMergedPullRequestJob landed)
+        {
+            await RefreshRepositoryAfterCloseAsync(landed.RepositoryFullName, landed.Number, landed, scope, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// A pull request closed without merging: nothing landed, so nothing is recorded
+    /// about the branch, but one the workbench opened stops showing as waiting (#1942).
+    /// </summary>
+    private async Task FollowClosedPullRequestAsync(GitHubClosedPullRequestJob closed, CancellationToken ct)
+    {
+        var resolved = await ResolveOrganizationAsync(closed.InstallationId, ct).ConfigureAwait(false);
+        if (resolved is null)
+        {
+            _logger.LogDebug(
+                "Dropped a delivery for {Repository}: no organisation on this deployment has connected installation {InstallationId}.",
+                closed.RepositoryFullName, closed.InstallationId);
+            return;
+        }
+
+        using var orgScope = AmbientOrganizationScope.Enter(resolved.Value.Identity);
+        await using var scope = _services.CreateAsyncScope();
+        await RefreshRepositoryAfterCloseAsync(closed.RepositoryFullName, closed.Number, closed, scope, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Brings the Repositories list's row for the repository up to date after one of
+    /// the workbench's own pull requests merged or closed. A failure is logged and goes
+    /// no further: the row keeps what it had, and the nightly check reads it again.
+    /// </summary>
+    private async Task RefreshRepositoryAfterCloseAsync(
+        string repository, int number, GitHubWebhookJob job, AsyncServiceScope orgScope, CancellationToken ct)
+    {
+        try
+        {
+            var files = orgScope.ServiceProvider.GetRequiredService<RepositoryFilesService>();
+            await files.RefreshAfterPullRequestClosedAsync(repository, number, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not check {Job} again on the Repositories list.", Describe(job));
         }
     }
 

@@ -251,6 +251,24 @@ public static class GitHubWebhookEndpoints
                 return Results.Text("Queued.", "text/plain", statusCode: 202);
             }
 
+            // Closed without merging: only followed up for the workbench's own pull
+            // requests, so the Repositories list stops showing them as waiting (#1942).
+            var closed = TryReadClosedPullRequest(body, deliveryId, log);
+            if (closed is not null)
+            {
+                if (!queue.TryEnqueue(closed))
+                {
+                    log.LogWarning(
+                        "Refused a closed pull-request delivery for {Repository}#{Number}: the webhook queue is full.",
+                        closed.RepositoryFullName, closed.Number);
+                    return Results.Text("Busy; the delivery will be requested again.", "text/plain", statusCode: 503);
+                }
+                log.LogInformation(
+                    "Queued a closed pull request {Repository}#{Number} (delivery {DeliveryId}).",
+                    closed.RepositoryFullName, closed.Number, deliveryId);
+                return Results.Text("Queued.", "text/plain", statusCode: 202);
+            }
+
             var job = TryReadPullRequest(body, deliveryId, log);
             if (job is null) return Results.NoContent();
 
@@ -740,6 +758,46 @@ public static class GitHubWebhookEndpoints
                 MergeSha: mergeSha.ToLowerInvariant(),
                 MergedAt: mergedAt,
                 AuthorLogin: author ?? string.Empty);
+        }
+        catch (JsonException)
+        {
+            // Not logged here: the build path reads the same body next and says so once.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads a <c>pull_request</c> payload whose action is <c>closed</c> with
+    /// <c>merged: false</c>, or <see langword="null"/> for anything else.
+    /// </summary>
+    internal static GitHubClosedPullRequestJob? TryReadClosedPullRequest(byte[] body, string deliveryId, ILogger log)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+
+            if (!string.Equals(Text(root, "action"), "closed", StringComparison.OrdinalIgnoreCase)) return null;
+            if (!root.TryGetProperty("pull_request", out var pullRequest) || Bool(pullRequest, "merged")) return null;
+
+            if (!TryInstallationId(root, out var installationId))
+            {
+                log.LogWarning("A closed pull_request delivery ({DeliveryId}) named no installation; nothing to act for.", deliveryId);
+                return null;
+            }
+            if (!root.TryGetProperty("repository", out var repository)) return null;
+
+            var fullName = Text(repository, "full_name");
+            var cloneUrl = Text(repository, "clone_url");
+            var number = pullRequest.TryGetProperty("number", out var n) && n.TryGetInt32(out var numberValue)
+                ? numberValue : 0;
+            if (fullName is null || cloneUrl is null || number <= 0)
+            {
+                log.LogWarning("A closed pull_request delivery ({DeliveryId}) was missing fields the follow-up needs.", deliveryId);
+                return null;
+            }
+
+            return new GitHubClosedPullRequestJob(installationId, fullName, cloneUrl, deliveryId, number);
         }
         catch (JsonException)
         {

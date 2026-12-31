@@ -107,6 +107,15 @@ public sealed class RepositoryFilesService
         // One reader per organisation at a time, shared with the drift scan, so two
         // people checking at once wait for each other rather than collide on the row.
         using var gate = await DependencyDriftService.ScanGate.EnterAsync(orgId, ct);
+        return await CheckRepositoryHoldingGateAsync(fullName, ct);
+    }
+
+    /// <summary>
+    /// The body of <see cref="CheckRepositoryAsync"/> for a caller that already holds
+    /// the organisation's scan gate and has no person to check visibility for.
+    /// </summary>
+    private async Task<RepositoryCheckOutcome> CheckRepositoryHoldingGateAsync(string fullName, CancellationToken ct)
+    {
         var status = await _connection.GetStatusAsync(ct);
         if (status.InstallationId is not { } installationId || string.IsNullOrWhiteSpace(status.OrgLogin))
         {
@@ -167,6 +176,61 @@ public sealed class RepositoryFilesService
             "Checked the workspace files of {CheckedCount} of {TrackedCount} repositories for organisation {OrgId}: {BehindCount} have files to update.",
             checks.Count, tracked.Count, orgId, checks.Count(c => c.MissingPaths.Count + c.ChangedPaths.Count > 0));
         return checks.Count;
+    }
+
+    /// <summary>
+    /// Brings the Repositories list up to date after a pull request on
+    /// <paramref name="repository"/> was merged or closed on GitHub (#1942), so a
+    /// workspace files, template or update pull request the workbench opened stops
+    /// showing as waiting the moment it lands rather than at the next check. Returns
+    /// false, having done nothing, when <paramref name="number"/> is not one the
+    /// workbench recorded: other pull requests are left to the nightly check.
+    ///
+    /// <para>Runs from the webhook worker under the organisation that connected the
+    /// installation, with no person in scope, so nothing here is narrowed by who may
+    /// see the solution: nothing is shown to anyone, and the rows written are the
+    /// organisation's own. The pull request is marked closed straight away; the
+    /// repository is then read again as "Check again" would, unless a check of the
+    /// organisation is already running, in which case that check writes what it reads
+    /// and this one does not wait behind it.</para>
+    /// </summary>
+    public async Task<bool> RefreshAfterPullRequestClosedAsync(string repository, int number, CancellationToken ct = default)
+    {
+        var orgId = RequireOrganizationId();
+        var fullName = DependencyDriftService.ToFullName($"https://github.com/{repository}") ?? repository;
+        var key = fullName.ToLowerInvariant();
+
+        var updatePullRequests = await _db.GitHubUpdatePullRequests
+            .Where(p => p.Repository == key && p.PullRequestNumber == number && p.SupersededAt == null)
+            .ToListAsync(ct);
+        var fileCheck = await _db.GitHubRepositoryFileChecks
+            .FirstOrDefaultAsync(c => c.Repository == key && c.PullRequestNumber == number, ct);
+        if (updatePullRequests.Count == 0 && fileCheck is null) return false;
+
+        var now = _clock.GetUtcNow().UtcDateTime;
+        foreach (var record in updatePullRequests) record.SupersededAt = now;
+        if (fileCheck is not null)
+        {
+            fileCheck.PullRequestNumber = null;
+            fileCheck.PullRequestUrl = null;
+        }
+        await _db.SaveChangesAsync(ct);
+
+        using var gate = DependencyDriftService.ScanGate.TryEnter(orgId);
+        if (gate is null)
+        {
+            _logger.LogInformation(
+                "Pull request #{PullRequestNumber} on {RepoFullName} closed while organisation {OrgId} was being checked; it is no longer shown as open, and that check reads the repository.",
+                number, fullName, orgId);
+            return true;
+        }
+
+        var files = await CheckRepositoryHoldingGateAsync(fullName, ct);
+        var drift = await _drift.CheckRepositoryHoldingGateAsync(fullName, ct);
+        _logger.LogInformation(
+            "Pull request #{PullRequestNumber} on {RepoFullName} closed; checked the repository again for organisation {OrgId} (workspace files {FilesOutcome}, app.json {DriftOutcome}).",
+            number, fullName, orgId, files, drift);
+        return true;
     }
 
     /// <summary>
