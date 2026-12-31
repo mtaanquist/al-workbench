@@ -605,6 +605,141 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         return await ctx.OeRepositoryBranchHeads.AsNoTracking().OrderBy(h => h.Id).ToListAsync();
     }
 
+    // --- Open pull request and branch counts (#1944) -------------------------
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_branch_created_or_deleted_counts_the_repository_again(bool created, bool deleted)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await SeedCountedCheckAsync();
+        var api = CountingApi();
+
+        await NewWorker(api: api).RunOneAsync(ReplayPush(GitHubWebhookPayloads.Push(
+            branch: "feature/vat", before: created ? GitHubWebhookPayloads.Zero : GitHubWebhookPayloads.Before,
+            created: created, deleted: deleted)), CancellationToken.None);
+
+        await AssertCountedAsync(api);
+    }
+
+    [Fact]
+    public async Task A_push_to_a_branch_that_already_existed_counts_nothing()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await SeedCountedCheckAsync();
+        var api = CountingApi();
+
+        await NewWorker(api: api).RunOneAsync(ReplayPush(GitHubWebhookPayloads.Push()), CancellationToken.None);
+
+        api.Calls.Should().NotContain(c => c.Contains("/branches") || c.Contains("/pulls"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_close_counts_again_whether_the_follow_up_stepped_aside_or_ran(bool workbenchPullRequest)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        // 12 is the workbench's own pull request, so the follow-up marks it closed and
+        // reads the repository again (GitHub refusing that read is logged inside it);
+        // 77 is somebody else's, so the follow-up steps aside.
+        await SeedCountedCheckAsync(pullRequestNumber: 12);
+        var api = CountingApi()
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app", HttpStatusCode.InternalServerError, "{\"message\":\"boom\"}");
+
+        var job = GitHubWebhookEndpoints.TryReadClosedPullRequest(
+            System.Text.Encoding.UTF8.GetBytes(GitHubWebhookPayloads.MergedPullRequest(number: workbenchPullRequest ? 12 : 77, merged: false)),
+            "delivery", NullLogger.Instance);
+        await NewWorker(api: api).RunOneAsync(job!, CancellationToken.None);
+
+        await using (var read = _db.NewContext())
+        {
+            (await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync(c => c.OrganizationId == TestDb.DefaultOrgId))
+                .PullRequestNumber.Should().Be(workbenchPullRequest ? null : 12, "only the workbench's own pull request is followed up");
+        }
+        await AssertCountedAsync(api);
+    }
+
+    [Fact]
+    public async Task An_opened_pull_request_is_counted_even_when_its_build_fails()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await SeedCountedCheckAsync();
+        var api = CountingApi()
+            .On(HttpMethod.Post, "/repos/cronus-dk/customer-app/check-runs", HttpStatusCode.InternalServerError, "{\"message\":\"boom\"}");
+
+        try
+        {
+            await NewWorker(api: api).RunOneAsync(NewJob() with { IsOpened = true }, CancellationToken.None);
+        }
+        catch (GitHubApiException)
+        {
+            // Whether the build's failure surfaces is the build's business; the count is this test's.
+        }
+
+        api.Calls.Should().Contain(c => c.Contains("/check-runs"), "the build was tried and GitHub refused it");
+        await AssertCountedAsync(api);
+    }
+
+    [Fact]
+    public async Task A_new_commit_on_an_open_pull_request_counts_nothing()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await SeedCountedCheckAsync();
+        var api = CountingApi();
+
+        await NewWorker(api: api, builds: new ProjectBuildQueue())
+            .RunOneAsync(NewJob() with { IsOpened = false }, CancellationToken.None);
+
+        api.Calls.Should().NotContain(c => c.Contains("/branches") || c.Contains("/pulls?"),
+            "a synchronize delivery changes neither count");
+    }
+
+    /// <summary>The Repositories list's row for the repository, with counts the deliveries should replace.</summary>
+    private async Task SeedCountedCheckAsync(int? pullRequestNumber = null)
+    {
+        await using var ctx = _db.NewContext();
+        ctx.GitHubRepositoryFileChecks.Add(new ALDevToolbox.Domain.Entities.GitHubRepositoryFileCheck
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            Repository = "cronus-dk/customer-app",
+            PullRequestNumber = pullRequestNumber,
+            PullRequestUrl = pullRequestNumber is { } n ? $"https://github.com/cronus-dk/customer-app/pull/{n}" : null,
+            TemplateKey = string.Empty,
+            CheckedAt = DateTime.UtcNow,
+            OpenPullRequestCount = 0,
+            BranchCount = 0,
+        });
+        await ctx.SaveChangesAsync();
+    }
+
+    /// <summary>A GitHub with two open pull requests and three branches, on one page each.</summary>
+    private static FakeGitHubApi CountingApi() => ApiAnswering(HttpStatusCode.NoContent)
+        .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/pulls", HttpStatusCode.OK, "[{\"number\":1},{\"number\":2}]")
+        .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/branches", HttpStatusCode.OK,
+            "[{\"name\":\"main\"},{\"name\":\"test\"},{\"name\":\"feature/vat\"}]");
+
+    private async Task AssertCountedAsync(FakeGitHubApi api)
+    {
+        api.Calls.Should().Contain(c => c.Contains("/repos/cronus-dk/customer-app/pulls?state=open&per_page=1"));
+        api.Calls.Should().Contain(c => c.Contains("/repos/cronus-dk/customer-app/branches?per_page=1"));
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync(c => c.OrganizationId == TestDb.DefaultOrgId);
+        check.OpenPullRequestCount.Should().Be(2);
+        check.BranchCount.Should().Be(3);
+    }
+
     // --- Another organisation tracking the same repository ------------------
     //
     // Any organisation can type any github.com address into a solution, so two
