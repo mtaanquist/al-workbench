@@ -14,7 +14,7 @@ using NpgsqlTypes;
 namespace ALDevToolbox.Data.Migrations;
 
 [DbContext(typeof(AppDbContext))]
-[Migration("20270525000000_AddRepositoryCounts")]
+[Migration("20270523000000_AddRepositoryCounts")]
 partial class AddRepositoryCounts
 {
     /// <inheritdoc />
@@ -1685,6 +1685,58 @@ partial class AddRepositoryCounts
                     .HasDatabaseName("ux_github_update_pull_requests_org_repo_number");
 
                 b.ToTable("github_update_pull_requests");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubWorkbenchBranchHead", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer")
+                    .HasColumnName("id");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Branch")
+                    .IsRequired()
+                    .HasMaxLength(255)
+                    .HasColumnType("character varying(255)")
+                    .HasColumnName("branch");
+
+                b.Property<string>("HeadSha")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)")
+                    .HasColumnName("head_sha");
+
+                b.Property<int>("OrganizationId")
+                    .HasColumnType("integer")
+                    .HasColumnName("organization_id");
+
+                b.Property<int>("PullRequestNumber")
+                    .HasColumnType("integer")
+                    .HasColumnName("pull_request_number");
+
+                b.Property<string>("Repository")
+                    .IsRequired()
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)")
+                    .HasColumnName("repository");
+
+                b.Property<bool>("Trusted")
+                    .HasColumnType("boolean")
+                    .HasColumnName("trusted");
+
+                b.Property<DateTime>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("updated_at");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OrganizationId", "Repository", "Branch")
+                    .IsUnique()
+                    .HasDatabaseName("ux_github_workbench_branch_heads_org_repo_branch");
+
+                b.ToTable("github_workbench_branch_heads");
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.Invite", b =>
@@ -6079,6 +6131,18 @@ partial class AddRepositoryCounts
                     .HasColumnType("boolean")
                     .HasColumnName("auto_join_verified_domain_users");
 
+                b.Property<bool>("AutoMergeVersionUpdates")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(false)
+                    .HasColumnName("auto_merge_version_updates");
+
+                b.Property<bool>("AutoMergeWorkspaceFiles")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(false)
+                    .HasColumnName("auto_merge_workspace_files");
+
                 b.Property<string>("BcClientId")
                     .HasMaxLength(64)
                     .HasColumnType("character varying(64)")
@@ -9237,6 +9301,17 @@ partial class AddRepositoryCounts
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubUpdatePullRequest", b =>
+            {
+                b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                    .WithMany()
+                    .HasForeignKey("OrganizationId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Organization");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubWorkbenchBranchHead", b =>
             {
                 b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
                     .WithMany()
