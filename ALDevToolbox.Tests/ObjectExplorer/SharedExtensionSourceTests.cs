@@ -57,6 +57,20 @@ public sealed class SharedExtensionSourceTests : IDisposable
     }
 
     [Fact]
+    public void The_shared_extensions_editor_set_up_is_left_out_at_any_depth()
+    {
+        Write("app.json", "{}");
+        Write("src/Profile.Codeunit.al");
+        Write(".vscode/launch.json", "{\"tenant\": \"their-tenant\"}");
+        Write(".VSCode/settings.json");
+        Write("src/.vscode/settings.json");
+
+        var (zip, _) = SharedExtensionSource.Capture(_dir.FullName, []);
+
+        SharedExtensionSource.Read(zip!).Select(f => f.Path).Should().Equal("app.json", "src/Profile.Codeunit.al");
+    }
+
+    [Fact]
     public void A_folder_past_the_size_limit_keeps_nothing_and_says_why()
     {
         Write("app.json", "{}");

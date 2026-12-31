@@ -32,10 +32,14 @@ public static class SharedExtensionSource
         "app", "apps", "src", "source", "extension", "main", "base",
     };
 
-    /// <summary>Folders never copied, at any depth, matched without regard to case.</summary>
+    /// <summary>
+    /// Folders never copied, at any depth, matched without regard to case. <c>.vscode</c> is
+    /// among them because its launch and settings files name the shared extension's own
+    /// environments and tenants, which have no place in a customer's workspace.
+    /// </summary>
     private static readonly HashSet<string> SkippedFolders = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".git", ".alpackages", ".alcache", ".snapshots", ".output", ".vs", "bin", "obj", "node_modules",
+        ".git", ".alpackages", ".alcache", ".snapshots", ".output", ".vs", ".vscode", "bin", "obj", "node_modules",
     };
 
     /// <summary>
