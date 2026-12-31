@@ -27,7 +27,8 @@ public static class WorkspacePreviewBuilder
         IReadOnlyCollection<string> selectedModuleKeys,
         OrganizationConfig? orgConfig,
         bool includeExamples,
-        IReadOnlyDictionary<string, string>? ranges = null)
+        IReadOnlyDictionary<string, string>? ranges = null,
+        IEnumerable<(string Folder, string Meta)>? sharedCopies = null)
     {
         var children = new List<PreviewNode>();
 
@@ -93,6 +94,13 @@ public static class WorkspacePreviewBuilder
                     ExtensionPreviewBuilder.BuildContents(module.ExtensionFolders, includeExamples, perExtensionPaths))
                     with { Meta = ranges?.GetValueOrDefault(module.ExtensionName) });
             }
+        }
+
+        // A copied shared extension (#1921) is written as its build kept it, so there is
+        // nothing of the template's to show inside it.
+        foreach (var (folder, meta) in sharedCopies ?? [])
+        {
+            children.Add(PreviewNode.Extension(folder) with { Meta = meta });
         }
 
         // Workspace-root side-cars + workspace-root-scoped org files, then

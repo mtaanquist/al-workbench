@@ -1128,9 +1128,11 @@ public sealed class EnvironmentsListTests : IAsyncDisposable
         cut.WaitForAssertion(() => cut.FindAll(".data-table tbody tr").Should().HaveCount(2));
         var waitingBefore = clock.PendingTimers;
 
-        cut.Find("input[type=search]").Input("CRONUS");
-        cut.Find("input[type=search]").Input("CRONUS ");
-        cut.Find("input[type=search]").Input("CRONUS D");
+        // Find and type in one dispatch: a render landing between the two (the page's own
+        // loads finishing) would leave the found box's handler stale.
+        await cut.InvokeAsync(() => cut.Find("input[type=search]").Input("CRONUS"));
+        await cut.InvokeAsync(() => cut.Find("input[type=search]").Input("CRONUS "));
+        await cut.InvokeAsync(() => cut.Find("input[type=search]").Input("CRONUS D"));
         // The last keystroke has been handled, so its wait is set, once the box shows it.
         cut.WaitForAssertion(() =>
             cut.Find("input[type=search]").GetAttribute("value").Should().Be("CRONUS D"));

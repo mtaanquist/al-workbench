@@ -370,6 +370,95 @@ public sealed class BcAdminClient : IBcAdminClient
         return copy;
     }
 
+    public async Task<BcProductionMatchMetrics> GetProductionMatchMetricsAsync(
+        string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+    {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get, BcConstants.EnvironmentMatchProductionMetricsUrl(applicationFamily, environmentName));
+        request.UseBearer(accessToken);
+
+        var body = await SendSettingsAsync(request, "reading the production match allowance", environmentName, ct)
+            .ConfigureAwait(false);
+        return ParseProductionMatchMetrics(body);
+    }
+
+    /// <summary>
+    /// Reads the allowance. A body we can't read is answered as "can't tell", never as
+    /// "go ahead": the write it guards restarts the customer's environment.
+    /// </summary>
+    internal static BcProductionMatchMetrics ParseProductionMatchMetrics(string? json)
+    {
+        var unknown = new BcProductionMatchMetrics(null, null, null, false, "QuotaCheckUnavailable", null);
+        if (string.IsNullOrWhiteSpace(json)) return unknown;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return unknown;
+            var can = TryProperty(root, "canMatchProductionConfiguration", out var flag) && flag.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.String => bool.TryParse(flag.GetString(), out var parsed) && parsed,
+                _ => false,
+            };
+            var reason = Text(root, "blockedReason");
+            return new BcProductionMatchMetrics(
+                RequestsPerMonth: Count(root, "requestsPerMonth"),
+                RequestsRemaining: Count(root, "requestsRemainingThisMonth"),
+                ResetsAtUtc: Instant(root, "resetsAtUtc"),
+                CanMatch: can,
+                // A refusal with no reason still needs one to show; "can" never carries one.
+                BlockedReason: can ? null : reason ?? "QuotaCheckUnavailable",
+                DurationInHours: Count(root, "durationInHours"));
+        }
+        catch (JsonException)
+        {
+            return unknown;
+        }
+    }
+
+    public async Task<BcProductionMatchStart> MatchProductionConfigurationAsync(
+        string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+    {
+        // No body: the environment is named by the route, and the duration is Microsoft's.
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post, BcConstants.EnvironmentMatchProductionUrl(applicationFamily, environmentName));
+        request.UseBearer(accessToken);
+
+        var body = await SendAsync(request, "matching production's configuration", environmentName, NotFoundPolicy.Error, ct,
+            DescribeMatchProductionFailure).ConfigureAwait(false);
+
+        // The same 202 shape a copy answers with: an operation's id and status.
+        var operation = ParseCopyOperation(body);
+        _logger.LogInformation(
+            "Asked Business Central to match production's database configuration on {Environment}; operation {OperationId} is {Status}.",
+            environmentName, operation.OperationId, operation.Status);
+        return new BcProductionMatchStart(operation.OperationId, operation.Status);
+    }
+
+    /// <summary>
+    /// Turns a refused production match into a sentence. Every code Microsoft documents
+    /// for this endpoint is a different next step - wrong licence, wrong environment,
+    /// already on, out of requests, try later, or look before trying again - so they are
+    /// told apart here.
+    /// </summary>
+    internal static string DescribeMatchProductionFailure(HttpStatusCode status, string body) => ErrorCode(body) switch
+    {
+        "invalidTenantLicense" =>
+            "The customer has no paid Business Central licence, which matching production needs.",
+        "productionConfigurationNotEligible" =>
+            "Business Central says this environment can't match production. Only an active sandbox can.",
+        "productionConfigurationAlreadyActive" =>
+            "This environment already has the production configuration. It goes back on its own when the period is up.",
+        "productionConfigurationMonthlyLimitReached" =>
+            "The customer has used every request Business Central allows this month. It counts across all their sandboxes.",
+        "productionConfigurationQuotaCheckUnavailable" =>
+            "Business Central couldn't check how many requests are left this month. Try again in a few minutes.",
+        "productionConfigurationOutcomeUnknown" =>
+            "Business Central didn't say whether it started. Check the Operations tab before you try again, so a request isn't used twice.",
+        _ => DescribeSettingsFailure(status, body, "matching production's configuration"),
+    };
+
     /// <summary>
     /// Reads the operation out of a 202. Deliberately forgiving: the copy has been
     /// accepted by the time this runs, so a body we can't read costs the caller an

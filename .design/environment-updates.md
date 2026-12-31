@@ -1009,6 +1009,38 @@ asked. `UpgradeFleetRow.CanManage` carries that answer, computed as a subquery o
 `ProjectAccess.ManageProjectPredicate` in the same round trip as `CanAct` — never a
 substitute for the service-side check, which is made on every write regardless.
 
+## Matching production
+
+Business Central can give a sandbox the database configuration a production environment has,
+for 72 hours, and then puts it back on its own (`moveToProductionDatabaseConfiguration`,
+then `moveToSandboxDatabaseConfiguration` in the first update window after). It matters for a
+performance test, or for rehearsing an upgrade on a sandbox and getting production's timings
+(#1837). Named user: the consultant or ops engineer who manages the solution and is about to
+test on a sandbox. A sandbox-only action at the end of the tab row, beside Copy.
+
+Microsoft limits it to three requests a tenant per calendar month, across all its sandboxes,
+and starting one restarts the environment. So the button reads before it asks: `GET
+.../matchProductionConfiguration/metrics` (consumes nothing) for the allowance and the reason
+it can't be made now, and the sessions list counted the way a deployment's check counts it
+(people, not background sessions, delegated users apart). The confirm states the restart and
+who is signed in, the requests left this month and when the count starts again. A blocked
+reason (`NotEligible`, `AlreadyActive`, `MonthlyLimitReached`, `QuotaCheckUnavailable`)
+disables the button and says why in words. **An allowance we couldn't read is not a yes**:
+an unreadable body parses as `QuotaCheckUnavailable`, while a read that failed outright
+leaves the button pressable with a line saying so, since the write rechecks.
+
+The write (`POST .../matchProductionConfiguration`, no body) carries the four things every
+tenant write does: gated on managing the solution, confirmed, recorded on the environment's
+Workbench history as "Matched production's configuration", and every documented refusal code
+told apart as a sentence. `productionConfigurationOutcomeUnknown` says to check Operations
+before trying again, because a second try may use a second request. The service refuses an
+environment that isn't a sandbox, a deleted one, and one Business Central isn't reporting as
+ready, before anything is sent. The history line keeps Business Central's operation id, so
+the Operations tab names who started it. Both operation types read as plain phrases there.
+
+Not done: no MCP tool, like Copy and Recover; no countdown to when the configuration goes
+back (the Operations tab is where that is read); not offered on the Environments list.
+
 ## Sessions
 
 The classic support call: "posting has been running for an hour and everything is locked."

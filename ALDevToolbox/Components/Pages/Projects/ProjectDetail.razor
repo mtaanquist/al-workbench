@@ -1199,8 +1199,19 @@
     }
 
     /// <summary>The solutions still using this shared extension, for the delete confirmation.</summary>
-    private async Task<IReadOnlyList<string>> LoadUsedByNamesAsync() =>
-        (await SharedExtensions.ListUsedByAsync(Id!.Value, _calls.Token)).Select(u => u.SolutionName).Distinct().ToList();
+    private async Task<IReadOnlyList<string>> LoadUsedByNamesAsync()
+    {
+        try
+        {
+            return (await SharedExtensions.ListUsedByAsync(Id!.Value, _calls.Token)).Select(u => u.SolutionName).Distinct().ToList();
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            // Deleted, or taken out of the caller's reach, since the page loaded: the delete
+            // itself reports that, so the confirmation just names nobody.
+            return [];
+        }
+    }
 
     private async Task ConfirmDeleteAsync()
     {

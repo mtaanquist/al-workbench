@@ -1,6 +1,7 @@
 using System.Text.Json;
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
+using ALDevToolbox.Services.ObjectExplorer.Delivery;
 using ALDevToolbox.Services.Organizations;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
@@ -1038,7 +1039,8 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
                 .Where(a => a.ProjectId == projectId && a.EnvironmentId == environmentId
                             && a.BcOperationId == null && a.SentAt != null && a.SentAt >= from && a.SentAt <= to
                             && (a.Kind == UpgradeActionKind.PushDateToLatest || a.Kind == UpgradeActionKind.RunNow
-                                || a.Kind == UpgradeActionKind.SelectVersion || a.Kind == UpgradeActionKind.RecoverEnvironment))
+                                || a.Kind == UpgradeActionKind.SelectVersion || a.Kind == UpgradeActionKind.RecoverEnvironment
+                                || a.Kind == UpgradeActionKind.MatchProductionConfiguration))
                 .Select(a => new { a.Id, a.Kind, SentAt = a.SentAt!.Value, a.RequestedBy })
                 .ToListAsync(ct)
             : [];
@@ -1075,6 +1077,7 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
     {
         "modify" => [UpgradeActionKind.PushDateToLatest, UpgradeActionKind.RunNow, UpgradeActionKind.SelectVersion],
         "recover" => [UpgradeActionKind.RecoverEnvironment],
+        "movetoproductiondatabaseconfiguration" => [UpgradeActionKind.MatchProductionConfiguration],
         _ => null,
     };
 
@@ -1377,6 +1380,107 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
         }
 
         return copy;
+    }
+
+    /// <summary>
+    /// What the "match production" confirm needs to show before anything is sent: the
+    /// tenant's allowance this month and who is signed in, since starting it restarts the
+    /// environment. Gated like the write, on managing the solution. Neither half refuses
+    /// the dialog: a read that fails is shown as "couldn't tell", and the write rechecks.
+    /// See <c>.design/environment-updates.md</c>, "Matching production".
+    /// </summary>
+    public async Task<ProductionMatchPreview> GetProductionMatchPreviewAsync(
+        int projectId, int environmentId, CancellationToken ct = default)
+    {
+        var env = await ResolveEnvironmentAsync(projectId, environmentId, ct);
+
+        BcProductionMatchMetrics? metrics = null;
+        string? metricsFailure = null;
+        try
+        {
+            metrics = await _adminClient.GetProductionMatchMetricsAsync(env.Token, env.Family, env.Name, ct);
+        }
+        catch (BcApiException ex)
+        {
+            metricsFailure = ex.Message;
+        }
+
+        OpenSessionsCheck sessions;
+        try
+        {
+            sessions = OpenSessionsCheck.From(env.Name,
+                await _adminClient.ListSessionsAsync(env.Token, env.Family, env.Name, ct));
+        }
+        catch (BcApiException ex)
+        {
+            sessions = OpenSessionsCheck.Unknown(env.Name, ex.Message);
+        }
+
+        return new ProductionMatchPreview(metrics, metricsFailure, sessions);
+    }
+
+    /// <summary>
+    /// Gives a sandbox a production environment's database configuration for the period
+    /// Microsoft sets (72 hours) - for a performance test, or a rehearsal of an upgrade on
+    /// the database a production environment would have. Business Central puts it back on
+    /// its own afterwards. Gated on managing the solution and confirmed at the page,
+    /// because it restarts the environment and uses one of the tenant's few requests a month.
+    /// <para>
+    /// Refused before anything is sent for an environment that isn't a sandbox, one the
+    /// customer has deleted, and one Business Central isn't reporting as ready. The
+    /// allowance is not checked here: Business Central rechecks it on the write, and its
+    /// refusal arrives as a sentence. Recorded in the environment's Workbench history with
+    /// the operation id, and in the log - see <c>.design/environment-updates.md</c>,
+    /// "Matching production".
+    /// </para>
+    /// </summary>
+    public async Task<BcProductionMatchStart> MatchProductionConfigurationAsync(
+        int projectId, int environmentId, CancellationToken ct = default)
+    {
+        var env = await ResolveEnvironmentAsync(projectId, environmentId, ct);
+
+        var row = await _db.OeProjectEnvironments.AsNoTracking()
+            .Where(e => e.Id == env.Id)
+            .Select(e => new { e.SoftDeletedOn, e.Status, e.Type })
+            .FirstOrDefaultAsync(ct)
+            ?? throw Validation("Environment", "That environment no longer exists. Refresh the list and try again.");
+
+        if (!BcEnvironmentTypes.IsSandbox(row.Type))
+        {
+            throw Validation("Environment",
+                $"{env.Name} isn't a sandbox. Only a sandbox can be given production's configuration.");
+        }
+        if (row.SoftDeletedOn is not null || BcEnvironmentStatus.IsSoftDeleted(row.Status))
+        {
+            throw Validation("Environment", $"{env.Name} has been deleted. Bring it back first.");
+        }
+        if (!BcEnvironmentStatus.CanPublish(row.Status))
+        {
+            throw Validation("Environment",
+                $"Business Central reports {env.Name} as {BcEnvironmentStatus.Humanise(row.Status).ToLowerInvariant()} right now. "
+                + "Wait until it is running again, then try again.");
+        }
+
+        BcProductionMatchStart started;
+        try
+        {
+            started = await _adminClient.MatchProductionConfigurationAsync(env.Token, env.Family, env.Name, ct);
+        }
+        catch (BcApiException ex)
+        {
+            throw Validation("Environment", ex.Message);
+        }
+
+        await RecordEnvironmentActionAsync(projectId, env.Id, UpgradeActionKind.MatchProductionConfiguration,
+            $"Asked Business Central to give {env.Name} production's database configuration for the period Business Central sets.", ct,
+            Guid.TryParse(started.OperationId, out var operationId) ? operationId : null);
+
+        _panelCache.Invalidate(projectId, environmentId);
+
+        _logger.LogInformation(
+            "User {UserId} asked Business Central to match production's database configuration on {Environment} (project {ProjectId}); operation {OperationId} is {Status}.",
+            _orgContext.CurrentUserId, env.Name, projectId, started.OperationId, started.Status);
+        return started;
     }
 
     /// <summary>
@@ -2572,7 +2676,8 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
     /// swallowed: reporting the update as failed would be the bigger lie.
     /// </summary>
     private async Task RecordEnvironmentActionAsync(
-        int projectId, int environmentId, UpgradeActionKind kind, string outcome, CancellationToken ct)
+        int projectId, int environmentId, UpgradeActionKind kind, string outcome, CancellationToken ct,
+        Guid? bcOperationId = null)
     {
         try
         {
@@ -2590,6 +2695,7 @@ public sealed class ProjectConnectionService : IDeliveryTokenSource
                 ExecuteAfter = now,
                 SentAt = now,
                 Outcome = outcome,
+                BcOperationId = bcOperationId,
             });
             await _db.SaveChangesAsync(ct);
         }
@@ -3785,3 +3891,13 @@ public sealed record BcEnvironmentReading(
         FetchedAt = NextUpdateFetchedAt,
     };
 }
+
+/// <summary>
+/// What the "match production" confirm shows: the tenant's allowance, or why it couldn't
+/// be read, and who is signed in to the sandbox it will restart.
+/// </summary>
+/// <param name="Metrics">The allowance; null when Business Central couldn't be asked.</param>
+/// <param name="MetricsFailure">Why the allowance couldn't be read, as a sentence; null when it was.</param>
+/// <param name="Sessions">Who is signed in, counted as a deployment counts them.</param>
+public sealed record ProductionMatchPreview(
+    BcProductionMatchMetrics? Metrics, string? MetricsFailure, OpenSessionsCheck Sessions);
