@@ -502,17 +502,23 @@ public sealed class RepositoryFilesService
     private async Task<(int? OpenPullRequests, int? Branches)> CountAsync(
         string token, string owner, string name, CancellationToken ct)
     {
+        // Each on its own: GitHub refusing one is no reason to forget the other.
+        var openPullRequests = await TryCountAsync(() => _github.CountOpenPullRequestsAsync(token, owner, name, ct), "pull requests", owner, name, ct);
+        var branches = await TryCountAsync(() => _github.CountBranchesAsync(token, owner, name, ct), "branches", owner, name, ct);
+        return (openPullRequests, branches);
+    }
+
+    private async Task<int?> TryCountAsync(Func<Task<int?>> count, string what, string owner, string name, CancellationToken ct)
+    {
         try
         {
-            var openPullRequests = await _github.CountOpenPullRequestsAsync(token, owner, name, ct);
-            var branches = await _github.CountBranchesAsync(token, owner, name, ct);
-            return (openPullRequests, branches);
+            return await count();
         }
         catch (Exception ex) when (ex is GitHubApiException or HttpRequestException
                                    || (ex is TaskCanceledException && !ct.IsCancellationRequested))
         {
-            _logger.LogWarning(ex, "Could not count the pull requests and branches of {Owner}/{Repo}.", owner, name);
-            return (null, null);
+            _logger.LogWarning(ex, "Could not count the {What} of {Owner}/{Repo}.", what, owner, name);
+            return null;
         }
     }
 
@@ -540,8 +546,10 @@ public sealed class RepositoryFilesService
         var (openPullRequests, branches) = await CountAsync(token, parts[0], parts[1], ct);
         if (openPullRequests is null && branches is null) return;
 
-        // An update rather than a read-modify-write: a check replacing the row at the
-        // same moment wins, and its counts are as fresh as these.
+        // An update rather than a read-modify-write, so a check replacing the row at the
+        // same moment simply wins. A whole-organisation check that read this repository
+        // before now can still write older counts back when it finishes; the next
+        // delivery or check corrects them, which is all a count on a list needs.
         await _db.GitHubRepositoryFileChecks
             .Where(c => c.Repository == key)
             .ExecuteUpdateAsync(set => set

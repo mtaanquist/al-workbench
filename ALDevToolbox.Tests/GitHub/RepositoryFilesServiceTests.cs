@@ -685,6 +685,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         await using var read = _db.NewContext();
         var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
         check.BranchCount.Should().BeNull();
+        check.OpenPullRequestCount.Should().Be(0, "the count GitHub did answer is kept");
         check.MissingPaths.Should().NotBeEmpty("the files were still compared");
     }
 

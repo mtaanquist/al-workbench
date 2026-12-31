@@ -233,20 +233,20 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
     private async Task RefreshRepositoryAfterCloseAsync(
         string repository, int number, GitHubWebhookJob job, AsyncServiceScope orgScope, CancellationToken ct)
     {
-        var followed = false;
         try
         {
             var files = orgScope.ServiceProvider.GetRequiredService<RepositoryFilesService>();
-            followed = await files.RefreshAfterPullRequestClosedAsync(repository, number, ct).ConfigureAwait(false);
+            await files.RefreshAfterPullRequestClosedAsync(repository, number, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Could not check {Job} again on the Repositories list.", Describe(job));
         }
 
-        // Anyone's pull request closing changes the open count (#1944). The workbench's
-        // own was read again whole just now, counts included.
-        if (!followed) await RecountAsync(job, orgScope, ct).ConfigureAwait(false);
+        // Anyone's pull request closing changes the open count (#1944). Counted even
+        // after the follow-up above, which may have stepped aside or failed: it is
+        // two calls.
+        await RecountAsync(job, orgScope, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -255,14 +255,38 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
     /// </summary>
     private async Task BuildThenCountAsync(GitHubPullRequestJob job, CancellationToken ct)
     {
-        await BuildPullRequestAsync(job, ct).ConfigureAwait(false);
-        if (!job.IsOpened) return;
+        try
+        {
+            await BuildPullRequestAsync(job, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Counted whether or not the build could start: the pull request is open either way.
+            if (job.IsOpened && !ct.IsCancellationRequested)
+            {
+                await CountOpenedAsync(job, ct).ConfigureAwait(false);
+            }
+        }
+    }
 
-        var resolved = await ResolveOrganizationAsync(job.InstallationId, ct).ConfigureAwait(false);
-        if (resolved is null) return;
-        using var orgScope = AmbientOrganizationScope.Enter(resolved.Value.Identity);
-        await using var scope = _services.CreateAsyncScope();
-        await RecountAsync(job, scope, ct).ConfigureAwait(false);
+    /// <summary>
+    /// Runs in the build's <c>finally</c>, so it never throws: a failure here must not
+    /// hide the build's own.
+    /// </summary>
+    private async Task CountOpenedAsync(GitHubPullRequestJob job, CancellationToken ct)
+    {
+        try
+        {
+            var resolved = await ResolveOrganizationAsync(job.InstallationId, ct).ConfigureAwait(false);
+            if (resolved is null) return;
+            using var orgScope = AmbientOrganizationScope.Enter(resolved.Value.Identity);
+            await using var scope = _services.CreateAsyncScope();
+            await RecountAsync(job, scope, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not count the pull requests after {Job}.", Describe(job));
+        }
     }
 
     /// <summary>

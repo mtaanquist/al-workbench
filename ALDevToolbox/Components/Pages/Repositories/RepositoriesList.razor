@@ -876,7 +876,8 @@
     {
         if (row.FullName is null || count is not { } value)
         {
-            <span class="u-muted" title="@(row.FullName is null ? "Not on GitHub" : "Not counted yet")">-</span>
+            <span class="u-muted" title="@(row.FullName is null ? "Not on GitHub" : "Not counted yet")" aria-hidden="true">-</span>
+            <span class="u-sr-only">@(row.FullName is null ? "Not on GitHub" : "Not counted yet")</span>
         }
         else
         {
