@@ -75,6 +75,94 @@ public class CircuitShutdownPauseTests
         asked.Should().BeFalse();
     }
 
+    [Fact]
+    public void One_failing_page_does_not_stop_the_others_being_asked_or_waited_for()
+    {
+        var lifetime = new FakeLifetime();
+        using var pause = new CircuitShutdownPause(lifetime, NullLogger<CircuitShutdownPause>.Instance, TimeSpan.FromSeconds(10));
+        var asked = false;
+        pause.Add("broken", ct =>
+        {
+            // A broken page still drops its connection when shutdown goes on.
+            _ = Task.Run(async () => { await Task.Delay(50); pause.Remove("broken"); });
+            throw new InvalidOperationException("gone");
+        });
+        pause.Add("fine", ct =>
+        {
+            asked = true;
+            _ = Task.Run(async () => { await Task.Delay(100); pause.Remove("fine"); });
+            return Task.FromResult(true);
+        });
+
+        lifetime.StopApplication();
+
+        asked.Should().BeTrue();
+        pause.OpenCount.Should().Be(0, "the wait is for the pages to disconnect, not for every request to succeed");
+    }
+
+    [Fact]
+    public async Task A_page_that_connects_while_shutdown_waits_is_asked_too()
+    {
+        var lifetime = new FakeLifetime();
+        using var pause = new CircuitShutdownPause(lifetime, NullLogger<CircuitShutdownPause>.Instance, TimeSpan.FromSeconds(10));
+        var lateAsked = new TaskCompletionSource();
+        pause.Add("first", ct =>
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(50);
+                pause.Add("late", _ => { lateAsked.TrySetResult(); pause.Remove("late"); return Task.FromResult(true); });
+                pause.Remove("first");
+            });
+            return Task.FromResult(true);
+        });
+
+        lifetime.StopApplication();
+
+        await lateAsked.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        pause.OpenCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void A_page_that_connects_after_stopping_began_is_asked_without_registering()
+    {
+        var lifetime = new FakeLifetime();
+        lifetime.StopApplication();
+        using var pause = new CircuitShutdownPause(lifetime, NullLogger<CircuitShutdownPause>.Instance, TimeSpan.FromSeconds(10));
+        var asked = false;
+
+        pause.Add("late", _ => { asked = true; return Task.FromResult(true); });
+
+        asked.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Pausing_finishes_before_callbacks_registered_earlier_run()
+    {
+        // SignalR closes every connection from its own ApplicationStopping
+        // callback, registered when the hub is mapped. The pause only works
+        // if it runs first, which relies on token callbacks running newest
+        // first and on registering at the first page.
+        var lifetime = new FakeLifetime();
+        using var pause = new CircuitShutdownPause(lifetime, NullLogger<CircuitShutdownPause>.Instance, TimeSpan.FromSeconds(10));
+        var order = new List<string>();
+        lifetime.ApplicationStopping.Register(() => { lock (order) order.Add("connections closed"); });
+        pause.Add("page", ct =>
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(50);
+                lock (order) order.Add("page paused");
+                pause.Remove("page");
+            });
+            return Task.FromResult(true);
+        });
+
+        lifetime.StopApplication();
+
+        order.Should().Equal("page paused", "connections closed");
+    }
+
     private sealed class FakeLifetime : IHostApplicationLifetime
     {
         private readonly CancellationTokenSource _stopping = new();

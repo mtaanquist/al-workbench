@@ -12,8 +12,10 @@ namespace ALDevToolbox.Services.Operations;
 /// A paused circuit hands its state to the browser, protected by the Data
 /// Protection key ring, and the browser resumes it against whichever process
 /// answers next. That works across a restart because the key ring is on the
-/// <c>app-keys</c> volume. Components that keep no persistent state simply
-/// initialise again, which is what a reload would have done.
+/// <c>app-keys</c> volume. Only state a component persists explicitly comes
+/// back; no interactive page here does, so in practice each page initialises
+/// again in place, which is what a reload would have done, without the
+/// reload.
 /// </para>
 /// <para>
 /// The pause has to run inside <see cref="IHostApplicationLifetime.ApplicationStopping"/>,
@@ -21,7 +23,8 @@ namespace ALDevToolbox.Services.Operations;
 /// own <c>ApplicationStopping</c> callback, and the host raises that token
 /// before it stops any service. Token callbacks run newest first, so this one
 /// is registered on the first circuit, after SignalR's own (a connection
-/// already exists by then), and it blocks until the pauses finish or
+/// already exists by then; SignalR registers when the hub is mapped at
+/// startup), and it blocks until the pages disconnect or
 /// <see cref="Budget"/> runs out. The budget stays well inside Docker's
 /// ten-second stop grace, which the rest of shutdown needs too.
 /// </para>
@@ -62,10 +65,31 @@ public sealed class CircuitShutdownPause : IDisposable
     internal void Add(string circuitId, Func<CancellationToken, Task<bool>> requestPause)
     {
         _circuits[circuitId] = requestPause;
-        if (_registration is not null) return;
+        EnsureRegistered();
+        // A page that connects while shutdown is waiting (another tab resuming
+        // too early, or a fresh load) is asked straight away; otherwise it
+        // would hold the wait for the whole budget and then lose its
+        // connection mid-page. PauseAll sets the flag before it takes its
+        // snapshot and this wrote the entry before reading it, so every
+        // circuit is asked by one or the other.
+        if (_stopping) RequestPause(circuitId, requestPause);
+    }
+
+    private void EnsureRegistered()
+    {
+        if (_registration is not null || _stopping) return;
         lock (_registrationLock)
         {
-            _registration ??= _lifetime.ApplicationStopping.Register(PauseAll);
+            if (_registration is not null || _stopping) return;
+            // Register would run PauseAll synchronously, on this circuit's own
+            // connection event, if stopping had already begun; that circuit
+            // could then never pause. Add asks it directly instead.
+            if (_lifetime.ApplicationStopping.IsCancellationRequested)
+            {
+                _stopping = true;
+                return;
+            }
+            _registration = _lifetime.ApplicationStopping.Register(PauseAll);
         }
     }
 
@@ -84,19 +108,31 @@ public sealed class CircuitShutdownPause : IDisposable
     internal void PauseAll()
     {
         _stopping = true;
-        var circuits = _circuits.Values.ToList();
+        var circuits = _circuits.ToList();
         if (circuits.Count == 0) return;
+        foreach (var (id, requestPause) in circuits) RequestPause(id, requestPause);
+        var finished = _allGone.Task.Wait(_budget);
+        _logger.LogInformation(
+            "Asked {Count} open pages to pause for shutdown; {Remaining} still connected when shutdown went on.",
+            circuits.Count, finished ? 0 : _circuits.Count);
+    }
+
+    /// <summary>
+    /// Sends one pause request without waiting for it. The wait is on the
+    /// disconnects, so one page whose request fails neither ends it early nor
+    /// stops the others from being asked.
+    /// </summary>
+    private void RequestPause(string circuitId, Func<CancellationToken, Task<bool>> requestPause)
+    {
         try
         {
-            var requests = circuits.Select(requestPause => requestPause(CancellationToken.None));
-            var finished = Task.WhenAll(Task.WhenAll(requests), _allGone.Task).Wait(_budget);
-            _logger.LogInformation(
-                "Asked {Count} open pages to pause for shutdown; {Remaining} still connected when shutdown went on.",
-                circuits.Count, finished ? 0 : _circuits.Count);
+            requestPause(CancellationToken.None).ContinueWith(
+                t => _logger.LogWarning(t.Exception, "Could not pause page {CircuitId} for shutdown; it will show the reconnect dialog.", circuitId),
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not pause the open pages for shutdown; they will show the reconnect dialog.");
+            _logger.LogWarning(ex, "Could not pause page {CircuitId} for shutdown; it will show the reconnect dialog.", circuitId);
         }
     }
 
