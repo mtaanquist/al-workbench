@@ -153,6 +153,12 @@ public sealed class GatewayPolicy
 
     public IReadOnlyList<PolicyMachine> Machines { get; }
 
+    /// <summary>
+    /// Whether the gateway reports its computer's processor, memory and disks (#1809):
+    /// <c>report_metrics</c> under <c>[gateway]</c>, on unless customer IT turned it off.
+    /// </summary>
+    public bool ReportMetrics { get; init; } = true;
+
     public EffectiveInstance? Find(TierRef tier) => Instances.FirstOrDefault(i => i.Tier.Equals(tier));
 
     /// <summary>The database whose publishing tier or restart group includes <paramref name="tier"/>; a tier belongs to at most one.</summary>
@@ -179,7 +185,7 @@ public sealed class GatewayPolicy
             ChangeSettings = [],
         }).ToList(),
         Databases,
-        Machines);
+        Machines) { ReportMetrics = ReportMetrics };
 
     public GatewayPolicyReport ToReport(string state, IReadOnlyList<string> problems) => new()
     {
@@ -188,5 +194,6 @@ public sealed class GatewayPolicy
         Instances = Instances.Select(i => i.ToReport()).ToList(),
         Databases = Databases.Select(d => d.ToReport()).ToList(),
         Machines = Machines.Select(m => m.ToReport()).ToList(),
+        ReportMetrics = ReportMetrics,
     };
 }

@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security.Principal;
 using ALWorkbench.Gateway.Core;
 using ALWorkbench.Gateway.Core.Inventory;
+using ALWorkbench.Gateway.Core.Metrics;
 using ALWorkbench.Gateway.Core.Licence;
 using ALWorkbench.Gateway.Core.Policy;
 using ALWorkbench.Gateway.Core.PowerShell;
@@ -97,7 +98,8 @@ internal sealed class GatewayWorker : BackgroundService
             _logger,
             new GatewayRunnerOptions(_folder.WorkFolder, Environment.MachineName, GatewayHttp.ProgramVersion),
             inventory: new GatewayInventory(new PowerShellInventoryReader(powerShell, locator, Environment.MachineName)),
-            recovery: new StoppedTierRecovery(restarts, runOnce, _logger));
+            recovery: new StoppedTierRecovery(restarts, runOnce, _logger),
+            metrics: new MetricsCollector(new WindowsMachineSampler(), policy, clock, Environment.MachineName, _logger));
         return await runner.RunAsync(stoppingToken).ConfigureAwait(false);
     }
 

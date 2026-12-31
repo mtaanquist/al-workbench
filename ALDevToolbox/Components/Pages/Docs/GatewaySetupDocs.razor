@@ -706,6 +706,27 @@ ALWorkbench.Gateway init</pre>
         tier on another computer that allows <code>inventory</code> as not read, saying why.
     </p>
 
+    <h3 id="gs-gateway">[gateway] - this computer</h3>
+    <p>
+        Optional. One <code>[gateway]</code> section for settings about the gateway's own computer
+        rather than a service tier.
+    </p>
+    <table>
+        <thead><tr><th scope="col">Setting</th><th scope="col">Means</th></tr></thead>
+        <tbody>
+            <tr>
+                <td><code>report_metrics</code></td>
+                <td>
+                    <code>true</code> (the default) or <code>false</code>. Whether the gateway sends
+                    how busy this computer is: processor, memory and free disk space, and the processor
+                    and memory of each service tier on this computer that the file lists. AL Workbench
+                    shows them on the gateway's page and each environment's page. Nothing else about
+                    the computer is sent. A change applies within a minute, with no restart.
+                </td>
+            </tr>
+        </tbody>
+    </table>
+
     <h3 id="gs-example-single">Example: one server</h3>
     <p>
         The gateway runs on CRONUS-BC01, which has a production tier and a test tier. Production
@@ -984,6 +1005,7 @@ ALWorkbench.Gateway uninstall</pre>
             <tr><td>1005</td><td>A result that had not reached AL Workbench before the gateway stopped was sent after it started.</td></tr>
             <tr><td>1006 to 1009</td><td>Reading the tiers: sent, could not be sent, one tier not taken, nothing read because the settings file is missing or broken.</td></tr>
             <tr><td>1010, 1011, 1012</td><td>Tiers left stopped when the gateway stopped: found, started again, could not be started again (start it by hand).</td></tr>
+            <tr><td>1013</td><td>Could not read this computer's processor, memory or disk use. Logged once; everything else keeps working.</td></tr>
             <tr><td>2000, 2001, 2002</td><td>Registered, waiting for approval, approved.</td></tr>
             <tr><td>2003, 2004</td><td>Cannot reach AL Workbench, reached it again.</td></tr>
             <tr><td>2005</td><td>AL Workbench refused the gateway: revoked, or this computer's clock is far off.</td></tr>
@@ -1014,6 +1036,7 @@ ALWorkbench.Gateway uninstall</pre>
         new("[[instance]]", "gs-instance", Sub: true),
         new("[[database]]", "gs-database", Sub: true),
         new("[[machine]]", "gs-machine", Sub: true),
+        new("[gateway]", "gs-gateway", Sub: true),
         new("Examples", "gs-example-single", Sub: true),
         new("Scripts", "gs-scripts", Sub: true),
         new("Who may change the files", "gs-rights"),

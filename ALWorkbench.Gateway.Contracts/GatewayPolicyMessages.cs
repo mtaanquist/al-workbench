@@ -63,6 +63,14 @@ public sealed record GatewayPolicyReport
     /// </summary>
     [JsonPropertyName("timeZone")]
     public string? TimeZone { get; init; }
+
+    /// <summary>
+    /// Whether the gateway sends readings of its computer's processor, memory and disks
+    /// (<c>report_metrics</c> under <c>[gateway]</c>, on unless customer IT turned it off;
+    /// #1809). Null from an older gateway.
+    /// </summary>
+    [JsonPropertyName("reportMetrics")]
+    public bool? ReportMetrics { get; init; }
 }
 
 /// <summary>The values of <see cref="GatewayPolicyReport.State"/>.</summary>
