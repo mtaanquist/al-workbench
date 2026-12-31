@@ -27,6 +27,7 @@ public static class OrganizationRegistration
         services.AddSingleton<ALDevToolbox.Services.Gateways.GatewayCommandSignal>();
         // The on-premises mirror the gateways report into (#1365).
         services.AddScoped<ALDevToolbox.Services.Gateways.GatewayInventoryService>();
+        services.AddScoped<ALDevToolbox.Services.Gateways.GatewayMetricsService>();
         services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesEnvironmentService>();
         // Licence uploads and imports on on-premises environments (#1369).
         services.AddScoped<ALDevToolbox.Services.Gateways.OnPremisesLicenceService>();

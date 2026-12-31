@@ -63,6 +63,14 @@ public sealed record GatewayPolicyReport
     /// </summary>
     [JsonPropertyName("timeZone")]
     public string? TimeZone { get; init; }
+
+    /// <summary>
+    /// Whether the gateway sends readings of its computer's processor, memory and disks
+    /// (<c>report_metrics</c> under <c>[gateway]</c>, on unless customer IT turned it off;
+    /// #1809). Null from an older gateway.
+    /// </summary>
+    [JsonPropertyName("reportMetrics")]
+    public bool? ReportMetrics { get; init; }
 }
 
 /// <summary>The values of <see cref="GatewayPolicyReport.State"/>.</summary>
@@ -137,6 +145,15 @@ public sealed record GatewayPolicyInstance
     /// </summary>
     [JsonPropertyName("allowForceSync")]
     public bool AllowForceSync { get; init; }
+
+    /// <summary>
+    /// The server settings AL Workbench may change on this tier (<c>change_settings</c>, #1796),
+    /// by Business Central's key; null or empty when none. Additive; an older gateway leaves
+    /// it out, which reads as none, so AL Workbench never offers a change an older gateway
+    /// could not carry out.
+    /// </summary>
+    [JsonPropertyName("changeSettings")]
+    public IReadOnlyList<string>? ChangeSettings { get; init; }
 
     /// <summary><c>tenant</c> or <c>global</c>: how apps are published.</summary>
     [JsonPropertyName("scope")]

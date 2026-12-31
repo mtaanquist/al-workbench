@@ -193,6 +193,10 @@ internal static class TenantTableCatalog
         "gateway_instance_apps",
         "gateway_instance_licences",
         "gateway_instance_licence_ranges",
+        // Readings of a gateway's computer (#1809): history of how busy it was, kept
+        // a week by the minute and 90 days by the hour, and its parent, gateways, is
+        // not restored either.
+        "gateway_metric_samples",
         "audit_log",
         // The record of past migrations (#1701): who moved which customer from
         // where, and into which repository. History, like the audit log, so a

@@ -94,6 +94,11 @@ allow = ["inventory", "publish", "unpublish", "restart", "service_control", "lic
 #   allow_force_sync
 #                   true to allow ForceSync, which can delete tables and fields
 #                   with their data. Leave it out (false) to allow only Add.
+#   change_settings the server settings AL Workbench may change, by name, for
+#                   example ["SqlCommandTimeout"]. Needs "server_settings" in
+#                   allow ("service_control" too, to restart with the change).
+#                   Settings holding passwords or keys cannot be listed. Leave
+#                   it out to allow no changes.
 #   scope           "tenant" (the default) publishes an app for one tenant only;
 #                   "global" publishes it for the whole server.
 #   powershell      "5.1" or "7" to choose the PowerShell for this tier. Leave it
@@ -205,3 +210,17 @@ licence_target = "NavDatabase"
 [[machine]]
 name = "CRONUS-BC02"
 method = "service-manager"
+
+
+# ---------------------------------------------------------------------------
+# This computer
+# ---------------------------------------------------------------------------
+#
+# The gateway sends how busy this computer is every minute: processor, memory,
+# free disk space, and the processor and memory of each service tier on this
+# computer that this file lists. AL Workbench shows it on the gateway's page and
+# each environment's page. Nothing else about the computer is sent. To turn it
+# off, remove the # from the two lines below.
+
+# [gateway]
+# report_metrics = false

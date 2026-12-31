@@ -14,7 +14,7 @@ using NpgsqlTypes;
 namespace ALDevToolbox.Data.Migrations;
 
 [DbContext(typeof(AppDbContext))]
-[Migration("20270521000000_AddAutoMergeSettings")]
+[Migration("20270522000000_AddAutoMergeSettings")]
 partial class AddAutoMergeSettings
 {
     /// <inheritdoc />
@@ -1179,6 +1179,75 @@ partial class AddAutoMergeSettings
                     .IsUnique();
 
                 b.ToTable("gateway_instance_tenants");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayMetricSample", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint")
+                    .HasColumnName("id");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<DateTime>("At")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("at");
+
+                b.Property<double>("CpuAverage")
+                    .HasColumnType("double precision")
+                    .HasColumnName("cpu_average");
+
+                b.Property<double>("CpuPeak")
+                    .HasColumnType("double precision")
+                    .HasColumnName("cpu_peak");
+
+                b.Property<string>("DrivesJson")
+                    .IsRequired()
+                    .HasColumnType("jsonb")
+                    .HasColumnName("drives_json");
+
+                b.Property<int>("GatewayId")
+                    .HasColumnType("integer")
+                    .HasColumnName("gateway_id");
+
+                b.Property<bool>("Hourly")
+                    .HasColumnType("boolean")
+                    .HasColumnName("hourly");
+
+                b.Property<long>("MemoryTotal")
+                    .HasColumnType("bigint")
+                    .HasColumnName("memory_total");
+
+                b.Property<long>("MemoryUsedAverage")
+                    .HasColumnType("bigint")
+                    .HasColumnName("memory_used_average");
+
+                b.Property<long>("MemoryUsedPeak")
+                    .HasColumnType("bigint")
+                    .HasColumnName("memory_used_peak");
+
+                b.Property<int>("OrganizationId")
+                    .HasColumnType("integer")
+                    .HasColumnName("organization_id");
+
+                b.Property<int>("Samples")
+                    .HasColumnType("integer")
+                    .HasColumnName("samples");
+
+                b.Property<string>("TiersJson")
+                    .IsRequired()
+                    .HasColumnType("jsonb")
+                    .HasColumnName("tiers_json");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OrganizationId");
+
+                b.HasIndex("GatewayId", "Hourly", "At")
+                    .IsUnique();
+
+                b.ToTable("gateway_metric_samples");
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayRegistrationCode", b =>
@@ -9092,6 +9161,23 @@ partial class AddAutoMergeSettings
                     .IsRequired();
 
                 b.Navigation("Instance");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayMetricSample", b =>
+            {
+                b.HasOne("ALDevToolbox.Domain.Entities.Gateway", "Gateway")
+                    .WithMany()
+                    .HasForeignKey("GatewayId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("ALDevToolbox.Domain.Entities.Organization", null)
+                    .WithMany()
+                    .HasForeignKey("OrganizationId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Gateway");
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.GatewayRegistrationCode", b =>

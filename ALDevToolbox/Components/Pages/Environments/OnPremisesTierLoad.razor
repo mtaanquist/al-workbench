@@ -1,0 +1,72 @@
+@using System.Globalization
+@using ALDevToolbox.Services.Gateways
+@using ALDevToolbox.Services.ObjectExplorer.Bc
+@inject IServiceScopeFactory ScopeFactory
+@inject ILogger<OnPremisesTierLoad> Log
+
+@*
+    How busy the service tier's own server process has been over the last day (#1809):
+    processor and memory, from the gateway's readings. On the on-premises environment's
+    Overview, under the service tier card. Named user: a BC consultant whose customer
+    says Business Central is slow, checking whether the service tier has been busy
+    before calling the customer's IT. Nothing is drawn when the gateway sends no
+    readings for it (turned off, or an older gateway): the card would only say "no data".
+*@
+
+@if (_points is { Count: > 0 })
+{
+    var running = _points.Where(p => p.Running).ToList();
+    var last = _points[^1];
+    <section class="card" aria-labelledby="onprem-load-title">
+        <div class="card__head"><h2 class="card__title" id="onprem-load-title">Service tier load, last 24 hours</h2></div>
+        <div class="card__body onprem-load">
+            <MetricChart Title="Processor"
+                         Points="@_points.Select(p => new MetricChartPoint(p.At, p.Running ? p.CpuAverage : null, p.CpuPeak, "stopped")).ToList()"
+                         From="@_from" To="@_to" Step="@TimeSpan.FromMinutes(1)" Max="100"
+                         Format="@(v => $"{v.ToString("0", CultureInfo.CurrentCulture)}%")"
+                         Latest="@(last.Running ? $"Now {last.CpuAverage.ToString("0", CultureInfo.CurrentCulture)}% of the server" : "Stopped now")" />
+            <MetricChart Title="Memory"
+                         Points="@_points.Select(p => new MetricChartPoint(p.At, p.Running ? p.MemoryAverage : null, p.MemoryPeak, "stopped")).ToList()"
+                         From="@_from" To="@_to" Step="@TimeSpan.FromMinutes(1)" Max="@MemoryMax(running)"
+                         Format="@(v => Size((long)v))"
+                         Latest="@(last.Running ? $"Now {Size(last.MemoryAverage)}" : "Stopped now")" />
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public int GatewayId { get; set; }
+    [Parameter, EditorRequired] public string Machine { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string Instance { get; set; } = string.Empty;
+
+    private List<GatewayTierPoint>? _points;
+    private DateTime _from;
+    private DateTime _to;
+
+    private static string Size(long bytes) => bytes <= 0 ? "0" : StorageDisplay.Size(bytes / 1024);
+
+    /// <summary>The top of the memory scale: the highest peak, rounded up to a whole gigabyte so the line never touches the top.</summary>
+    private static double MemoryMax(List<GatewayTierPoint> running)
+    {
+        const double gigabyte = 1024d * 1024 * 1024;
+        var peak = running.Count == 0 ? gigabyte : running.Max(p => p.MemoryPeak);
+        return Math.Max(1, Math.Ceiling(peak * 1.1 / gigabyte)) * gigabyte;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            // Own scope: the environment page reads through its own context at the same time.
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var metrics = scope.ServiceProvider.GetRequiredService<GatewayMetricsService>();
+            (_from, _to) = metrics.RangeOf(GatewayMetricRange.Day);
+            _points = await metrics.GetTierAsync(GatewayId, Machine, Instance, GatewayMetricRange.Day);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogWarning(ex, "Reading the load of {Machine}/{Instance} on gateway {GatewayId} failed.", Machine, Instance, GatewayId);
+            _points = null;
+        }
+    }
+}

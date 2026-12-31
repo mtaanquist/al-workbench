@@ -59,9 +59,9 @@ public sealed class GatewayEndpointTests : IDisposable
         return (await response.Content.ReadFromJsonAsync<GatewayRegistrationResponse>())!;
     }
 
-    private static HttpRequestMessage Heartbeat(System.Security.Cryptography.ECDsa key, int gatewayId, string? token = null)
+    private static HttpRequestMessage Heartbeat(System.Security.Cryptography.ECDsa key, int gatewayId, string? token = null, string? json = null)
     {
-        var (body, signed) = GatewayTestKit.SignedHeartbeat(key, gatewayId, DateTimeOffset.UtcNow, GatewayProtocol.AudienceFor(Origin));
+        var (body, signed) = GatewayTestKit.SignedHeartbeat(key, gatewayId, DateTimeOffset.UtcNow, GatewayProtocol.AudienceFor(Origin), json: json);
         var request = new HttpRequestMessage(HttpMethod.Post, GatewayProtocol.HeartbeatPath)
         {
             Content = new ByteArrayContent(body),
@@ -92,6 +92,38 @@ public sealed class GatewayEndpointTests : IDisposable
         var gateway = await ctx.Gateways.SingleAsync();
         gateway.LastSeenAt.Should().NotBeNull();
         gateway.ReportedVersion.Should().Be("1.0.1");
+    }
+
+    [Fact]
+    public async Task Machine_readings_are_stored_from_an_approved_gateway_only()
+    {
+        using var client = _factory.CreateClient();
+        using var key = GatewayTestKit.NewKey();
+        var registered = await RegisterAsync(client, key);
+        const string json = """
+            {"version":"1.0.1","machineName":"CRONUS-BC01","metrics":{"samples":4,"cpuAverage":12.5,"cpuPeak":40,
+             "memoryUsedAverage":4000,"memoryUsedPeak":5000,"memoryTotal":16000,
+             "drives":[{"name":"C:\\","free":100,"total":500}],"tiers":[]}}
+            """;
+
+        using (var pending = await client.SendAsync(Heartbeat(key, registered.GatewayId, json: json)))
+        {
+            pending.StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+        await using (var ctx = _db.NewContext())
+        {
+            (await ctx.GatewayMetricSamples.CountAsync()).Should().Be(0, "a pending gateway may be a key in the wrong hands");
+            await ctx.Gateways.Where(g => g.Id == registered.GatewayId)
+                .ExecuteUpdateAsync(s => s.SetProperty(g => g.State, GatewayState.Approved));
+        }
+
+        using var approved = await client.SendAsync(Heartbeat(key, registered.GatewayId, json: json));
+
+        approved.StatusCode.Should().Be(HttpStatusCode.OK, await approved.Content.ReadAsStringAsync());
+        await using var read = _db.NewContext();
+        var rows = await read.GatewayMetricSamples.AsNoTracking().ToListAsync();
+        rows.Should().HaveCount(2, "one minute row and one hour row");
+        rows.Should().OnlyContain(r => r.CpuAverage == 12.5 && r.Samples == 4);
     }
 
     [Fact]

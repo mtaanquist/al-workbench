@@ -310,6 +310,13 @@ public enum UpgradeActionKind
     StartServiceTier,
 
     /// <summary>
+    /// One server setting of an on-premises service tier was changed from the environment's
+    /// Server settings tab, and the tier restarted if asked (#1796). As
+    /// <see cref="RestartServiceTier"/>; the key, old and new value are in the command and the audit log.
+    /// </summary>
+    ChangeServerSetting,
+
+    /// <summary>
     /// A sandbox was given a production environment's database configuration for the
     /// period Microsoft sets (#1837). Recorded like <see cref="CopyEnvironment"/> - never
     /// booked, written already <c>Sent</c> - with Business Central's operation id in

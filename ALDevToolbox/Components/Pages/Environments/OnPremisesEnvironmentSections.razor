@@ -132,7 +132,7 @@ else if (ShowSettings)
                 </h2>
                 @if (Settings is { Shared: true, Settings.Count: > 0 })
                 {
-                    <p class="card__sub">Passwords and keys are hidden.</p>
+                    <p class="card__sub">Passwords and keys are hidden.@(SettingChanges is { CanManage: true, Changeable.Count: > 0 } ? " Only the settings the customer allows can be changed here." : "")</p>
                 }
             </div>
             @if (Settings is { Shared: true, Settings.Count: > 0 })
@@ -171,9 +171,19 @@ else if (ShowSettings)
         }
         else
         {
+            @if (SettingsUnavailable is { } settingsUnavailable)
+            {
+                <div class="card__body"><Alert Tone="AlertTone.Info"><span>@settingsUnavailable</span></Alert></div>
+            }
             <table class="data-table">
                 <thead>
-                    <tr><th scope="col">Setting</th><th scope="col">Value</th></tr>
+                    <tr>
+                        <th scope="col">Setting</th><th scope="col">Value</th>
+                        @if (CanChangeSettings)
+                        {
+                            <th scope="col"><span class="u-sr">Change</span></th>
+                        }
+                    </tr>
                 </thead>
                 <tbody>
                     @foreach (var setting in FilteredSettings)
@@ -194,6 +204,18 @@ else if (ShowSettings)
                                     @setting.Value
                                 }
                             </td>
+                            @if (CanChangeSettings)
+                            {
+                                <td class="onprem__setting-action">
+                                    @if (!setting.Withheld && SettingChanges!.Changeable.Contains(setting.Key))
+                                    {
+                                        <button type="button" class="btn btn--sm" disabled="@(SettingChanges.Unavailable is not null)"
+                                                aria-label="@($"Change {setting.Key}")" @onclick="() => OnChangeSetting.InvokeAsync(setting)">
+                                            Change...
+                                        </button>
+                                    }
+                                </td>
+                            }
                         </tr>
                     }
                 </tbody>
@@ -403,6 +425,11 @@ else if (!ShowApps)
         }
     </div>
 
+    @if (tier is not null)
+    {
+        <OnPremisesTierLoad GatewayId="@tier.GatewayId" Machine="@tier.Machine" Instance="@tier.InstanceName" />
+    }
+
     @* The licence: what the tier runs, the last upload, and the one action. An outline
        button - nothing on this page is the primary action. *@
     <div class="card">
@@ -589,6 +616,18 @@ else
 
     /// <summary>The tier's server settings; null while they are read.</summary>
     [Parameter] public ServerSettingsView? Settings { get; set; }
+
+    /// <summary>Which settings may be changed (#1796); null while read, or when none can be.</summary>
+    [Parameter] public ServerSettingChangeView? SettingChanges { get; set; }
+
+    /// <summary>Opens the change form for a setting.</summary>
+    [Parameter] public EventCallback<ServerSettingRow> OnChangeSetting { get; set; }
+
+    /// <summary>The person manages the Solution and the customer lets AL Workbench change at least one setting here.</summary>
+    private bool CanChangeSettings => SettingChanges is { CanManage: true, Changeable.Count: > 0 };
+
+    /// <summary>Why the changeable settings can't be changed right now, said once above the list.</summary>
+    private string? SettingsUnavailable => CanChangeSettings ? SettingChanges!.Unavailable : null;
 
     private string _settingsFilter = string.Empty;
 
