@@ -6,6 +6,7 @@
 @inject GitHubAppClient GitHubApi
 @inject GitHubAccessService GitHubAccess
 @inject GitHubRepositoryStandardsService Standards
+@inject WorkbenchPullRequestMergeService Merges
 @inject ILogger<AdminAdministrationRepositories> Log
 @using ALDevToolbox.Services
 @using ALDevToolbox.Services.GitHub
@@ -224,6 +225,24 @@
                         </div>
                     </SettingRow>
 
+                    @* The workbench's own pull requests, merged once its build of them
+                       passes (#1938). Saved with the page's Save changes. *@
+                    <SettingRow Name="Merge the workbench's pull requests automatically"
+                                Hint="Merged when every check passes, the repository's rules allow it, and there are no conflicts. Otherwise they stay open for review.">
+                        <div class="check-list">
+                            <label class="check @(_saving ? "is-disabled" : "")">
+                                <input type="checkbox" @bind="_mergeVersionUpdates" disabled="@_saving" />
+                                <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                <span>Business Central version updates</span>
+                            </label>
+                            <label class="check @(_saving ? "is-disabled" : "")">
+                                <input type="checkbox" @bind="_mergeWorkspaceFiles" disabled="@_saving" />
+                                <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                <span>Workspace file updates</span>
+                            </label>
+                        </div>
+                    </SettingRow>
+
                     @* Standards sit here rather than on a tab of their own for the
                        same reason the connection does: they are only meaningful
                        once a GitHub organisation is connected, and this is where
@@ -370,6 +389,8 @@
     private bool _allowAzureDevOps;
     /// <summary>What is actually stored, as opposed to what the checkbox currently shows. See <see cref="GitHubNeedsConnecting"/>.</summary>
     private bool _savedAllowGitHub;
+    private bool _mergeVersionUpdates;
+    private bool _mergeWorkspaceFiles;
 
     private GitHubConnectionStatus? _github;
     /// <summary>This admin's own GitHub account link - a precondition of connecting, not a detail of it.</summary>
@@ -419,6 +440,8 @@
         _github = await GitHub.GetStatusAsync();
         _myGitHub = await GitHubAccess.GetLinkStatusAsync();
         _standardsSummary = await Standards.GetSummaryAsync();
+        var merges = await Merges.GetSettingsAsync();
+        (_mergeVersionUpdates, _mergeWorkspaceFiles) = (merges.VersionUpdates, merges.WorkspaceFiles);
     }
 
     private async Task SaveAsync()
@@ -433,6 +456,11 @@
             if (_allowAzureDevOps) providers.Add(RepositoryProvider.AzureDevOps);
 
             await Providers.SaveAllowedProvidersAsync(providers);
+            // Only shown once GitHub is connected; otherwise what is stored stays as it is.
+            if (_github is { IsConnected: true })
+            {
+                await Merges.SaveSettingsAsync(new WorkbenchAutoMergeSettings(_mergeVersionUpdates, _mergeWorkspaceFiles));
+            }
             await ReloadAsync();
             // Saying only "Saved" here reads as "you are done", which is wrong
             // while GitHub is ticked and unconnected - the tick allows the host,

@@ -1014,6 +1014,7 @@ public sealed class DependencyDriftServiceTests : IDisposable
         api.Credentials.Where(c => c.Call.Contains("/pulls")).Should().OnlyContain(c => c.Token == "ghu_access");
         await using var read = _db.NewContext();
         (await read.GitHubUpdatePullRequests.SingleAsync()).IsAutomatic.Should().BeTrue();
+        (await read.GitHubWorkbenchBranchHeads.SingleAsync()).Trusted.Should().BeTrue("the workbench made the branch itself (#1938)");
     }
 
     [Fact]

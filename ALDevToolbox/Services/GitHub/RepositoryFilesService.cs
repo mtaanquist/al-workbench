@@ -878,6 +878,10 @@ public sealed class RepositoryFilesService
                 baseBranch: repo.DefaultBranch,
                 body: Body(written),
                 ct);
+            // So the workbench can later tell its own commit from anybody else's (#1938).
+            await WorkbenchPullRequestMergeService.RecordPushAsync(
+                _db, RequireOrganizationId(), repo.FullName, branch, created.Number, parent, commit,
+                fromDefaultBranch: true, _clock.GetUtcNow().UtcDateTime, ct);
             return new WorkspaceFilesPullRequest(created, true, written.Count, null);
         }
 
@@ -885,6 +889,9 @@ public sealed class RepositoryFilesService
         {
             throw Refuse($"Branch {branch} on '{repo.FullName}' moved on while this was being prepared, so nothing was committed. Try again.");
         }
+        await WorkbenchPullRequestMergeService.RecordPushAsync(
+            _db, RequireOrganizationId(), repo.FullName, branch, open.Number, parent, commit,
+            fromDefaultBranch: false, _clock.GetUtcNow().UtcDateTime, ct);
         return new WorkspaceFilesPullRequest(open, false, written.Count, null);
     }
 

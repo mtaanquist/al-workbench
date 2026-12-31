@@ -191,6 +191,7 @@ public sealed class RepositoryRenameService
             await _db.GitHubRepositoryDrift.Where(r => r.Repository.ToLower() == newKey).ExecuteDeleteAsync(ct);
             await _db.GitHubRepositoryFileChecks.Where(r => r.Repository.ToLower() == newKey).ExecuteDeleteAsync(ct);
             await _db.GitHubUpdatePullRequests.Where(r => r.Repository.ToLower() == newKey).ExecuteDeleteAsync(ct);
+            await _db.GitHubWorkbenchBranchHeads.Where(r => r.Repository == newKey).ExecuteDeleteAsync(ct);
             await _db.TranslationMemorySources.Where(r => r.Repository.ToLower() == newKey).ExecuteDeleteAsync(ct);
             await _db.GitHubRepositoryCandidates.Where(r => r.FullName.ToLower() == newKey).ExecuteDeleteAsync(ct);
         }
@@ -205,6 +206,8 @@ public sealed class RepositoryRenameService
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.Repository, r => r.Repository == oldKey ? newKey : newFullName), ct);
         await _db.GitHubUpdatePullRequests.Where(r => r.Repository.ToLower() == oldKey)
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.Repository, r => r.Repository == oldKey ? newKey : newFullName), ct);
+        await _db.GitHubWorkbenchBranchHeads.Where(r => r.Repository == oldKey)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.Repository, newKey), ct);
         await _db.TranslationMemorySources.Where(r => r.Repository.ToLower() == oldKey)
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.Repository, r => r.Repository == oldKey ? newKey : newFullName), ct);
         // The organisation's repository list: matched against the solutions by address,

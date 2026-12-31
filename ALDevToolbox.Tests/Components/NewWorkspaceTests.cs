@@ -842,7 +842,11 @@ public sealed class NewWorkspaceTests : IDisposable
 
         toggle.Click();
 
-        cut.Find(".preview__toggle").GetAttribute("aria-expanded").Should().Be("true");
-        cut.FindAll(".tree__row").Should().NotBeEmpty();
+        // The click re-renders asynchronously; wait rather than read the next frame at once.
+        cut.WaitForAssertion(() =>
+        {
+            cut.Find(".preview__toggle").GetAttribute("aria-expanded").Should().Be("true");
+            cut.FindAll(".tree__row").Should().NotBeEmpty();
+        });
     }
 }

@@ -105,11 +105,12 @@ mv "$MIGRATIONS_DIR/$NEW_ID.Designer.cs" "$MIGRATIONS_DIR/${STAMP}_${NAME}.Desig
 sed -i "s/Migration(\"$NEW_ID\")/Migration(\"${STAMP}_${NAME}\")/" "$MIGRATIONS_DIR/${STAMP}_${NAME}.Designer.cs"
 grep -q "Migration(\"${STAMP}_${NAME}\")" "$MIGRATIONS_DIR/${STAMP}_${NAME}.Designer.cs" \
     || die "failed to rewrite the [Migration] id in ${STAMP}_${NAME}.Designer.cs"
-# EF 11 also records the id in the snapshot, and names the class after it
-# (_<id>); the class keeps the bare name, like every migration before it.
+# EF 11 records the latest id in the snapshot, and names the Designer's class after
+# the generated id; both have to follow the re-stamp.
 sed -i "s/LastMigrationId => \"$NEW_ID\"/LastMigrationId => \"${STAMP}_${NAME}\"/" "$SNAPSHOT"
-sed -i "s/partial class _${NEW_ID}\b/partial class ${NAME}/" \
-    "$MIGRATIONS_DIR/${STAMP}_${NAME}.cs" "$MIGRATIONS_DIR/${STAMP}_${NAME}.Designer.cs"
+sed -i "s/partial class _${NEW_ID}\b/partial class ${NAME}/" "$MIGRATIONS_DIR/${STAMP}_${NAME}.Designer.cs" "$MIGRATIONS_DIR/${STAMP}_${NAME}.cs"
+grep -q "LastMigrationId => \"${STAMP}_${NAME}\"" "$SNAPSHOT" \
+    || die "failed to rewrite LastMigrationId in $SNAPSHOT"
 
 echo "  5/5 checking the model matches the snapshot"
 dotnet ef migrations has-pending-model-changes --project "$PROJECT" --startup-project "$PROJECT"

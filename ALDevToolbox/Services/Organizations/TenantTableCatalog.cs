@@ -137,6 +137,11 @@ internal static class TenantTableCatalog
         // open again every update pull request somebody had closed. Its only
         // parent is organizations.
         "github_update_pull_requests",
+        // The commit the workbench last pushed to each of its own pull-request
+        // branches (#1938). Restorable content: without it a restored organisation's
+        // open pull requests would no longer be merged automatically. Its only parent
+        // is organizations.
+        "github_workbench_branch_heads",
         // Which repository file each learned pair last came from, and the
         // version of it already read. Restorable content: without it a restored
         // organisation would re-read every translation file once, which costs

@@ -259,6 +259,30 @@ public sealed class AdminRepositoryStandardsTests : IDisposable
             after.Markup.Should().Contain("Every new repository gets 1 file and your branch rules."));
     }
 
+    [Fact]
+    public async Task The_repositories_tab_offers_merging_the_workbenchs_pull_requests_and_saves_it()
+    {
+        // #1938: off by default, one switch per kind, saved with the page.
+        await ConnectGitHubAsync();
+
+        var cut = _ctx.Render<AdminAdministrationRepositories>();
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Merge the workbench's pull requests"));
+        var boxes = cut.FindAll(".check input[type=checkbox]")
+            .Where(b => b.ParentElement!.TextContent.Contains("updates")).ToList();
+        boxes.Should().HaveCount(2);
+        boxes.Should().OnlyContain(b => !b.HasAttribute("checked"));
+
+        cut.FindAll(".check input[type=checkbox]")
+            .Single(b => b.ParentElement!.TextContent.Contains("Workspace file updates")).Change(true);
+        cut.FindAll("button").Single(b => b.TextContent.Contains("Save changes")).Click();
+
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Saved"));
+        await using var ctx = _db.NewContext();
+        var row = await ctx.OrganizationSettings.AsNoTracking().SingleAsync(s => s.OrganizationId == TestDb.DefaultOrgId);
+        row.AutoMergeWorkspaceFiles.Should().BeTrue();
+        row.AutoMergeVersionUpdates.Should().BeFalse();
+    }
+
     /// <summary>The connection the standards row only appears alongside.</summary>
     private async Task ConnectGitHubAsync()
     {
