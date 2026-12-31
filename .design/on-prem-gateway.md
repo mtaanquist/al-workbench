@@ -1890,7 +1890,8 @@ secret can never be listed (the parser refuses it, and its value is never sent t
 begin with).
 
 **The dialog** (`ServerSettingChangeDialog`) shows the value as the gateway last read it and asks
-for the new one: one line, at most 1,000 characters, never something that reads as a secret
+for the new one: one line with no space at either end (the inventory trims what it reads), shorter
+than 1,000 characters (so it can be shown whole and changed again), never something that reads as a secret
 (`GatewayServerSettingParameters.Problem`, which the app, the policy check and the verb all apply).
 **Restart the service tier afterwards** is off by default: the change is written to the tier's
 configuration (`Set-NAVServerConfiguration -ApplyTo ConfigFile`) and takes effect at its next
@@ -1903,7 +1904,17 @@ write that half applied would be harder to explain than "takes effect after a re
 **Changed since read.** The command carries the value the person saw (`expected`). AL Workbench
 refuses when the tier has been read with another value since the dialog opened; the gateway reads
 the key again just before writing and changes nothing when it differs, saying so. Either way the
-person is told to look again, never that it was changed.
+person is told to look again, never that it was changed. The key must be spelled as the tier spells
+it: the app sends the inventory's spelling, and the gateway writes only an exact match, so its own
+secret check judges the real name rather than one typed in another case.
+
+**Secrets on the way back.** The gateway withholds a before or after value that reads as a secret
+(the tier's value may have changed to one since it was read), and refuses to pass on an error
+message that does; the history checks again on arrival and takes the key from the command it sent,
+not from the gateway's answer.
+
+**Shared tiers.** A change without a restart is not held to `shared_restart`: it changes nothing
+until the tier next restarts, and that restart is the one the rule governs.
 
 **The command** is `change-server-setting`, one key on one tier, through the same lock, history
 line and audit row as the tier actions (`OnPremisesTierActionService.SendCommandAsync`). The audit
@@ -1924,6 +1935,8 @@ history tools list the changes with the other service tier actions.
   current versions, and what it says for a value of the wrong type (a number for a timespan).
 - That a value the inventory read back after the change matches what was written, for settings
   Business Central normalises (true/True, timespans).
+- That `-KeyValue ''` clears a setting, or whether the cmdlet refuses an empty string; if it refuses,
+  `Problem` should refuse an empty value with a plain message.
 
 ## MCP parity
 

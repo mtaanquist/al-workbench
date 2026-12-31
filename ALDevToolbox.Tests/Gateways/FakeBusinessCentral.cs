@@ -157,11 +157,17 @@ internal sealed class FakeBusinessCentral : IProcessRunner
             var key = parameters["key"]!.GetValue<string>();
             var expected = parameters["expected"]!.GetValue<string>();
             var value = parameters["value"]!.GetValue<string>();
+            // As the script: the key spelled as the tier spells it, the value compared trimmed.
             if (!Settings.TryGetValue(key, out var before))
             {
-                output = [new JsonObject { ["ok"] = false, ["found"] = false, ["error"] = $"The service tier has no setting called {key}." }];
+                var other = Settings.Keys.LastOrDefault(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+                output = [new JsonObject
+                {
+                    ["ok"] = false, ["found"] = false,
+                    ["error"] = other is null ? $"The service tier has no setting called {key}." : $"The service tier spells this setting {other}, not {key}.",
+                }];
             }
-            else if (before != expected)
+            else if (before.Trim() != expected)
             {
                 output = [new JsonObject { ["ok"] = false, ["found"] = true, ["conflict"] = true, ["before"] = before }];
             }
@@ -173,7 +179,7 @@ internal sealed class FakeBusinessCentral : IProcessRunner
             {
                 Settings[key] = value;
                 Timeline.Add($"set {key} {value}");
-                output = [new JsonObject { ["ok"] = true, ["found"] = true, ["before"] = before, ["after"] = value }];
+                output = [new JsonObject { ["ok"] = true, ["found"] = true, ["before"] = before, ["after"] = ReadBack ?? value }];
             }
         }
         else
@@ -452,6 +458,9 @@ internal sealed class FakeBusinessCentral : IProcessRunner
 
     /// <summary>The tier's server settings, by key, for <c>change-server-setting</c> (#1796).</summary>
     public Dictionary<string, string> Settings { get; } = new() { ["SqlCommandTimeout"] = "00:30:00" };
+
+    /// <summary>What the change script reads back after writing, when not the value written.</summary>
+    public string? ReadBack { get; set; }
 
     /// <summary>Makes <c>Set-NAVServerConfiguration</c> fail with this error.</summary>
     public string? SettingError { get; set; }

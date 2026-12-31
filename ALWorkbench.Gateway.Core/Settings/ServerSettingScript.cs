@@ -44,18 +44,23 @@ public static class ServerSettingScript
             return $text
         }
 
-        # As the inventory reads them: from the XML where this version has -AsXml, else the list.
+        # As the inventory reads them: from the XML where this version has -AsXml, else the
+        # list. The last entry wins, as in the inventory. The key must be spelled as the tier
+        # spells it, so the secret check on the gateway's side judges the real name.
         $asXml = $false
-        function Read-Setting {
-            $entries = if ($asXml) {
+        function Read-Entries {
+            if ($asXml) {
                 @((Get-NAVServerConfiguration -ServerInstance $instance -AsXml -ErrorAction Stop).configuration.appSettings.add)
             } else {
                 @(Get-NAVServerConfiguration -ServerInstance $instance -ErrorAction Stop)
             }
-            foreach ($entry in $entries) {
-                if ($null -ne $entry -and [string]$entry.key -eq $key) { return [string]$entry.value }
+        }
+        function Read-Setting {
+            $found = $null
+            foreach ($entry in Read-Entries) {
+                if ($null -ne $entry -and [string]$entry.key -ceq $key) { $found = [string]$entry.value }
             }
-            return $null
+            return $found
         }
 
         $result = [ordered]@{ ok = $false; found = $false; conflict = $false; before = $null; after = $null; error = $null }
@@ -67,10 +72,15 @@ public static class ServerSettingScript
             }
             $asXml = (Get-Command -Name 'Get-NAVServerConfiguration').Parameters.ContainsKey('AsXml')
             $before = Read-Setting
-            if ($null -eq $before) { throw ('The service tier has no setting called ' + $key + '.') }
+            if ($null -eq $before) {
+                $other = @(Read-Entries | Where-Object { $null -ne $_ -and [string]$_.key -eq $key } | Select-Object -Last 1)
+                if ($other.Count -gt 0) { throw ('The service tier spells this setting ' + [string]$other[0].key + ', not ' + $key + '.') }
+                throw ('The service tier has no setting called ' + $key + '.')
+            }
             $result.found = $true
             $result.before = $before
-            if ($before -cne $expected) {
+            # Trimmed, as the inventory trims what AL Workbench was shown.
+            if ($before.Trim() -cne $expected) {
                 $result.conflict = $true
             } else {
                 $set = Get-Command -Name 'Set-NAVServerConfiguration'
@@ -78,8 +88,9 @@ public static class ServerSettingScript
                 if ($set.Parameters.ContainsKey('ApplyTo')) { $arguments['ApplyTo'] = 'ConfigFile' }
                 Write-GatewayLog ('Set-NAVServerConfiguration, setting ' + $key + '.')
                 Set-NAVServerConfiguration @arguments -ErrorAction Stop | Out-Null
-                $result.after = Read-Setting
+                # Written: from here a failure to read it back does not undo that.
                 $result.ok = $true
+                try { $result.after = Read-Setting } catch { $result.error = 'Changed, but reading it back failed: ' + (Get-Reason $_) }
             }
         } catch {
             $result.error = Get-Reason $_

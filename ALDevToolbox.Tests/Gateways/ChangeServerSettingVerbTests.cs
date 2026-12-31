@@ -158,4 +158,63 @@ public sealed class ChangeServerSettingVerbTests
         outcome.FailureMessage.Should().StartWith("CRONUS-BC02 / BC250 is on another computer.");
         _server.Runs.Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task A_key_spelled_in_another_case_is_refused_and_names_the_tier_spelling()
+    {
+        var outcome = await ChangeAsync(key: "sqlcommandtimeout");
+
+        outcome.Succeeded.Should().BeFalse();
+        outcome.FailureMessage.Should().Contain("spells this setting SqlCommandTimeout");
+        _server.Timeline.Should().BeEmpty("nothing is written for a key the tier spells otherwise");
+    }
+
+    [Fact]
+    public async Task A_value_that_moved_to_a_secret_is_withheld_from_the_conflict_answer()
+    {
+        _server.Settings["SqlCommandTimeout"] = "Server=sql;Password=hunter2";
+
+        var outcome = await ChangeAsync();
+
+        outcome.Succeeded.Should().BeFalse();
+        var result = Result(outcome);
+        result.Conflict.Should().BeTrue();
+        result.Before.Should().BeNull("a value that reads as a secret never leaves the customer's server");
+        outcome.Result!.ToJsonString().Should().NotContain("hunter2");
+    }
+
+    [Fact]
+    public async Task A_value_stored_with_spaces_around_it_matches_what_AL_Workbench_showed()
+    {
+        _server.Settings["SqlCommandTimeout"] = "00:30:00 ";
+
+        var outcome = await ChangeAsync();
+
+        outcome.Succeeded.Should().BeTrue(outcome.FailureMessage);
+        Result(outcome).Before.Should().Be("00:30:00");
+    }
+
+    [Fact]
+    public async Task The_answer_carries_the_value_read_back_not_the_one_asked_for()
+    {
+        _server.ReadBack = "1:00:00";
+
+        var outcome = await ChangeAsync();
+
+        Result(outcome).After.Should().Be("1:00:00");
+    }
+
+    [Theory]
+    [InlineData(" 01:00:00", "must not start or end with a space")]
+    [InlineData("01:00:00 ", "must not start or end with a space")]
+    public void A_value_with_a_space_at_either_end_is_refused(string value, string expected) =>
+        GatewayServerSettingParameters.Problem("SqlCommandTimeout", value).Should().Contain(expected);
+
+    [Fact]
+    public void A_value_as_long_as_the_inventory_cap_is_refused_so_it_can_be_changed_again()
+    {
+        var max = GatewayServerSettingParameters.MaxValueChars;
+        GatewayServerSettingParameters.Problem("SqlCommandTimeout", new string('1', max - 1)).Should().BeNull();
+        GatewayServerSettingParameters.Problem("SqlCommandTimeout", new string('1', max)).Should().Contain("shorter than");
+    }
 }

@@ -37,7 +37,7 @@
             </dl>
             <div class="field">
                 <label class="field__label" for="setting-new-value">New value</label>
-                <input id="setting-new-value" class="input" maxlength="@GatewayServerSettingParameters.MaxValueChars"
+                <input id="setting-new-value" class="input" maxlength="@(GatewayServerSettingParameters.MaxValueChars - 1)"
                        autocomplete="off" spellcheck="false" @bind="_value" @bind:event="oninput" />
                 @if (ValueProblem is { } problem)
                 {

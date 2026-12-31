@@ -2676,6 +2676,8 @@
         _activity = await Read(ct => UpgradeActions.ListEnvironmentActivityAsync(Row.ProjectId, Id, ct));
         await LoadTierActionsAsync();
         await LoadSettingChangesAsync();
+        // The value as last read, so a refusal for a value that moved shows the new one.
+        _serverSettings = await Read(ct => Fleet.GetServerSettingsAsync(Id, ct)) ?? _serverSettings;
     }
 
     // ── Booking a restart for later (#1788) ──────────────────────────────

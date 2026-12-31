@@ -88,7 +88,7 @@ public sealed class ChangeServerSettingVerb : ICommandExecutor
                 new GatewayServerSettingResult { Key = setting.Key }.ToJson());
         }
         var entry = ran.Succeeded ? ran.Output.OfType<JsonObject>().FirstOrDefault() : null;
-        var before = Text(entry?["before"]);
+        var before = Shown(setting.Key, Text(entry?["before"]));
         if (entry is null || entry["ok"]?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
         {
             return GatewayCommandOutcome.Failure(
@@ -108,13 +108,16 @@ public sealed class ChangeServerSettingVerb : ICommandExecutor
         if (entry["ok"]!.GetValueKind() != JsonValueKind.True)
         {
             var why = Text(entry["error"]) ?? "Business Central gave no reason.";
+            // Its message can quote the configuration; never one that carries a credential.
+            if (GatewayServerSettingSecrets.IsSecret("Message", why)) why = "Its message is not shown because it looked like it held a password or a key.";
             context.Progress($"FAILED Business Central did not change {setting.Key}: {why}");
             return GatewayCommandOutcome.Failure(
                 $"Business Central did not change {setting.Key}: {why} Nothing was restarted.",
                 new GatewayServerSettingResult { Key = setting.Key, Before = before }.ToJson());
         }
-        var after = Text(entry["after"]);
+        var after = Shown(setting.Key, Text(entry["after"]));
         context.Progress($"Changed {setting.Key} on {tier.Tier}.");
+        if (Text(entry["error"]) is { } readBack) context.Progress(readBack);
 
         // 2. Restart, under the settings as they are now, so a file changed in between
         // (change hours, a tier taken out, read-only) stops it as it would stop a new command.
@@ -162,6 +165,18 @@ public sealed class ChangeServerSettingVerb : ICommandExecutor
         if (context.RefreshInventory is null || ct.IsCancellationRequested) return;
         var problem = await context.RefreshInventory(tier, ct).ConfigureAwait(false);
         if (problem is not null) context.Progress($"Could not read {tier} again: {problem} It is read again within 15 minutes.");
+    }
+
+    /// <summary>
+    /// A value as it may leave the customer's server: null when it looks like a secret (the
+    /// tier's value may have been changed to one since it was read), and cut as the inventory
+    /// cuts it.
+    /// </summary>
+    private static string? Shown(string key, string? value)
+    {
+        if (value is null || GatewayServerSettingSecrets.IsSecret(key, value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length > GatewayServerSettingParameters.MaxValueChars ? trimmed[..GatewayServerSettingParameters.MaxValueChars] : trimmed;
     }
 
     private static string? Text(JsonNode? node) =>

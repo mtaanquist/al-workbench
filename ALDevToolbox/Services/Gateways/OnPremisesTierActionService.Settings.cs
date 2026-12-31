@@ -106,7 +106,9 @@ public sealed partial class OnPremisesTierActionService
                 ["environment"] = $"The gateway has not reported {key} for {facts.TierName}, so its value is not known. Wait for its next reading, then try again.",
             });
         }
-        if (stored.Withheld)
+        // Spelled as the tier spells it: the gateway writes only an exact match.
+        key = stored.Key;
+        if (stored.Withheld || GatewayServerSettingSecrets.IsSecret(key))
         {
             throw new PlanValidationException(new Dictionary<string, string> { ["value"] = $"{key} holds a secret, and AL Workbench never changes secrets." });
         }
@@ -219,7 +221,7 @@ public sealed partial class OnPremisesTierActionService
         try
         {
             return JsonSerializer.Deserialize<List<GatewayServerSetting>>(json)?
-                .FirstOrDefault(s => s is not null && string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));
+                .LastOrDefault(s => s is not null && string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));
         }
         catch (JsonException)
         {

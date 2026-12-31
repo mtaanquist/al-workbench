@@ -110,7 +110,7 @@ public sealed record GatewayServerSettingParameters
     /// <summary>
     /// Why <paramref name="value"/> cannot be set on <paramref name="key"/>, or null. Both
     /// sides apply it: a key is letters and digits only (Business Central's keys are
-    /// PascalCase words), a value is one line, and neither may hold a secret.
+    /// PascalCase words), a value is one line with no space at either end, and neither may hold a secret.
     /// </summary>
     public static string? Problem(string key, string value)
     {
@@ -121,13 +121,19 @@ public sealed record GatewayServerSettingParameters
         {
             return $"'{Cap(trimmed)}' is not the name of a server setting.";
         }
-        if (value.Length > MaxValueChars)
+        // Shorter than the inventory's cap, so a value set here can be shown whole and changed again.
+        if (value.Length >= MaxValueChars)
         {
-            return $"The value is longer than {MaxValueChars} characters.";
+            return $"The value must be shorter than {MaxValueChars} characters.";
         }
         if (value.Any(char.IsControl))
         {
             return "The value must be one line of text.";
+        }
+        // The inventory trims what it reads, so such a value would never match what is shown.
+        if (value.Length > 0 && (char.IsWhiteSpace(value[0]) || char.IsWhiteSpace(value[^1])))
+        {
+            return "The value must not start or end with a space.";
         }
         if (GatewayServerSettingSecrets.IsSecret(trimmed))
         {

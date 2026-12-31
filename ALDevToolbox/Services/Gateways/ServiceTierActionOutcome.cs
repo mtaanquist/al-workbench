@@ -120,7 +120,7 @@ public static class ServiceTierActionOutcome
             GatewayCommandStatus.Running =>
                 row with { Status = UpgradeActionStatus.Pending, TierName = tier, TierProgress = ServiceTierProgress.Running, Outcome = null },
             GatewayCommandStatus.Succeeded =>
-                row with { Status = UpgradeActionStatus.Sent, TierName = tier, TierProgress = null, SentAt = sent, Outcome = Done(row.Kind, tier, command.ResultJson) },
+                row with { Status = UpgradeActionStatus.Sent, TierName = tier, TierProgress = null, SentAt = sent, Outcome = Done(row.Kind, tier, command.ResultJson, command.ParametersJson) },
             GatewayCommandStatus.Expired =>
                 row with
                 {
@@ -135,7 +135,7 @@ public static class ServiceTierActionOutcome
     /// What the result adds to the headline ("Restarted X"), or null when it adds nothing:
     /// the tiers a group restart reached, or a tier that was already as asked.
     /// </summary>
-    private static string? Done(UpgradeActionKind kind, string? tier, string? resultJson)
+    private static string? Done(UpgradeActionKind kind, string? tier, string? resultJson, string? parametersJson = null)
     {
         var name = tier ?? "The service tier";
         if (kind == UpgradeActionKind.RestartServiceTiers)
@@ -147,10 +147,12 @@ public static class ServiceTierActionOutcome
         }
         if (kind == UpgradeActionKind.ChangeServerSetting)
         {
+            // The key comes from the command AL Workbench sent, not the gateway's answer, and
+            // each value is checked for a secret again on arrival, as the inventory is.
             var change = GatewayServerSettingResult.FromJson(Parse(resultJson));
-            if (change is null) return null;
+            if (change is null || SettingOf(parametersJson) is not { } key) return null;
             var restarted = change.Restart is { Done: true } ? " The service tier was restarted, so the change is in effect." : change.Restart is null ? " It takes effect when the service tier restarts." : null;
-            return $"{change.Key}: {Value(change.Before)} to {Value(change.After)}.{restarted}";
+            return $"{key}: {Value(key, change.Before)} to {Value(key, change.After)}.{restarted}";
         }
         var result = GatewayServiceTierResult.FromJson(Parse(resultJson));
         var before = result?.Before;
@@ -185,7 +187,11 @@ public static class ServiceTierActionOutcome
             : GatewayStepText.Cap(failure, 1_000)!;
     }
 
-    private static string Value(string? value) => string.IsNullOrEmpty(value) ? "empty" : $"'{GatewayStepText.Cap(value, 200)}'";
+    private static string Value(string key, string? value) =>
+        value is null ? "not known"
+        : GatewayServerSettingSecrets.IsSecret(key, value) ? "a value that is not shown"
+        : value.Length == 0 ? "empty"
+        : $"'{GatewayStepText.Cap(value, 200)}'";
 
     private static string Count(int tiers) => tiers == 1 ? "1 service tier" : $"{tiers} service tiers";
 

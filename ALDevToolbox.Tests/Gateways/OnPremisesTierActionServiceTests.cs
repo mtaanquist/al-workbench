@@ -330,6 +330,34 @@ public sealed class OnPremisesTierActionServiceTests : IDisposable
         row.Outcome.Should().Be("SqlCommandTimeout: '00:30:00' to '01:00:00'. It takes effect when the service tier restarts.");
     }
 
+    [Fact]
+    public async Task A_key_typed_in_another_case_is_sent_as_the_tier_spells_it()
+    {
+        await SetUpSettingsAsync();
+
+        await ChangeAsync(key: "sqlcommandtimeout");
+
+        await using var ctx = _db.NewContext();
+        var command = await ctx.GatewayCommands.AsNoTracking().SingleAsync();
+        GatewayServerSettingParameters.From(JsonNode.Parse(command.ParametersJson)!.AsObject(), out _)!.Key.Should().Be("SqlCommandTimeout");
+    }
+
+    [Fact]
+    public async Task The_history_never_shows_a_value_that_reads_as_a_secret_and_names_the_key_it_sent()
+    {
+        await SetUpSettingsAsync();
+        await ChangeAsync();
+        await FinishCommandAsync(GatewayCommandStatus.Succeeded, null,
+            new GatewayServerSettingResult { Key = "SomethingElse", Before = "00:30:00", After = "Server=sql;Password=hunter2", Changed = true }.ToJson());
+
+        await using var ctx = _db.NewContext();
+        var row = (await new UpgradeActionService(ctx, _db.OrgContext, new ProjectAccess(ctx, _db.OrgContext), null!, _clock,
+                NullLogger<UpgradeActionService>.Instance)
+            .ListEnvironmentActivityAsync(_projectId, _environmentId)).Single();
+        row.Outcome.Should().StartWith("SqlCommandTimeout: '00:30:00' to a value that is not shown.");
+        row.Outcome.Should().NotContain("hunter2");
+    }
+
     // ---------------------------------------------------------------- shared_restart
 
     [Fact]
