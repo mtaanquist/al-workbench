@@ -3,6 +3,7 @@ using AwesomeAssertions;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Hosting;
 using ALDevToolbox.Services.Operations;
 
 namespace ALDevToolbox.Tests.SiteAdmin;
@@ -41,10 +42,27 @@ public sealed class HealthCheckTests
     }
 
     [Fact]
+    public async Task StartupReadinessHealthCheck_goes_unhealthy_once_shutdown_begins()
+    {
+        // #1936: a page paused for a deploy polls /readyz before it resumes;
+        // green from the dying process would resume it onto that process.
+        var state = new StartupReadinessState();
+        state.MarkReady();
+        var lifetime = new FakeLifetime();
+        var check = new StartupReadinessHealthCheck(state, lifetime);
+
+        (await check.CheckHealthAsync(new HealthCheckContext())).Status.Should().Be(HealthStatus.Healthy);
+
+        lifetime.StopApplication();
+
+        (await check.CheckHealthAsync(new HealthCheckContext())).Status.Should().Be(HealthStatus.Unhealthy);
+    }
+
+    [Fact]
     public async Task StartupReadinessHealthCheck_is_unhealthy_until_MarkReady()
     {
         var state = new StartupReadinessState();
-        var check = new StartupReadinessHealthCheck(state);
+        var check = new StartupReadinessHealthCheck(state, new FakeLifetime());
 
         var before = await check.CheckHealthAsync(new HealthCheckContext());
         before.Status.Should().Be(HealthStatus.Unhealthy);
@@ -75,6 +93,17 @@ public sealed class HealthCheckTests
         var result = await new DatabaseHealthCheck(ctx).CheckHealthAsync(new HealthCheckContext());
 
         result.Status.Should().Be(HealthStatus.Unhealthy);
+    }
+
+    private sealed class FakeLifetime : IHostApplicationLifetime
+    {
+        private readonly CancellationTokenSource _stopping = new();
+
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => _stopping.Token;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+
+        public void StopApplication() => _stopping.Cancel();
     }
 
     private sealed class ThrowingDataProtectionProvider : IDataProtectionProvider
