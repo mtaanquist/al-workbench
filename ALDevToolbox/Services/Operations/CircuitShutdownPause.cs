@@ -13,9 +13,10 @@ namespace ALDevToolbox.Services.Operations;
 /// Protection key ring, and the browser resumes it against whichever process
 /// answers next. That works across a restart because the key ring is on the
 /// <c>app-keys</c> volume. Only state a component persists explicitly comes
-/// back; no interactive page here does, so in practice each page initialises
-/// again in place, which is what a reload would have done, without the
-/// reload.
+/// back. Most pages persist nothing and initialise again in place, which is
+/// what a reload would have done, without the reload; the two pages that show
+/// a value only once (a new access token, new recovery codes) persist it from
+/// the circuit as well as from the prerender, so it survives the pause.
 /// </para>
 /// <para>
 /// The pause has to run inside <see cref="IHostApplicationLifetime.ApplicationStopping"/>,

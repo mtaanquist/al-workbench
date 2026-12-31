@@ -88,17 +88,22 @@
         // sees nothing and renders the "can only be shown immediately"
         // error over the codes the user briefly saw. PersistentComponentState
         // carries the codes across the boundary. See issue #177.
+        //
+        // The same callback, registered again in the circuit, carries them
+        // across a deploy too: the circuit persists its state when shutdown
+        // pauses it and the new process restores it on resume (#1936).
         if (PersistentState.TryTakeFromJson<string[]>(StateKey, out var restored) && restored is { Length: > 0 })
         {
             ApplyCodes(restored);
-            return;
         }
-
-        var ctx = Http.HttpContext;
-        if (ctx is null) return;
-        var codes = EndpointHelpers.ReadAndClearOneShotRecoveryCodesCookie(ctx, Protection);
-        if (codes is null) return;
-        ApplyCodes(codes);
+        else
+        {
+            var ctx = Http.HttpContext;
+            if (ctx is null) return;
+            var codes = EndpointHelpers.ReadAndClearOneShotRecoveryCodesCookie(ctx, Protection);
+            if (codes is null) return;
+            ApplyCodes(codes);
+        }
         _persistingSubscription = PersistentState.RegisterOnPersisting(() =>
         {
             PersistentState.PersistAsJson(StateKey, _codes);
