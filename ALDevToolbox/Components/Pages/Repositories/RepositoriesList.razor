@@ -309,7 +309,7 @@
                             @if (row.LastBuild is { } live && _progress.GetValueOrDefault(live.Id) is { } running)
                             {
                                 <a class="repos__build repos__build--running" href="@live.Href" title="Open the build">
-                                    <BuildProgressLine Progress="@running" />
+                                    <BuildProgressLine Progress="@running" ShowIcon="true" />
                                 </a>
                             }
                             else if (row.LastBuild is { } build)
@@ -602,6 +602,7 @@
 
     private async Task LoadAsync()
     {
+        _loadVersion++;
         _loadFailed = false;
         try
         {
@@ -639,6 +640,9 @@
     private CancellationTokenSource? _pollCts;
     private readonly PageCalls _calls = new();
 
+    /// <summary>Counts the page's own loads, so a tick read before one of them is thrown away.</summary>
+    private int _loadVersion;
+
     /// <summary>The progress of each queued or running build in the column, by build id.</summary>
     private Dictionary<int, BuildProgress> _progress = new();
 
@@ -653,7 +657,9 @@
     {
         // A load that comes back after the page has gone must not start a timer.
         if (_poll is not null || _calls.IsGone) return;
-        if (_rows is null || RunningBuildIds(_rows).Count == 0) return;
+        // Only builds found running by the Build button's test: a build row whose job was
+        // lost still reads "building" and must not keep the page polling.
+        if (_progress.Count == 0) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(BuildPollInterval);
         _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
@@ -665,6 +671,7 @@
         {
             while (await timer.WaitForNextTickAsync(token))
             {
+                var version = _loadVersion;
                 Dictionary<int, RepositoryListBuild> builds;
                 Dictionary<int, BuildProgress> progress;
                 await using (var scope = Scopes.CreateAsyncScope())
@@ -676,13 +683,15 @@
                 }
 
                 if (token.IsCancellationRequested) break;
-                var stillRunning = false;
+                var stillRunning = true;
                 await InvokeAsync(() =>
                 {
-                    if (_rows is null) return;
+                    // A load meanwhile (a rename, Try again) is newer than this read, and its
+                    // own EnsurePolling decides whether to keep going.
+                    if (_rows is null || version != _loadVersion) return;
                     _rows = _rows.Select(r => r with { LastBuild = builds.GetValueOrDefault(r.RepositoryId) }).ToList();
                     _progress = progress;
-                    stillRunning = RunningBuildIds(_rows).Count > 0;
+                    stillRunning = progress.Count > 0;
                     StateHasChanged();
                 });
                 if (!stillRunning) break;

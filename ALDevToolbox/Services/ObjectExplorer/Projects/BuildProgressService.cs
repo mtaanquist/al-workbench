@@ -51,20 +51,22 @@ public sealed class BuildProgressService
 
         var pipelineIds = running.Where(b => b.PipelineId is not null).Select(b => b.PipelineId!.Value).Distinct().ToList();
         var usual = await UsualDurationsAsync(pipelineIds, ct);
+        var positions = running.Any(b => b.Status == ProjectBuildStatus.Queued) ? _queue.WaitingPositions() : [];
 
         return running.ToDictionary(b => b.Id, b => new BuildProgress(
             b.Id,
             b.Status,
             b.StartedAt,
             b.Status == ProjectBuildStatus.Building ? b.BuildingStartedAt : null,
-            b.Status == ProjectBuildStatus.Queued && b.ReleaseId is { } releaseId ? _queue.WaitingAhead(releaseId) : null,
+            b.Status == ProjectBuildStatus.Queued && b.ReleaseId is { } releaseId && positions.TryGetValue(releaseId, out var ahead) ? ahead : null,
             b.PipelineId is { } pipelineId && usual.TryGetValue(pipelineId, out var u) ? u : null));
     }
 
     /// <summary>
     /// The median running time of each pipeline's newest successful builds against the current
     /// version, from when a worker took them to when they finished. Builds from before that
-    /// start was recorded apart (#1137) are left out, since theirs include the wait.
+    /// start was recorded apart (#1137) are left out, since theirs include the wait, and so are
+    /// pull request checks, which are not the branch build being estimated.
     /// </summary>
     private async Task<Dictionary<int, TimeSpan>> UsualDurationsAsync(List<int> pipelineIds, CancellationToken ct)
     {
@@ -77,6 +79,7 @@ public sealed class BuildProgressService
                 PipelineId = p.Id,
                 Runs = p.Builds
                     .Where(b => b.Status == ProjectBuildStatus.Ready && b.BcTarget == ProjectBuildTarget.Current
+                        && b.Trigger != ProjectBuildTrigger.PullRequest
                         && b.BuildingStartedAt != null && b.FinishedAt != null)
                     .OrderByDescending(b => b.FinishedAt)
                     .Take(UsualDurationSample)

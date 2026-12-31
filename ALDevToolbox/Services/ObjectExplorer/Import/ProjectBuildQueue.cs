@@ -108,35 +108,47 @@ public sealed class ProjectBuildQueue
     }
 
     /// <summary>
-    /// How many waiting builds a worker would hand out before the build of
-    /// <paramref name="releaseId"/>, or null when that build is not waiting here (running,
-    /// finished, or never queued in this process). Replays the hand-out rule of
-    /// <see cref="NextStartable"/> over the waiting builds as they stand, so it is the
-    /// line's order now: a build queued later with a better priority can still move ahead.
-    /// Counts every organisation's builds, since they share the machine; only the number
-    /// leaves this class.
+    /// For each waiting build, by release id, how many waiting builds a worker would hand
+    /// out before it. A build that is running, finished or was never queued in this process
+    /// is not in the answer. Replays the hand-out rule of <see cref="NextStartable"/> over
+    /// the waiting builds as they stand, so it is the line's order now: a build queued later
+    /// with a better priority can still move ahead. A build held back by a running build of
+    /// its own pipeline stays held back for the whole replay, so it counts everything else
+    /// as ahead of it. Counts every organisation's builds, since they share the machine;
+    /// only the numbers leave this class. One call answers every build, so the lock is
+    /// taken once per read.
     /// </summary>
-    public int? WaitingAhead(int releaseId)
+    public Dictionary<int, int> WaitingPositions()
     {
         lock (_lock)
         {
             var epoch = CurrentEpoch;
-            var remaining = _waiting.Where(w => w.Epoch == epoch).OrderBy(w => w.Sequence).ToList();
-            if (remaining.All(w => w.Job.ReleaseId != releaseId)) return null;
+            var remaining = _waiting
+                .Where(w => w.Epoch == epoch && !_runningByRelease.ContainsKey(w.Job.ReleaseId))
+                .OrderBy(w => w.Sequence)
+                .ToList();
+            var positions = new Dictionary<int, int>(remaining.Count);
             var ahead = 0;
-            while (true)
+            while (remaining.Count > 0)
             {
                 Waiting? best = null;
-                HashSet<string>? passed = null;
+                var passed = new HashSet<string>(_runningKeys);
                 foreach (var w in remaining)
                 {
-                    if (w.Order.SerialKey is { } key && !(passed ??= []).Add(key)) continue;
+                    if (w.Order.SerialKey is { } key && !passed.Add(key)) continue;
                     if (best is null || w.Order.Priority < best.Order.Priority) best = w;
                 }
-                if (best!.Job.ReleaseId == releaseId) return ahead;
+                // Everything left waits on a running build of its own pipeline: it goes after
+                // the rest, in queue order.
+                if (best is null)
+                {
+                    foreach (var w in remaining) positions.TryAdd(w.Job.ReleaseId, ahead++);
+                    break;
+                }
+                positions.TryAdd(best.Job.ReleaseId, ahead++);
                 remaining.Remove(best);
-                ahead++;
             }
+            return positions;
         }
     }
 

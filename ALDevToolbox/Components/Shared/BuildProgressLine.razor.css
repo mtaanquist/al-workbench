@@ -7,7 +7,12 @@
     min-width: 9rem;
 }
 
-.build-progress__main { color: var(--ink-2); }
+.build-progress__main {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    color: var(--ink-2);
+}
 
 .build-progress__sub {
     font-size: var(--text-sm);
@@ -15,6 +20,16 @@
 }
 
 .build-progress__bar {
-    height: 4px;
+    height: 5px;
     max-width: 12rem;
+}
+
+::deep .build-progress__icon { flex: none; color: var(--info-text); }
+
+::deep .build-progress__icon--spin { animation: build-progress-spin 2s linear infinite; }
+
+@keyframes build-progress-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+    ::deep .build-progress__icon--spin { animation: none; }
 }

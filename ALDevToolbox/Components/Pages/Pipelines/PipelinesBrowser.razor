@@ -497,21 +497,25 @@
         var projects = await Projects.ListProjectsAsync();
         _projectOptions = projects.Select(p => new PipelineProjectOption(p.Id, p.Name)).ToList();
 
-        Apply(await FetchAsync(Artifacts, Freshness, Progress, _calls.Token));
+        _loadVersion++;
+        Apply(await FetchAsync(Artifacts, Freshness, Progress, withFreshness: true, _calls.Token));
         EnsurePolling();
     }
 
-    /// <summary>One read of everything the list shows that can change while it is open.</summary>
+    /// <summary>
+    /// One read of everything the list shows that can change while it is open. Freshness
+    /// is null when the read left it out, and the list keeps what it had.
+    /// </summary>
     private sealed record ListState(
         List<PipelineArtifactsRow> All,
-        List<PipelineFreshness> Freshness,
+        List<PipelineFreshness>? Freshness,
         Dictionary<int, BuildProgress> Progress);
 
     private static async Task<ListState> FetchAsync(
-        ArtifactService artifacts, BuildFreshnessService freshness, BuildProgressService progress, CancellationToken ct)
+        ArtifactService artifacts, BuildFreshnessService freshness, BuildProgressService progress, bool withFreshness, CancellationToken ct)
     {
         var all = await artifacts.ListPipelinesAsync(ct: ct);
-        var fresh = await freshness.ListAsync(ct);
+        var fresh = withFreshness ? await freshness.ListAsync(ct) : null;
         var running = all
             .Where(p => p.Latest?.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)
             .Select(p => p.Latest!.BuildId)
@@ -525,8 +529,11 @@
         _all = all;
         _totalCount = all.Count;
         DropUnknownSolution();
-        _summaries = state.Freshness.ToDictionary(f => f.PipelineId, PipelineFreshnessSummary.From);
-        _canBuild = state.Freshness.Where(f => f.CanBuild).Select(f => f.PipelineId).ToHashSet();
+        if (state.Freshness is { } freshness)
+        {
+            _summaries = freshness.ToDictionary(f => f.PipelineId, PipelineFreshnessSummary.From);
+            _canBuild = freshness.Where(f => f.CanBuild).Select(f => f.PipelineId).ToHashSet();
+        }
         _progress = state.Progress;
         _rows = string.IsNullOrWhiteSpace(_search) ? all : all.Where(r => ArtifactService.MatchesSearch(r, _search)).ToList();
     }
@@ -536,7 +543,8 @@
     // The list keeps up with builds by itself (#1939): a push or a pull request starts
     // builds while it is open, and a running build's progress moves. It reads again
     // often while something is queued or running and now and then otherwise, so a build
-    // that starts after the page opened still shows up.
+    // that starts after the page opened still shows up. The busy reads leave out the
+    // branch freshness, the costly part, until the set of running builds changes.
 
     internal static readonly TimeSpan BusyPollInterval = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan IdlePollInterval = TimeSpan.FromSeconds(30);
@@ -545,12 +553,15 @@
     private CancellationTokenSource? _pollCts;
     private readonly PageCalls _calls = new();
 
+    /// <summary>Counts the person's own loads, so a tick read before one of them is thrown away.</summary>
+    private int _loadVersion;
+
     /// <summary>The progress of each queued or running build the list shows, by build id.</summary>
     private Dictionary<int, BuildProgress> _progress = new();
 
-    private TimeSpan WantedInterval => _all.Any(p => p.Latest?.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)
-        ? BusyPollInterval
-        : IdlePollInterval;
+    // Busy only when a build was found running by the Build button's test: a build row whose
+    // job was lost still reads "building" and must not keep the list on the fast interval.
+    private TimeSpan WantedInterval => _progress.Count > 0 ? BusyPollInterval : IdlePollInterval;
 
     private void EnsurePolling()
     {
@@ -558,8 +569,16 @@
         if (_calls.IsGone) return;
         if (_poll is { } running)
         {
-            running.Period = WantedInterval;
-            return;
+            try
+            {
+                running.Period = WantedInterval;
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                // The loop ended between the read and the set; start a new one.
+                _poll = null;
+            }
         }
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(WantedInterval);
@@ -572,22 +591,41 @@
         {
             while (await timer.WaitForNextTickAsync(token))
             {
-                // Own DI scope per tick: this runs off the circuit's dispatcher, so sharing
-                // the circuit's DbContext would let a tick and a click have two commands in
-                // flight on one context (#679).
+                var version = _loadVersion;
+                var wasRunning = _progress.Keys.ToHashSet();
                 ListState state;
-                await using (var scope = ScopeFactory.CreateAsyncScope())
+                try
                 {
+                    // Own DI scope per tick: this runs off the circuit's dispatcher, so sharing
+                    // the circuit's DbContext would let a tick and a click have two commands in
+                    // flight on one context (#679).
+                    await using var scope = ScopeFactory.CreateAsyncScope();
+                    var busy = timer.Period == BusyPollInterval;
                     state = await FetchAsync(
                         scope.ServiceProvider.GetRequiredService<ArtifactService>(),
                         scope.ServiceProvider.GetRequiredService<BuildFreshnessService>(),
                         scope.ServiceProvider.GetRequiredService<BuildProgressService>(),
+                        withFreshness: false,
                         token);
+                    // A build that finished or started moves the branch answer; read it then,
+                    // and on every quiet tick.
+                    if (!busy || !wasRunning.SetEquals(state.Progress.Keys))
+                    {
+                        state = state with { Freshness = await scope.ServiceProvider.GetRequiredService<BuildFreshnessService>().ListAsync(token) };
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && !token.IsCancellationRequested)
+                {
+                    // One failed read should not end the updates; the next tick tries again.
+                    Log.LogWarning(ex, "Build pipeline list poll failed.");
+                    continue;
                 }
 
                 if (token.IsCancellationRequested) break;
                 await InvokeAsync(() =>
                 {
+                    // A load the person set off meanwhile (a search, Build) is newer than this read.
+                    if (version != _loadVersion) return;
                     Apply(state);
                     timer.Period = WantedInterval;
                     StateHasChanged();
@@ -598,8 +636,7 @@
         catch (ObjectDisposedException) when (token.IsCancellationRequested) { /* torn down mid-poll */ }
         catch (Exception ex)
         {
-            // The list stays as it was; a reload starts the updates again.
-            Log.LogError(ex, "Build pipeline list poll failed.");
+            Log.LogError(ex, "Build pipeline list poll stopped.");
         }
         finally
         {

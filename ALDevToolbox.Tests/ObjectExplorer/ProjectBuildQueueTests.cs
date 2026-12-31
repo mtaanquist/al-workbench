@@ -51,8 +51,9 @@ public sealed class ProjectBuildQueueTests
         queue.Enqueue(Build(5, pipelineId: null, ProjectBuildTrigger.PullRequest));
 
         // The order TakeAll sees in the test above: 4, 5, 2, 1, 3.
-        new[] { 4, 5, 2, 1, 3 }.Select(queue.WaitingAhead).Should().Equal(0, 1, 2, 3, 4);
-        queue.WaitingAhead(99).Should().BeNull("a build the line does not hold has no place in it");
+        var positions = queue.WaitingPositions();
+        new[] { 4, 5, 2, 1, 3 }.Select(id => positions[id]).Should().Equal(0, 1, 2, 3, 4);
+        positions.Should().NotContainKey(99, "a build the line does not hold has no place in it");
     }
 
     [Fact]
@@ -64,21 +65,25 @@ public sealed class ProjectBuildQueueTests
         queue.Enqueue(Build(3, pipelineId: 8, ProjectBuildTrigger.Push));
         queue.Enqueue(Build(4, pipelineId: 7, ProjectBuildTrigger.Manual));
 
-        queue.WaitingAhead(4).Should().Be(2, "its pipeline's two pushes go first, the other pipeline's push after it");
-        queue.WaitingAhead(3).Should().Be(3);
+        var positions = queue.WaitingPositions();
+        positions[4].Should().Be(2, "its pipeline's two pushes go first, the other pipeline's push after it");
+        positions[3].Should().Be(3);
     }
 
     [Fact]
-    public void A_build_a_worker_took_is_no_longer_waiting()
+    public void A_build_a_worker_took_is_no_longer_waiting_and_holds_back_its_pipelines_next_build()
     {
         var queue = new ProjectBuildQueue();
         queue.Enqueue(Build(1, pipelineId: 7, ProjectBuildTrigger.Manual));
-        queue.Enqueue(Build(2, pipelineId: 8, ProjectBuildTrigger.Manual));
-
         queue.Reader.TryRead(out var taken).Should().BeTrue();
+        queue.Enqueue(Build(2, pipelineId: 7, ProjectBuildTrigger.Manual));
+        queue.Enqueue(Build(3, pipelineId: 8, ProjectBuildTrigger.Push));
 
-        queue.WaitingAhead(taken!.ReleaseId).Should().BeNull();
-        queue.WaitingAhead(2).Should().Be(0);
+        var positions = queue.WaitingPositions();
+
+        positions.Should().NotContainKey(taken!.ReleaseId);
+        positions[3].Should().Be(0, "another pipeline's build can start while pipeline 7 builds");
+        positions[2].Should().Be(1, "it waits for its own pipeline's running build, so the push goes first");
     }
 
     [Fact]
