@@ -190,9 +190,8 @@ public sealed class RepositoryFilesService
     /// installation, with no person in scope, so nothing here is narrowed by who may
     /// see the solution: nothing is shown to anyone, and the rows written are the
     /// organisation's own. The pull request is marked closed straight away; the
-    /// repository is then read again as "Check again" would, unless a check of the
-    /// organisation is already running, in which case that check writes what it reads
-    /// and this one does not wait behind it.</para>
+    /// repository is then read again as "Check again" would, after waiting a short
+    /// while for a check of the organisation that is already running.</para>
     /// </summary>
     public async Task<bool> RefreshAfterPullRequestClosedAsync(string repository, int number, CancellationToken ct = default)
     {
@@ -216,21 +215,61 @@ public sealed class RepositoryFilesService
         }
         await _db.SaveChangesAsync(ct);
 
-        using var gate = DependencyDriftService.ScanGate.TryEnter(orgId);
+        // A check of the organisation that is already running may have read this
+        // repository before the close and would write the open pull request back, so
+        // this waits for it rather than stepping aside - but only for a while: the
+        // webhook worker has other deliveries behind this one, and the nightly pass can
+        // hold the gate longer than that. Past it, the row stays as marked above
+        // unless that check had already read it.
+        IDisposable? gate;
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            wait.CancelAfter(GateWait);
+            try
+            {
+                gate = await DependencyDriftService.ScanGate.EnterAsync(orgId, wait.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                gate = null;
+            }
+        }
         if (gate is null)
         {
             _logger.LogInformation(
-                "Pull request #{PullRequestNumber} on {RepoFullName} closed while organisation {OrgId} was being checked; it is no longer shown as open, and that check reads the repository.",
+                "Pull request #{PullRequestNumber} on {RepoFullName} closed while organisation {OrgId} was being checked; it is marked closed, and the next check reads the repository.",
                 number, fullName, orgId);
             return true;
         }
 
-        var files = await CheckRepositoryHoldingGateAsync(fullName, ct);
-        var drift = await _drift.CheckRepositoryHoldingGateAsync(fullName, ct);
-        _logger.LogInformation(
-            "Pull request #{PullRequestNumber} on {RepoFullName} closed; checked the repository again for organisation {OrgId} (workspace files {FilesOutcome}, app.json {DriftOutcome}).",
-            number, fullName, orgId, files, drift);
+        using (gate)
+        {
+            // Each read on its own: GitHub failing one leaves the other worth doing.
+            var files = await TryCheckAsync(() => CheckRepositoryHoldingGateAsync(fullName, ct), "workspace files", fullName, ct);
+            var drift = await TryCheckAsync(() => _drift.CheckRepositoryHoldingGateAsync(fullName, ct), "app.json", fullName, ct);
+            _logger.LogInformation(
+                "Pull request #{PullRequestNumber} on {RepoFullName} closed; checked the repository again for organisation {OrgId} (workspace files {FilesOutcome}, app.json {DriftOutcome}).",
+                number, fullName, orgId, files, drift);
+        }
         return true;
+    }
+
+    /// <summary>How long a merged or closed pull request's follow-up waits for a running check.</summary>
+    internal static TimeSpan GateWait { get; set; } = TimeSpan.FromMinutes(2);
+
+    private async Task<RepositoryCheckOutcome?> TryCheckAsync(
+        Func<Task<RepositoryCheckOutcome>> check, string what, string fullName, CancellationToken ct)
+    {
+        try
+        {
+            return await check();
+        }
+        catch (Exception ex) when (ex is GitHubApiException or HttpRequestException
+                                   || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            _logger.LogWarning(ex, "Could not read the {What} of {RepoFullName} again after a pull request closed.", what, fullName);
+            return null;
+        }
     }
 
     /// <summary>

@@ -595,7 +595,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_close_during_a_running_check_clears_the_pull_request_without_waiting_for_the_check()
+    public async Task A_close_during_a_running_check_waits_for_it_and_then_reads_the_repository()
     {
         await ReadyAsync();
         await SeedSolutionAsync();
@@ -603,14 +603,49 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         var api = RepositoryApi();
         var (service, ctx) = NewService(api);
         await using var _ = ctx;
-        using var running = await DependencyDriftService.ScanGate.EnterAsync(TestDb.DefaultOrgId);
+        var running = await DependencyDriftService.ScanGate.EnterAsync(TestDb.DefaultOrgId);
 
-        (await service.RefreshAfterPullRequestClosedAsync(Repo, 31)).Should().BeTrue();
+        var refresh = service.RefreshAfterPullRequestClosedAsync(Repo, 31);
+        while (DependencyDriftService.ScanGate.WaitingCount(TestDb.DefaultOrgId) == 0 && !refresh.IsCompleted)
+        {
+            await Task.Delay(10);
+        }
+        api.Calls.Should().BeEmpty("nothing is read while the other check holds the organisation");
+        running.Dispose();
+
+        (await refresh).Should().BeTrue();
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.PullRequestNumber.Should().BeNull();
+        check.MissingPaths.Should().NotEqual(["stale.txt"], "the repository was read once the other check finished");
+    }
+
+    [Fact]
+    public async Task A_close_during_a_check_that_runs_too_long_still_clears_the_pull_request()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        var wait = RepositoryFilesService.GateWait;
+        RepositoryFilesService.GateWait = TimeSpan.FromMilliseconds(100);
+        try
+        {
+            using var running = await DependencyDriftService.ScanGate.EnterAsync(TestDb.DefaultOrgId);
+
+            (await service.RefreshAfterPullRequestClosedAsync(Repo, 31)).Should().BeTrue();
+        }
+        finally
+        {
+            RepositoryFilesService.GateWait = wait;
+        }
 
         await using var read = _db.NewContext();
         var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
         check.PullRequestNumber.Should().BeNull();
-        check.MissingPaths.Should().Equal(["stale.txt"], "the running check reads the repository, not this one");
+        check.MissingPaths.Should().Equal(["stale.txt"], "the next check reads the repository, not this one");
         api.Calls.Should().BeEmpty();
     }
 

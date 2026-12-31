@@ -1424,9 +1424,11 @@ organisation has them now. `RepositoryFilesService` owns it.
   in `github_update_pull_requests` - the worker marks it closed and reads the repository
   again as Check again would, both the workspace files and the app.json drift, under the
   organisation that connected the installation and with no person in scope. If a check of
-  that organisation is already running it does not wait: the pull request is still marked
-  closed, and the running check reads the repository. Any other pull request is left to the
-  nightly pass.
+  that organisation is already running it waits for it (up to two minutes, as the webhook
+  worker has other deliveries behind it), because that check may have read the repository
+  before the close and would write the open pull request back. Past that, the pull request
+  stays marked closed unless the running check had already read it, and the next check
+  corrects the row. Any other pull request is left to the nightly pass.
 - **The pull request** is opened with the person's own account on `aldt/workspace-files`,
   added to while open, and started again from the default branch once merged or closed. It
   writes only the files that differ.

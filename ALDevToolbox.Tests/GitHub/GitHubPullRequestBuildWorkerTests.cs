@@ -528,14 +528,34 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
                 TemplateKey = string.Empty,
                 CheckedAt = DateTime.UtcNow,
             });
-            ctx.GitHubUpdatePullRequests.Add(new ALDevToolbox.Domain.Entities.GitHubUpdatePullRequest
+            foreach (var (number, version) in new[] { (12, "27.1"), (13, "27.2") })
             {
-                OrganizationId = TestDb.DefaultOrgId,
+                ctx.GitHubUpdatePullRequests.Add(new ALDevToolbox.Domain.Entities.GitHubUpdatePullRequest
+                {
+                    OrganizationId = TestDb.DefaultOrgId,
+                    Repository = "cronus-dk/customer-app",
+                    Version = version,
+                    PullRequestNumber = number,
+                    HtmlUrl = $"https://github.com/cronus-dk/customer-app/pull/{number}",
+                    OpenedAt = DateTime.UtcNow,
+                });
+            }
+            await ctx.SaveChangesAsync();
+        }
+        // Another organisation tracking the same repository, with its own row for the
+        // same number: the delivery's installation is not theirs, so it stays as it is.
+        var otherOrgId = await SeedOrganizationAsync("Other");
+        await ConnectAsync(otherOrgId, 99, "someone-else");
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new ALDevToolbox.Domain.Entities.GitHubRepositoryFileCheck
+            {
+                OrganizationId = otherOrgId,
                 Repository = "cronus-dk/customer-app",
-                Version = "27.1",
-                PullRequestNumber = 13,
-                HtmlUrl = "https://github.com/cronus-dk/customer-app/pull/13",
-                OpenedAt = DateTime.UtcNow,
+                PullRequestNumber = 12,
+                PullRequestUrl = "https://github.com/cronus-dk/customer-app/pull/12",
+                TemplateKey = string.Empty,
+                CheckedAt = DateTime.UtcNow,
             });
             await ctx.SaveChangesAsync();
         }
@@ -547,11 +567,29 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         await NewWorker().RunOneAsync(job, CancellationToken.None);
 
         await using var read = _db.NewContext();
-        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync(c => c.OrganizationId == TestDb.DefaultOrgId);
         check.PullRequestNumber.Should().BeNull("the workspace files pull request is no longer open");
         check.PullRequestUrl.Should().BeNull();
-        (await read.GitHubUpdatePullRequests.AsNoTracking().SingleAsync()).SupersededAt
-            .Should().BeNull("a different pull request closing leaves this one open");
+        var updates = await read.GitHubUpdatePullRequests.AsNoTracking().ToDictionaryAsync(p => p.PullRequestNumber);
+        updates[12].SupersededAt.Should().NotBeNull("the update pull request that closed is no longer shown as open");
+        updates[13].SupersededAt.Should().BeNull("a different pull request closing leaves this one open");
+        (await read.GitHubRepositoryFileChecks.IgnoreQueryFilters().AsNoTracking().SingleAsync(c => c.OrganizationId == otherOrgId))
+            .PullRequestNumber.Should().Be(12, "another organisation's row is not this delivery's to change");
+    }
+
+    [Fact]
+    public async Task A_merged_pull_request_the_workbench_did_not_open_asks_GitHub_nothing()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = new FakeGitHubApi();
+
+        var job = GitHubWebhookEndpoints.TryReadMergedPullRequest(
+            System.Text.Encoding.UTF8.GetBytes(GitHubWebhookPayloads.MergedPullRequest(number: 77)), "delivery", NullLogger.Instance);
+        await NewWorker(api: api).RunOneAsync(job!, CancellationToken.None);
+
+        api.Calls.Should().BeEmpty();
     }
 
     private static GitHubPushJob ReplayPush(string json)

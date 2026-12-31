@@ -501,7 +501,8 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
 
     /// <summary>
     /// The deliveries the endpoint acts on: every push, the pull-request actions it
-    /// builds, and <c>closed</c> (a merge is recorded). A label, an edit or a review
+    /// builds, and <c>closed</c> (a merge is recorded, and a workbench pull request
+    /// merged or closed is followed up, #1942). A label, an edit or a review
     /// request is answered 204, so resending one would spend a call on nothing.
     /// </summary>
     private static bool IsResentEvent(GitHubHookDelivery delivery) =>
