@@ -49,6 +49,7 @@ public sealed class GatewaySetupDocsTests : IDisposable
     [InlineData("gs-instance", "[[instance]]")]
     [InlineData("gs-database", "[[database]]")]
     [InlineData("gs-machine", "[[machine]]")]
+    [InlineData("gs-gateway", "[gateway]")]
     public void Each_settings_table_lists_exactly_the_settings_the_parser_knows(string heading, string section)
     {
         var page = Render();

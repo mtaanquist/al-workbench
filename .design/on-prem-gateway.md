@@ -1901,7 +1901,8 @@ tier and outcome ("MCP parity").
   state), and `onPremisesTier` its licensee. As built (#1370): `get_solution_build` carries the build's
   `licenceChecks` with the objects outside the licence, `list_pipeline_builds` and
   `list_solution_builds` the outcome per environment without them, and `deploy_build` returns
-  the licence refusal ("Licensed object ranges, as built").
+  the licence refusal ("Licensed object ranges, as built"). As built (#1809): `get_environment`
+  carries `serviceTierLoad` ("Machine readings, as built").
 
 ## Security
 
@@ -2097,6 +2098,35 @@ AL Workbench would remove that boundary and needs its own design conversation.
   `GatewaySettingsBuilderTests` runs it over what the builder writes (a reported file round-trips
   to the same report, each preset parses to its permissions, hostile text survives), so the two
   cannot drift apart unnoticed.
+
+### Machine readings, as built (#1809)
+
+The gateway tells AL Workbench how busy its own computer is, so a slow deployment or a "Business
+Central is slow" call can be checked against the server before anyone asks the customer's IT. On by
+default (Mads, 2026-11-30: useful for Consortio's operations); customer IT turns it off with
+`report_metrics = false` under a new `[gateway]` section in `gateway.toml`, the file's first section
+about the computer rather than a tier. `check` says which it is.
+
+- **What is read.** Every 15 seconds (`MetricsCollector`, behind the `IMachineSampler` seam): the
+  whole computer's processor (`GetSystemTimes`), memory in use (`GlobalMemoryStatusEx`), free space
+  per fixed drive, and for each tier on this computer the file lists, its server process's processor
+  share and working set, found through its Windows service. Nothing else: no process list, no user
+  names. Tiers on other computers are not sampled. A reading that fails is logged once (event 1013)
+  and skipped; it never stops the gateway.
+- **How it travels.** Each heartbeat carries one summary since the last (`GatewayMachineMetrics`:
+  samples, average and peak, least free space per drive, per tier average, peak and how many samples
+  found it running). A heartbeat that fails loses its summary; the chart shows the gap.
+- **How it is stored.** Only from an approved gateway. `gateway_metric_samples` holds a minute row
+  and an hour row per gateway, both added to as heartbeats arrive, averages weighted by samples, so
+  no roll-up job is needed. The 30-second gateway sweep prunes minute rows after 7 days and hour rows
+  after 90. A summary outside the contract's limits is dropped with a warning, never refused, so a
+  bad reading never costs the heartbeat. Not in per-tenant snapshots, like the rest of the mirror.
+- **Where it shows.** The gateway's page has a "Server load" card: processor and memory over the
+  last 24 hours (minute rows) or 7 days (hour rows), and free space per drive, marked under 10%.
+  An on-premises environment's Overview has the tier's own processor and memory for the last 24
+  hours, drawn only when there are readings. `get_environment` carries `serviceTierLoad` (now,
+  24-hour average and peaks). Charts are inline SVG with a hover title per point; no script.
+- **Later.** Alerts on high load or low disk are a follow-up.
 
 ### The Windows service, as built (#1362)
 

@@ -1,0 +1,131 @@
+@using System.Globalization
+@using ALDevToolbox.Services.Gateways
+@inject IServiceScopeFactory ScopeFactory
+@inject ILogger<GatewayMachinePanel> Log
+
+@*
+    How busy the gateway's own computer is (#1809): processor and memory over the last
+    day or week, and free space per drive. On the gateway's page, below its service
+    tiers. Named user: the Admin from that page, checking whether a slow or failing
+    deployment is the server's fault before asking the customer's IT. Read-only; the
+    range is a link, so it can be bookmarked.
+*@
+
+<section class="card" aria-labelledby="gw-machine-title">
+    <div class="card__head gw-machine__head">
+        <h2 class="card__title" id="gw-machine-title">Server load</h2>
+        <PillTabs Items="@Tabs" AriaLabel="Period" />
+    </div>
+    <div class="card__body">
+        @if (_readings is null)
+        {
+            <LoadingBlock Text="Loading readings..." />
+        }
+        else if (_readings.ReportingOff)
+        {
+            <EmptyState Icon="monitor" Title="Turned off on the server">
+                <Text>
+                    The customer's IT has turned off these readings in the gateway's settings file.
+                    The gateway still works as usual. To turn them back on, they set
+                    <code>report_metrics = true</code> under <code>[gateway]</code>.
+                </Text>
+                <Action><a class="btn" href="/docs/gateway-setup#gs-gateway">Show the setting</a></Action>
+            </EmptyState>
+        }
+        else if (_readings.LastAt is null)
+        {
+            <EmptyState Icon="monitor" Title="No readings yet">
+                <Text>
+                    Readings arrive a minute or two after the gateway starts. If none appear, the
+                    gateway is older than this version of AL Workbench: update it with the setup
+                    program from the Gateways page.
+                </Text>
+                <Action><a class="btn" href="/docs/gateway-setup#gs-update">How to update the gateway</a></Action>
+            </EmptyState>
+        }
+        else
+        {
+            var (from, to) = _window;
+            var step = Range == GatewayMetricRange.Week ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(1);
+            var last = _readings.Points.Count > 0 ? _readings.Points[^1] : null;
+            var memoryMax = _readings.Points.Count > 0 ? _readings.Points.Max(p => p.MemoryTotal) : 0;
+            <div class="gw-machine__charts">
+                <MetricChart Title="Processor"
+                             Points="@_readings.Points.Select(p => new MetricChartPoint(p.At, p.CpuAverage, p.CpuPeak)).ToList()"
+                             From="@from" To="@to" Step="@step" Max="100"
+                             Format="@(v => $"{v.ToString("0", CultureInfo.CurrentCulture)}%")"
+                             Latest="@(last is null ? null : $"Now {last.CpuAverage.ToString("0", CultureInfo.CurrentCulture)}%")" />
+                <MetricChart Title="Memory"
+                             Points="@_readings.Points.Select(p => new MetricChartPoint(p.At, p.MemoryUsedAverage, p.MemoryUsedPeak)).ToList()"
+                             From="@from" To="@to" Step="@step" Max="@memoryMax"
+                             Format="@(v => Size((long)v))"
+                             Latest="@(last is null ? null : $"Now {Size(last.MemoryUsedAverage)} of {Size(last.MemoryTotal)}")" />
+            </div>
+            @if (_readings.Drives.Count > 0)
+            {
+                <h3 class="gw-machine__drives-title">Disk space</h3>
+                <ul class="gw-machine__drives">
+                    @foreach (var row in _readings.Drives)
+                    {
+                        var share = row.Total > 0 ? (double)row.Free / row.Total : 1;
+                        <li class="gw-machine__drive @(IsLow(row) ? "is-low" : "")">
+                            <span class="gw-machine__drive-name">@row.Name</span>
+                            <span class="gw-machine__drive-bar" aria-hidden="true"><span style="width: @((100 - share * 100).ToString("0.#", CultureInfo.InvariantCulture))%"></span></span>
+                            <span class="gw-machine__drive-free">
+                                @if (IsLow(row))
+                                {
+                                    <Icon Name="triangle-alert" Width="14" Height="14" />
+                                }
+                                @Size(row.Free) free of @Size(row.Total)
+                            </span>
+                        </li>
+                    }
+                </ul>
+            }
+            <p class="gw-machine__note u-muted">
+                Last reading <Timestamp Value="@_readings.LastAt" Relative="true" />.
+            </p>
+        }
+    </div>
+</section>
+
+@code {
+    /// <summary>Below this share of free space a drive is marked.</summary>
+    private const double LowDiskShare = 0.1;
+
+    [Parameter, EditorRequired] public int GatewayId { get; set; }
+    [Parameter] public GatewayMetricRange Range { get; set; }
+
+    /// <summary>The page's own address, without a query; the period links add theirs.</summary>
+    [Parameter, EditorRequired] public string BaseHref { get; set; } = string.Empty;
+
+    private static bool IsLow(GatewayDriveReading drive) => drive.Total > 0 && (double)drive.Free / drive.Total < LowDiskShare;
+
+    private static string Size(long bytes) => bytes <= 0 ? "0" : ALDevToolbox.Services.ObjectExplorer.Bc.StorageDisplay.Size(bytes / 1024);
+
+    private GatewayMachineReadings? _readings;
+    private (DateTime From, DateTime To) _window;
+
+    private IReadOnlyList<PillTabs.PillTabItem> Tabs =>
+    [
+        new("Last 24 hours", BaseHref, null, Range == GatewayMetricRange.Day),
+        new("Last 7 days", BaseHref + "?range=week", null, Range == GatewayMetricRange.Week),
+    ];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            // Own scope: the page around it reads and polls through its own context.
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var metrics = scope.ServiceProvider.GetRequiredService<GatewayMetricsService>();
+            _window = metrics.RangeOf(Range);
+            _readings = await metrics.GetMachineAsync(GatewayId, Range);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogError(ex, "Reading machine metrics for gateway {GatewayId} failed.", GatewayId);
+            _readings = new GatewayMachineReadings([], [], null, false);
+        }
+    }
+}

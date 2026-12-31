@@ -41,6 +41,7 @@ public static partial class GatewayPolicyParser
     private static readonly string[] MachineKeys = ["name", "method"];
     private static readonly string[] DefaultsKeys = ["allow", "change_hours"];
     private static readonly string[] TierKeys = ["machine", "instance"];
+    private static readonly string[] GatewayKeys = ["report_metrics"];
 
     // No [ or ] (PowerShell reads them as a pattern, which could pick another file than
     // the one checked) and no : after the drive (an alternate data stream).
@@ -66,6 +67,8 @@ public static partial class GatewayPolicyParser
         private readonly List<RawInstance> _instances = [];
         private readonly List<RawDatabase> _databases = [];
         private readonly List<(int Line, PolicyMachine Machine)> _machines = [];
+        private bool _gatewaySeen;
+        private bool _reportMetrics = true;
 
         public Reader(string localMachine) => _localMachine = localMachine;
 
@@ -130,6 +133,9 @@ public static partial class GatewayPolicyParser
                 case ["instance" or "database" or "machine"]:
                     Error(table, $"Write [[{name}]] with double brackets: each one is its own [[{name}]] section.");
                     return;
+                case ["gateway"] when !isArray:
+                    ReadGateway(table);
+                    return;
                 case ["defaults", var kind] when !isArray:
                     ReadDefaults(table, kind);
                     return;
@@ -140,9 +146,26 @@ public static partial class GatewayPolicyParser
                     }
                     return;
                 default:
-                    Error(table, $"[{(isArray ? "[" : "")}{name}{(isArray ? "]" : "")}] is not a section this file knows. The sections are [[instance]], [[database]], [[machine]] and [defaults.production], [defaults.test] and [defaults.development].");
+                    Error(table, $"[{(isArray ? "[" : "")}{name}{(isArray ? "]" : "")}] is not a section this file knows. The sections are [gateway], [[instance]], [[database]], [[machine]] and [defaults.production], [defaults.test] and [defaults.development].");
                     return;
             }
+        }
+
+        /// <summary>
+        /// The gateway's own settings, about this computer rather than a tier: for now only
+        /// whether it reports the computer's processor, memory and disks (#1809), on unless
+        /// turned off.
+        /// </summary>
+        private void ReadGateway(TableSyntaxBase table)
+        {
+            if (_gatewaySeen)
+            {
+                Error(table, "[gateway] appears twice. Keep one.");
+                return;
+            }
+            _gatewaySeen = true;
+            var values = Settings(table, GatewayKeys, "[gateway]");
+            _reportMetrics = ReadBool(values, "report_metrics") ?? true;
         }
 
         private void ReadDefaults(TableSyntaxBase table, string kind)
@@ -331,7 +354,7 @@ public static partial class GatewayPolicyParser
                 if (ok) databases.Add(database);
             }
 
-            return new GatewayPolicy(instances, databases, machines);
+            return new GatewayPolicy(instances, databases, machines) { ReportMetrics = _reportMetrics };
         }
 
         // ------------------------------------------------------------ values

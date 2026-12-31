@@ -64,7 +64,7 @@ public static class GatewayEndpoints
         .AllowAnonymous()
         .RequireRateLimiting(RegisterRateLimitPolicy);
 
-        group.MapPost("/heartbeat", async (HttpContext ctx, GatewayService gateways, GatewayCommandService commands, CancellationToken ct) =>
+        group.MapPost("/heartbeat", async (HttpContext ctx, GatewayService gateways, GatewayCommandService commands, GatewayMetricsService metrics, CancellationToken ct) =>
         {
             var gatewayId = GatewayIdOf(ctx);
             var request = await ReadJsonAsync<GatewayHeartbeatRequest>(ctx, MaxHeartbeatBodyBytes, ct);
@@ -79,6 +79,12 @@ public static class GatewayEndpoints
                 if (IsApproved(ctx))
                 {
                     await commands.ApplyHeartbeatAsync(gatewayId, request.RunningCommandIds, request.InterruptedCommandIds, ct);
+                }
+                // Readings of the gateway's computer (#1809), from an approved gateway only,
+                // as read with this heartbeat; a pending one may be a key in the wrong hands.
+                if (response.Approved && request.Metrics is not null)
+                {
+                    await metrics.RecordAsync(gatewayId, request.Metrics, ct);
                 }
                 return Results.Json(response);
             }

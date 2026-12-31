@@ -32,9 +32,9 @@ internal static class GatewayTestKit
 
     /// <summary>A heartbeat body and a token for it, signed with <paramref name="key"/>.</summary>
     public static (byte[] Body, string Token) SignedHeartbeat(
-        ECDsa key, int gatewayId, DateTimeOffset now, string? audience = null, string? tokenId = null)
+        ECDsa key, int gatewayId, DateTimeOffset now, string? audience = null, string? tokenId = null, string? json = null)
     {
-        var body = Encoding.UTF8.GetBytes("{\"version\":\"1.0.1\",\"machineName\":\"CRONUS-BC01\"}");
+        var body = Encoding.UTF8.GetBytes(json ?? "{\"version\":\"1.0.1\",\"machineName\":\"CRONUS-BC01\"}");
         var token = GatewayRequestToken.Create(
             key, gatewayId, audience ?? Audience, "POST", GatewayProtocol.HeartbeatPath, body, hasBody: true, now, tokenId: tokenId);
         return (body, token);

@@ -403,6 +403,11 @@ else if (!ShowApps)
         }
     </div>
 
+    @if (tier is not null)
+    {
+        <OnPremisesTierLoad GatewayId="@tier.GatewayId" Machine="@tier.Machine" Instance="@tier.InstanceName" />
+    }
+
     @* The licence: what the tier runs, the last upload, and the one action. An outline
        button - nothing on this page is the primary action. *@
     <div class="card">
