@@ -86,6 +86,8 @@ internal sealed class OrganizationSettingsConfiguration : IEntityTypeConfigurati
             .HasColumnName("auto_merge_version_updates").IsRequired().HasDefaultValue(false);
         entity.Property(e => e.AutoMergeWorkspaceFiles)
             .HasColumnName("auto_merge_workspace_files").IsRequired().HasDefaultValue(false);
+        entity.Property(e => e.AutoMergeVersionUpdatesSince).HasColumnName("auto_merge_version_updates_since");
+        entity.Property(e => e.AutoMergeWorkspaceFilesSince).HasColumnName("auto_merge_workspace_files_since");
         // text[] like default_supported_countries; empty array default so the
         // NOT NULL column backfills on existing rows (empty = all providers allowed).
         entity.PrimitiveCollection(e => e.AllowedRepositoryProviders)
