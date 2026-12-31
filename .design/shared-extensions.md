@@ -117,7 +117,10 @@ it.
   keeps nothing, with a line in the build log. A build from before this existed kept nothing,
   so the form shows that app as needing its solution built again, and generation refuses it.
 - **The folder** is named after the one the app had in its own repository, or after the app
-  when it sat at the root. `workspace.aldt.toml` records it with kind `shared` and the
+  when it sat at the root, in a folder whose name says nothing (`App`, `src`), or in one whose
+  name another extension of the workspace already has. An app at its repository's root leaves
+  the repository's own set-up (`.github`, `.AL-Go`, the `.code-workspace`) behind, and any
+  subfolder with an `app.json` of its own (a test app) is left out. `workspace.aldt.toml` records it with kind `shared` and the
   repository and commit it was copied from, the same record a module copied from GitHub
   carries.
 - **Building and delivering the copy.** The customer's build compiles the copy like any of its

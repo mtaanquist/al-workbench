@@ -1032,14 +1032,26 @@ public sealed class WorkspaceGenerationTests : IDisposable
     }
 
     [Fact]
-    public async Task A_shared_extension_whose_folder_clashes_with_the_template_is_refused_under_its_field()
+    public async Task A_shared_extension_whose_folder_clashes_with_the_template_is_named_after_its_app()
     {
         await SeedTemplateAsync(TemplateBuilder.Default());
         var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: "shared/Core");
 
-        var errors = await NewService().ValidateWorkspaceAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
+        using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
 
-        errors[nameof(ProjectPlan.SharedExtensionAppIds)].Should().Contain("would share the folder Core");
+        zip.GetEntry("AcmeCustomer/CRONUSProfiles/app.json").Should().NotBeNull();
+        ReadEntry(zip.GetEntry("AcmeCustomer/Core/app.json")!).Should().NotContain("kept as written", "the template's Core is left alone");
+    }
+
+    [Fact]
+    public async Task A_copied_app_json_with_a_byte_order_mark_is_read()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+        var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: "Profiles", byteOrderMark: true);
+
+        using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
+
+        zip.GetEntry("AcmeCustomer/Profiles/app.json").Should().NotBeNull();
     }
 
     [Fact]
@@ -1063,7 +1075,7 @@ public sealed class WorkspaceGenerationTests : IDisposable
     /// With a <paramref name="folder"/>, the build kept its source, taken from that folder of
     /// its repository; with null it kept none, as a build from before #1921.
     /// </summary>
-    private async Task<string> SeedSharedExtensionAsync(string version, string? folder)
+    private async Task<string> SeedSharedExtensionAsync(string version, string? folder, bool byteOrderMark = false)
     {
         await using var ctx = _db.NewContext();
         var now = DateTime.UtcNow;
@@ -1100,7 +1112,8 @@ public sealed class WorkspaceGenerationTests : IDisposable
             var dir = Directory.CreateTempSubdirectory("shared-src-");
             try
             {
-                File.WriteAllText(Path.Combine(dir.FullName, "app.json"), CopiedAppJson(appId));
+                File.WriteAllText(Path.Combine(dir.FullName, "app.json"), CopiedAppJson(appId),
+                    new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: byteOrderMark));
                 Directory.CreateDirectory(Path.Combine(dir.FullName, "src"));
                 File.WriteAllText(Path.Combine(dir.FullName, "src", "Profile.Codeunit.al"), "codeunit 70000 Profile { }");
                 Directory.CreateDirectory(Path.Combine(dir.FullName, "layouts"));

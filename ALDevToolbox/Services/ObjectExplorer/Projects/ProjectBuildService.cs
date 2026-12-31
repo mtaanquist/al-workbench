@@ -1679,7 +1679,9 @@ public sealed class ProjectBuildService
         {
             try
             {
-                var (zip, refusal) = SharedExtensionSource.Capture(app.ProjectDir, dirs);
+                var atRoot = string.Equals(Path.GetFullPath(app.ProjectDir).TrimEnd(Path.DirectorySeparatorChar),
+                    Path.GetFullPath(app.Repo.Dir).TrimEnd(Path.DirectorySeparatorChar), StringComparison.Ordinal);
+                var (zip, refusal) = SharedExtensionSource.Capture(app.ProjectDir, dirs, atRoot);
                 if (zip is null)
                 {
                     logs.Add(new PendingLog(app.Repo.RepositoryId, "Build",
@@ -3469,10 +3471,10 @@ public sealed class ProjectBuildService
     /// <summary>A captured log section accumulated during a build, before it's persisted as a <see cref="OeProjectBuildLog"/>.</summary>
     internal sealed record PendingLog(int? RepoId, string Section, string Content);
 
-    /// <summary>A compiled deliverable held in memory, before it's persisted as a <see cref="OeProjectBuildArtifact"/>.</summary>
     /// <summary>One app's folder as <see cref="SharedExtensionSource.Capture"/> zipped it, and where it came from.</summary>
     private sealed record PendingSource(string Folder, string RepositoryUrl, string CommitSha, byte[] Zip);
 
+    /// <summary>A compiled deliverable held in memory, before it's persisted as a <see cref="OeProjectBuildArtifact"/>.</summary>
     private sealed record PendingArtifact(string FileName, string? AppId, string AppName, string AppVersion, string? Runtime, byte[] Content, int? CarriedFromBuildId = null);
 
     /// <summary>One parsed compiler diagnostic with its path already made repository-relative, before it becomes a row.</summary>

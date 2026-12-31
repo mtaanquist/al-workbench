@@ -311,7 +311,14 @@ public class GenerationService
                     $"{app.AppName} can't be copied from its newest build, which was made before builds kept the code to copy. "
                     + $"Build {app.SolutionName} again, then pick it.");
             }
-            copies.Add(ToCopiedExtension(app, source));
+            var copy = ToCopiedExtension(app, source);
+            // Two shared extensions kept in folders of the same name, or one named like a
+            // template extension, would share a folder: the later one is named after its app.
+            if (extensions.Concat(copies).Any(e => string.Equals(e.Path, copy.Path, StringComparison.OrdinalIgnoreCase)))
+            {
+                copy = copy with { Path = Services.ObjectExplorer.Projects.SharedExtensionSource.AppFolderName(copy.Name) };
+            }
+            copies.Add(copy);
         }
 
         var target = extensions[baseIndex];
@@ -389,7 +396,9 @@ public class GenerationService
         System.Text.Json.Nodes.JsonObject? json;
         try
         {
-            json = System.Text.Json.Nodes.JsonNode.Parse(content,
+            // Decoded as text, as the build reads it, so a byte-order mark is no obstacle.
+            var text = System.Text.Encoding.UTF8.GetString(content).TrimStart('\uFEFF');
+            json = System.Text.Json.Nodes.JsonNode.Parse(text,
                 documentOptions: new System.Text.Json.JsonDocumentOptions
                 {
                     CommentHandling = System.Text.Json.JsonCommentHandling.Skip,

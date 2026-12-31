@@ -17,6 +17,21 @@ public static class SharedExtensionSource
     /// <summary>The most bytes the copied files may add up to, before compression.</summary>
     public const long MaxTotalBytes = 50L * 1024 * 1024;
 
+    /// <summary>
+    /// Repository furniture left out when the app sits at the repository root: CI set-up and
+    /// the workspace file belong to the shared extension's repository, not to a customer's.
+    /// </summary>
+    private static readonly HashSet<string> RootOnlySkippedFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".github", ".AL-Go", ".azuredevops", ".devcontainer",
+    };
+
+    /// <summary>Folder names that say nothing about the app, so a copy is named after the app instead.</summary>
+    private static readonly HashSet<string> GenericFolderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "app", "apps", "src", "source", "extension", "main", "base",
+    };
+
     /// <summary>Folders never copied, at any depth, matched without regard to case.</summary>
     private static readonly HashSet<string> SkippedFolders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -25,15 +40,18 @@ public static class SharedExtensionSource
 
     /// <summary>
     /// The folder a copy is written to in a new workspace: the last part of the folder the
-    /// app had in its own repository, or the app's name in PascalCase when it sat at the root.
+    /// app had in its own repository, or the app's name in PascalCase when it sat at the root
+    /// or in a folder whose name says nothing about it (<c>App</c>, <c>src</c>).
     /// </summary>
     public static string FolderName(string folder, string appName)
     {
         var last = folder.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
-        return string.IsNullOrWhiteSpace(last)
-            ? Generation.CustomerNaming.Apply(appName, Domain.ValueObjects.NamingStyle.PascalCase)
-            : last;
+        return string.IsNullOrWhiteSpace(last) || GenericFolderNames.Contains(last) ? AppFolderName(appName) : last;
     }
+
+    /// <summary>The app's name in PascalCase, the folder name a copy falls back to.</summary>
+    public static string AppFolderName(string appName) =>
+        Generation.CustomerNaming.Apply(appName, Domain.ValueObjects.NamingStyle.PascalCase);
 
     /// <summary>
     /// Zips <paramref name="appDir"/>, paths relative to it with forward slashes. Returns
@@ -41,10 +59,12 @@ public static class SharedExtensionSource
     /// </summary>
     /// <param name="appDir">The folder holding the app's <c>app.json</c>.</param>
     /// <param name="otherAppDirs">
-    /// The build's other app folders. One nested inside <paramref name="appDir"/> (a test
-    /// app beside the code, say) is its own extension and is left out.
+    /// The build's other app folders. One nested inside <paramref name="appDir"/> is its own
+    /// extension and is left out, and so is any other subfolder holding an <c>app.json</c>
+    /// (a test app beside the code, which the build skips).
     /// </param>
-    public static (byte[]? Zip, string? Refusal) Capture(string appDir, IEnumerable<string> otherAppDirs)
+    /// <param name="atRepositoryRoot">The app sits at its repository's root, so the repository's own furniture is left out too.</param>
+    public static (byte[]? Zip, string? Refusal) Capture(string appDir, IEnumerable<string> otherAppDirs, bool atRepositoryRoot = false)
     {
         var root = Path.GetFullPath(appDir);
         var nested = otherAppDirs
@@ -65,6 +85,7 @@ public static class SharedExtensionSource
                 // A link may point anywhere on the build machine; only real files are copied.
                 if (info.LinkTarget is not null) continue;
                 if (info.Name.EndsWith(".app", StringComparison.OrdinalIgnoreCase)) continue;
+                if (dir == root && atRepositoryRoot && info.Name.EndsWith(".code-workspace", StringComparison.OrdinalIgnoreCase)) continue;
                 files.Add((file, Path.GetRelativePath(root, file).Replace('\\', '/')));
                 total += info.Length;
                 if (files.Count > MaxFiles)
@@ -76,6 +97,8 @@ public static class SharedExtensionSource
             {
                 var info = new DirectoryInfo(sub);
                 if (info.LinkTarget is not null || SkippedFolders.Contains(info.Name) || nested.Contains(Path.GetFullPath(sub))) continue;
+                if (dir == root && atRepositoryRoot && RootOnlySkippedFolders.Contains(info.Name)) continue;
+                if (File.Exists(Path.Combine(sub, "app.json"))) continue;
                 pending.Push(sub);
             }
         }

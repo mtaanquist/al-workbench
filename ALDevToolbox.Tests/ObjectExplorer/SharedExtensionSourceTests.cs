@@ -32,12 +32,28 @@ public sealed class SharedExtensionSourceTests : IDisposable
         Write("Test/app.json", "{}");
         Write("Test/src/ProfileTest.Codeunit.al");
 
-        var (zip, refusal) = SharedExtensionSource.Capture(_dir.FullName, [_dir.FullName, Path.Combine(_dir.FullName, "Test")]);
+        // The test app is not among the build's apps: the build skips test apps, and the
+        // copy leaves out any subfolder that holds an app.json of its own.
+        var (zip, refusal) = SharedExtensionSource.Capture(_dir.FullName, [_dir.FullName]);
 
         refusal.Should().BeNull();
         var files = SharedExtensionSource.Read(zip!);
         files.Select(f => f.Path).Should().Equal("Translations/Profiles.da-DK.xlf", "app.json", "src/Profile.Codeunit.al");
         Encoding.UTF8.GetString(files.Single(f => f.Path == "src/Profile.Codeunit.al").Content).Should().Be("codeunit 70000 Profile { }");
+    }
+
+    [Fact]
+    public void An_app_at_the_repository_root_leaves_the_repositorys_own_set_up_behind()
+    {
+        Write("app.json", "{}");
+        Write("src/Profile.Codeunit.al");
+        Write(".github/workflows/build.yaml");
+        Write(".AL-Go/settings.json");
+        Write("Profiles.code-workspace");
+
+        var (zip, _) = SharedExtensionSource.Capture(_dir.FullName, [], atRepositoryRoot: true);
+
+        SharedExtensionSource.Read(zip!).Select(f => f.Path).Should().Equal("app.json", "src/Profile.Codeunit.al");
     }
 
     [Fact]
@@ -69,6 +85,7 @@ public sealed class SharedExtensionSourceTests : IDisposable
     [Theory]
     [InlineData("src/Profiles", "CRONUS Profiles", "Profiles")]
     [InlineData("", "CRONUS Profiles", "CRONUSProfiles")]
+    [InlineData("App", "CRONUS Profiles", "CRONUSProfiles")]
     public void The_copy_is_named_after_its_folder_or_else_its_app(string folder, string appName, string expected) =>
         SharedExtensionSource.FolderName(folder, appName).Should().Be(expected);
 }
