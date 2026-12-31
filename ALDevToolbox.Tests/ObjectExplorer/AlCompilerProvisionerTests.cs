@@ -143,6 +143,7 @@ public sealed class AlCompilerProvisionerTests : IDisposable
         resolved!.Version.Should().Be("18.0.41.62505", "a newer stable on the feed never replaces the installed one by itself");
         resolved.AlcPath.Should().Be(Path.Combine(_root, "18.0.41.62505", "bin", "alc.dll"));
         File.ReadAllText(resolved.AlcPath).Should().Be("compiler");
+        resolved.NeedsRollForward.Should().BeTrue("a net10.0 compiler only starts on the .NET 11 runtime with roll-forward (#1748)");
         File.Exists(Path.Combine(_root, "installed.json")).Should().BeFalse();
         Directory.Exists(Path.Combine(_root, "bin")).Should().BeFalse();
         feed.Downloads.Should().BeEmpty();
@@ -337,6 +338,13 @@ public sealed class AlCompilerProvisionerTests : IDisposable
         var entries = new[] { "tools/net8.0/any/alc.dll", "tools/net10.0/any/alc.dll", "tools/net11.0/any/alc.dll" };
         AlCompilerProvisioner.PickLayout(entries, runtimeMajor: 11)!.Tfm.Should().Be("net11.0");
         AlCompilerProvisioner.PickLayout(entries, runtimeMajor: 10)!.Tfm.Should().Be("net10.0");
+    }
+
+    [Fact]
+    public void PickLayout_ignores_folders_that_are_not_netN()
+    {
+        var entries = new[] { "tools/netstandard2.0/any/alc.dll", "tools/net472/any/alc.dll", "tools/net10.0/any/alc.dll" };
+        AlCompilerProvisioner.PickLayout(entries, runtimeMajor: 11)!.Tfm.Should().Be("net10.0");
     }
 
     [Fact]

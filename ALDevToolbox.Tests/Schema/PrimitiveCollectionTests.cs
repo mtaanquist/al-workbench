@@ -38,5 +38,6 @@ public sealed class PrimitiveCollectionTests
         && (type.IsArray
             || (type.IsGenericType && type.GetGenericTypeDefinition() is var d
                 && (d == typeof(List<>) || d == typeof(IList<>) || d == typeof(ICollection<>)
-                    || d == typeof(IReadOnlyList<>) || d == typeof(IEnumerable<>) || d == typeof(HashSet<>))));
+                    || d == typeof(IReadOnlyList<>) || d == typeof(IReadOnlyCollection<>) || d == typeof(IEnumerable<>)
+                    || d == typeof(HashSet<>) || d == typeof(ISet<>) || d == typeof(System.Collections.ObjectModel.Collection<>))));
 }

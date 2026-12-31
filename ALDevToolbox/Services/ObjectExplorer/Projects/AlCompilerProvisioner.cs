@@ -672,7 +672,8 @@ public sealed class AlCompilerProvisioner
             var tfms = names
                 .Where(n => n.StartsWith(root, StringComparison.Ordinal))
                 .Select(n => n.Split('/'))
-                .Where(p => p.Length == depth && p[1].StartsWith("net", StringComparison.Ordinal) && p[^1] == entry)
+                // netN.0 only: netstandard2.0 or net472 would misorder against the runtime.
+                .Where(p => p.Length == depth && NetTfm.IsMatch(p[1]) && p[^1] == entry)
                 .Select(p => p[1])
                 .Distinct()
                 .ToList();
@@ -690,6 +691,9 @@ public sealed class AlCompilerProvisioner
 
     /// <summary>Retained for callers that only need the framework folder; see <see cref="PickLayout"/>.</summary>
     public static string? PickTfm(IEnumerable<string> entryNames) => PickLayout(entryNames)?.Tfm;
+
+    private static readonly System.Text.RegularExpressions.Regex NetTfm =
+        new(@"^net\d+\.\d+$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static int ParseNetMajor(string tfm)
     {

@@ -188,7 +188,7 @@ jobs:
         # We deliberately do NOT pass --locked-mode: the Web SDK adds an implicit
         # Microsoft.AspNetCore.App.Internal.Assets reference whose version tracks
         # the SDK/runtime patch, which floats between the CI runner and the
-        # Dockerfile's sdk:10.0 image — locked mode would reject every patch bump
+        # Dockerfile's sdk:11.0 image — locked mode would reject every patch bump
         # (NU1004). Enforcing it would require pinning the exact SDK patch across
         # CI and the image, which is more fragile than it's worth here. See #394.
         run: dotnet restore

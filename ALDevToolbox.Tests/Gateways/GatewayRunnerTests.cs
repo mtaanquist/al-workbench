@@ -281,6 +281,7 @@ public sealed class GatewayRunnerTests : IDisposable
         // request, and whether that request still reads its refusal depends on when the
         // HTTP stack checks for cancellation (it does on .NET 11, #1748), so the last
         // attempt may or may not have its line.
+        _workbench.Requests.Should().HaveCount(30);
         _clock.Delays.Should().HaveCount(29);
         _log.Messages(GatewayLog.CredentialRefusedId).Count().Should().BeInRange(29, 30);
         _clock.Delays.Should().OnlyContain(d => d <= Backoff.Maximum);
