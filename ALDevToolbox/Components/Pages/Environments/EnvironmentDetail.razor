@@ -2408,9 +2408,11 @@
     /// Re-reads the licence and the service tier actions every few seconds while a licence
     /// is being imported or a restart, stop or start is with the gateway (#1371), so the
     /// cards say how it went without a reload. Stops when the import ends, when the
-    /// page is left, when the page moves on to another environment (which starts its own
-    /// watch if it needs one), or after 30 minutes - a restart group of slow tiers is the
-    /// long case.
+    /// page is left, or when the page moves on to another environment (which starts its own
+    /// watch if it needs one). After 30 minutes it reads once a minute instead (a restart
+    /// group of slow tiers is the long case), rather than giving up and leaving "Running"
+    /// on the page until a reload (#1846). Every command ends in time, since the gateway's
+    /// sweep fails one nobody reports on, so the day's cap is only a backstop.
     /// </summary>
     private void WatchLicenceImport()
     {
@@ -2420,12 +2422,14 @@
         _licenceWatch = watch;
         _ = Task.Run(async () =>
         {
-            var until = DateTime.UtcNow.AddMinutes(30);
+            var started = DateTime.UtcNow;
+            var slowFrom = started.AddMinutes(30);
+            var until = started.AddDays(1);
             try
             {
                 while (!watch.IsCancellationRequested && DateTime.UtcNow < until)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(5), watch.Token);
+                    await Task.Delay(DateTime.UtcNow < slowFrom ? TimeSpan.FromSeconds(5) : TimeSpan.FromMinutes(1), watch.Token);
                     var pending = true;
                     await InvokeAsync(async () =>
                     {

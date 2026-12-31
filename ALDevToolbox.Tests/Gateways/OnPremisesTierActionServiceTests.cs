@@ -649,6 +649,20 @@ public sealed class OnPremisesTierActionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_booking_in_the_last_minutes_of_the_change_hours_is_refused()
+    {
+        await SetPolicyAsync(changeHours: "20:00-06:00", timeZone: "UTC");
+        var nextMorning = Start.UtcDateTime.Date.AddDays(1);
+
+        // 05:58 is inside the window, but the half-minute sweep could send it after 06:00.
+        var tooLate = () => BookAsync(ServiceTierAction.Restart, nextMorning.AddHours(5).AddMinutes(58));
+        (await tooLate.Should().ThrowAsync<PlanValidationException>()).Which.Errors["runAt"]
+            .Should().Contain("at least 5 minutes before it ends");
+
+        await BookAsync(ServiceTierAction.Restart, nextMorning.AddHours(5).AddMinutes(55));
+    }
+
+    [Fact]
     public async Task A_booking_outside_the_customers_change_hours_is_refused_when_booked()
     {
         await SetPolicyAsync(changeHours: "20:00-06:00", timeZone: "UTC");

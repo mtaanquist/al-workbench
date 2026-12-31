@@ -3,6 +3,7 @@ using ALDevToolbox.Domain.Entities;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.ObjectExplorer.Bc;
+using ALDevToolbox.Services.ObjectExplorer.Projects;
 using Microsoft.EntityFrameworkCore;
 
 namespace ALDevToolbox.Services.Gateways;
@@ -229,6 +230,10 @@ public sealed class OnPremisesEnvironmentService
         var orgId = _orgContext.CurrentOrganizationId
             ?? throw new InvalidOperationException("Linking a service tier needs an authenticated request.");
 
+        // Saving the hosting takes the same lock before it checks for linked tiers, so the
+        // hosting read below cannot go stale before the link is saved (#1846).
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await ProjectCustomerInfoService.LockProjectAsync(_db, projectId, orgId, ct);
         var project = await _db.OeProjects.AsNoTracking()
             .Where(p => p.Id == projectId && p.DeletedAt == null)
             .Select(p => new { p.Id, p.Name, p.HostingType })
@@ -362,6 +367,7 @@ public sealed class OnPremisesEnvironmentService
             _db.ChangeTracker.Clear();
             throw Invalid("InstanceId", "This service tier or name was taken a moment ago. Reload and try again.");
         }
+        await tx.CommitAsync(ct);
 
         _logger.LogInformation(
             "User {UserId} linked service tier {InstanceId} tenant {TenantId} to project {ProjectId} as environment {EnvironmentId} ({EnvironmentName}); revived {Revived}.",

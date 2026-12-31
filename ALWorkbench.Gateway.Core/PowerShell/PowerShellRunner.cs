@@ -235,6 +235,11 @@ public sealed class PowerShellRunner
         }
         var marker = "ALWB-RESULT-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         var insideResult = false;
+        // The result block as it went past, kept apart from the output the process runner
+        // caps: a script that logs more than that cap would otherwise lose the block that
+        // comes after its log and be reported as returning nothing (#1846).
+        var markers = 0;
+        var resultLines = new List<string>();
         var spec = BuildSpec(operation, target, parameters, timeout, marker) with
         {
             OnOutputLine = line =>
@@ -242,13 +247,36 @@ public sealed class PowerShellRunner
                 if (line == marker)
                 {
                     insideResult = !insideResult;
+                    markers++;
                     return;
                 }
-                if (!insideResult) progress?.Invoke(line);
+                if (insideResult)
+                {
+                    if (markers == 1) resultLines.Add(line);
+                }
+                else
+                {
+                    progress?.Invoke(line);
+                }
             },
         };
         var outcome = await _processes.RunAsync(spec, ct).ConfigureAwait(false);
-        return Interpret(outcome, marker);
+        return Interpret(WithResultBlock(outcome, marker, markers, resultLines), marker);
+    }
+
+    /// <summary>
+    /// <paramref name="outcome"/> with the result block put back at its end when the capped
+    /// output lost it but it was seen whole as it went past. Otherwise unchanged.
+    /// </summary>
+    internal static ProcessOutcome WithResultBlock(ProcessOutcome outcome, string marker, int markersSeen, IReadOnlyList<string> resultLines)
+    {
+        if (markersSeen != 2 || outcome.StandardOutput.Contains(marker, StringComparison.Ordinal)) return outcome;
+        var block = new StringBuilder(outcome.StandardOutput);
+        if (block.Length > 0 && block[^1] != '\n') block.Append('\n');
+        block.Append(marker).Append('\n');
+        foreach (var line in resultLines) block.Append(line).Append('\n');
+        block.Append(marker).Append('\n');
+        return outcome with { StandardOutput = block.ToString() };
     }
 
     /// <summary>Reads the child's output: the result between the markers, the rest as log.</summary>
