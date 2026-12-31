@@ -1,5 +1,6 @@
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
+using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.ObjectExplorer.Import;
 using Microsoft.EntityFrameworkCore;
 
@@ -24,9 +25,9 @@ public sealed class SharedExtensionService
     }
 
     /// <summary>
-    /// The apps of every shared extension's newest successful build, for New Workspace and
-    /// New Extension to offer as dependencies, ordered by solution and app name. A shared
-    /// extension that has not built yet offers nothing.
+    /// The apps of every shared extension's newest successful build, for New Workspace to copy
+    /// in and New Extension to offer as dependencies, ordered by solution and app name. A
+    /// shared extension that has not built yet offers nothing.
     /// </summary>
     public Task<List<SharedExtensionApp>> ListAvailableAsync(CancellationToken ct = default) => ReadAvailableAsync(_db, ct);
 
@@ -49,7 +50,11 @@ public sealed class SharedExtensionService
         var artifacts = await db.OeProjectBuildArtifacts.AsNoTracking()
             .Where(a => buildIds.Contains(a.ProjectBuildId))
             .OrderByDescending(a => a.ProjectBuild!.StartedAt).ThenByDescending(a => a.ProjectBuildId).ThenBy(a => a.Id)
-            .Select(a => new { a.Id, a.ProjectBuildId, a.AppId, a.AppName, a.AppVersion, a.ProjectBuild!.ReleaseId })
+            .Select(a => new
+            {
+                a.Id, a.ProjectBuildId, a.AppId, a.AppName, a.AppVersion, a.ProjectBuild!.ReleaseId,
+                SourceFolder = db.OeProjectBuildArtifactSources.Where(s => s.ArtifactId == a.Id).Select(s => s.Folder).FirstOrDefault(),
+            })
             .ToListAsync(ct);
         // The publisher, from the build's Object Explorer index where it has one, so the
         // package itself is read only for a build that was never indexed.
@@ -79,13 +84,21 @@ public sealed class SharedExtensionService
             // An app.json dependency needs a publisher; an app that gives none can't be offered.
             if (string.IsNullOrWhiteSpace(publisher) || !seen.Add(appGuid.ToString())) continue;
             var projectId = byBuild[artifact.ProjectBuildId];
-            result.Add(new SharedExtensionApp(projectId, names[projectId], appGuid.ToString(), artifact.AppName, publisher, artifact.AppVersion));
+            result.Add(new SharedExtensionApp(projectId, names[projectId], appGuid.ToString(), artifact.AppName, publisher, artifact.AppVersion,
+                artifact.Id, artifact.SourceFolder is null ? null : SharedExtensionSource.FolderName(artifact.SourceFolder, artifact.AppName)));
         }
         return result
             .OrderBy(a => a.SolutionName, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(a => a.AppName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
     }
+
+    /// <summary>
+    /// The source <paramref name="artifactId"/>'s build kept for New Workspace to copy (#1921),
+    /// or null when that build kept none. Read through the organisation's query filter.
+    /// </summary>
+    public static Task<OeProjectBuildArtifactSource?> ReadSourceAsync(AppDbContext db, int artifactId, CancellationToken ct) =>
+        db.OeProjectBuildArtifactSources.AsNoTracking().FirstOrDefaultAsync(s => s.ArtifactId == artifactId, ct);
 
     private static async Task<AppManifest?> ReadManifestAsync(AppDbContext db, int artifactId, CancellationToken ct)
     {
@@ -100,10 +113,10 @@ public sealed class SharedExtensionService
     /// The solutions the caller can see whose newest successful build compiled against
     /// <paramref name="sharedProjectId"/>'s apps, with the version each took.
     /// </summary>
-    /// <exception cref="ProjectAccessDeniedException">The caller may not see that solution.</exception>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see that solution, or it does not exist.</exception>
     public async Task<List<SharedExtensionUse>> ListUsedByAsync(int sharedProjectId, CancellationToken ct = default)
     {
-        await _access.EnsureCanViewAsync(sharedProjectId, ct);
+        await EnsureVisibleAsync(sharedProjectId, ct);
         var snapshot = await _access.GetSnapshotAsync(ct);
         var visible = await _db.OeProjects.AsNoTracking()
             .Where(p => p.DeletedAt == null && p.Id != sharedProjectId)
@@ -132,10 +145,10 @@ public sealed class SharedExtensionService
     /// build compiled against, with the solution each came from. Empty when it has not
     /// built, or used nothing from another solution.
     /// </summary>
-    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution.</exception>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution, or it does not exist.</exception>
     public async Task<List<SharedExtensionUse>> ListUsesAsync(int projectId, CancellationToken ct = default)
     {
-        await _access.EnsureCanViewAsync(projectId, ct);
+        await EnsureVisibleAsync(projectId, ct);
         if (!(await NewestBuildsAsync(_db, [projectId], ct)).TryGetValue(projectId, out var buildId)) return [];
         var rows = await _db.OeProjectBuildDependencies.AsNoTracking()
             // Shared extensions only: a build can also take an app from another customer's
@@ -172,7 +185,7 @@ public sealed class SharedExtensionService
     /// <c>.alpackages</c> so the customer's code compiles locally. Gated like the solution
     /// itself; a package whose build has since been deleted is left out.
     /// </summary>
-    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution.</exception>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not see the solution, or it does not exist.</exception>
     public async Task<List<SharedExtensionUse>> ListSymbolPackagesAsync(int projectId, CancellationToken ct = default)
     {
         return (await ListUsesAsync(projectId, ct)).Where(u => u.SourceArtifactId is not null).ToList();
@@ -199,6 +212,21 @@ public sealed class SharedExtensionService
     }
 
     /// <summary>
+    /// Refuses a solution the caller may not see, and one that does not exist or has been
+    /// deleted, the same way, so the MCP tools' "not found" cannot tell a Private solution's
+    /// id apart from an unused one (#1894). <see cref="ProjectAccess.CanViewAsync"/> alone
+    /// lets a missing id through.
+    /// </summary>
+    private async Task EnsureVisibleAsync(int projectId, CancellationToken ct)
+    {
+        await _access.EnsureCanViewAsync(projectId, ct);
+        if (!await _db.OeProjects.AsNoTracking().AnyAsync(p => p.Id == projectId && p.DeletedAt == null, ct))
+        {
+            throw new ProjectAccessDeniedException("This solution was not found.");
+        }
+    }
+
+    /// <summary>
     /// Each solution's newest successful pipeline build for the current Business Central,
     /// the build a customer's deployment and the resolver would take.
     /// </summary>
@@ -216,9 +244,19 @@ public sealed class SharedExtensionService
     }
 }
 
-/// <summary>One app a shared extension offers as a dependency: its newest successful build's version.</summary>
-public sealed record SharedExtensionApp(int ProjectId, string SolutionName, string AppId, string AppName, string Publisher, string Version)
+/// <summary>
+/// One app a shared extension offers: its newest successful build's version. New Workspace
+/// copies it in when <see cref="CanCopy"/>, which is false for a build made before builds
+/// kept the source (#1921); New Extension adds it as a dependency.
+/// </summary>
+/// <param name="ArtifactId">The newest build's <c>.app</c> row, which the copy is taken from.</param>
+/// <param name="CopyFolder">The folder a copy lands in, or null when that build kept no source to copy.</param>
+public sealed record SharedExtensionApp(int ProjectId, string SolutionName, string AppId, string AppName, string Publisher, string Version,
+    int ArtifactId, string? CopyFolder)
 {
+    /// <summary>Whether New Workspace can copy this app in.</summary>
+    public bool CanCopy => CopyFolder is not null;
+
     /// <summary>The dependency pickers' group for shared extensions.</summary>
     public const string Category = "Shared extensions";
 

@@ -1021,10 +1021,10 @@ public sealed class ProjectService
         var lockedTeamIds = teamIds.Distinct().Order().ToArray();
         if (lockedTeamIds.Length > 0)
         {
-            await _db.Database.ExecuteSqlInterpolatedAsync(
+            await _db.Database.ExecuteSqlAsync(
                 $"SELECT 1 FROM teams WHERE id = ANY({lockedTeamIds}) AND organization_id = {orgId} ORDER BY id FOR KEY SHARE", ct);
         }
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM oe_projects WHERE id = {projectId} AND organization_id = {orgId} FOR NO KEY UPDATE", ct);
 
         var project = await _db.OeProjects

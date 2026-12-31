@@ -1416,7 +1416,12 @@
             // Real identities - version is the workspace generator's hardcoded
             // 0.0.0.1 (see GenerationService.BuildCoreAppJsonAsync); the user
             // can untick anything they don't want to depend on.
-            _dependencies = extensions
+            // A copied shared extension (#1921) is left for the user to add: the base
+            // extension already depends on it, and its ids are its own, far from the
+            // solution's, so they don't say where the next extension goes.
+            var own = extensions.Where(e => e.Kind != WorkspaceExtensionIdentity.SharedKind).ToList();
+            if (own.Count == 0) own = extensions.ToList();
+            _dependencies = own
                 .Select(e => new DependencyEntry(
                     DepId: e.Id.ToString(),
                     DepName: e.Name,
@@ -1424,7 +1429,7 @@
                     DepVersion: "0.0.0.1"))
                 .ToList();
 
-            var maxTo = extensions.Max(e => e.IdRangeTo);
+            var maxTo = own.Max(e => e.IdRangeTo);
             var size = Math.Max(1, template?.ModuleIdRangeSize ?? 1000);
             _idRangeFrom = maxTo + 1;
             _idRangeTo = _idRangeFrom + size - 1;

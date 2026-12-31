@@ -482,7 +482,7 @@ public sealed class GatewayService
     /// </summary>
     public async Task<bool> TryRecordTokenAsync(GatewayCredential gateway, string tokenId, DateTime keepUntil, CancellationToken ct = default)
     {
-        var inserted = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+        var inserted = await _db.Database.ExecuteSqlAsync($"""
             INSERT INTO gateway_seen_tokens (organization_id, gateway_id, token_id, expires_at)
             VALUES ({gateway.OrganizationId}, {gateway.GatewayId}, {tokenId}, {keepUntil})
             ON CONFLICT (gateway_id, token_id) DO NOTHING

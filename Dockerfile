@@ -6,8 +6,8 @@
 # already passed CI, which a floating tag quietly undermines. Bump the digests
 # deliberately (`docker buildx imagetools inspect <image>:<tag>`); the comment
 # line directly above each FROM records which tag the digest was resolved from.
-# mcr.microsoft.com/dotnet/sdk:10.0
-FROM mcr.microsoft.com/dotnet/sdk@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60 AS build
+# mcr.microsoft.com/dotnet/sdk:11.0
+FROM mcr.microsoft.com/dotnet/sdk@sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831 AS build
 WORKDIR /src
 
 # Restore from the project files alone so the layer survives source edits. The
@@ -37,8 +37,8 @@ RUN dotnet publish ALDevToolbox/ALDevToolbox.csproj -c Release -o /app /p:UseApp
     -p:GatewaySha256="$GATEWAY_SHA256" -p:GatewaySetupSha256="$GATEWAY_SETUP_SHA256" -p:GatewaySigned="$GATEWAY_SIGNED"
 
 # ---- Runtime stage ----
-# mcr.microsoft.com/dotnet/aspnet:10.0
-FROM mcr.microsoft.com/dotnet/aspnet@sha256:482bca7e7729e4a3231f67968b91a9ae167943e8d9f1c9b3e8f4ec0216c3afeb
+# mcr.microsoft.com/dotnet/aspnet:11.0
+FROM mcr.microsoft.com/dotnet/aspnet@sha256:7307feb1b08419ff3d001b9f0280fbc090f5ec31f8de3caddac5b460e9e284a9
 WORKDIR /app
 
 # curl is needed for the HEALTHCHECK below; the slim aspnet image no longer

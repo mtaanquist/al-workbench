@@ -62,7 +62,7 @@ internal sealed class EnvironmentUpgradeActionConfiguration : IEntityTypeConfigu
         // A booked AppSource update (#1001): the app's name for the lists, and the
         // prerequisites the person agreed to, which the worker holds Business Central to.
         entity.Property(e => e.AppName).HasColumnName("app_name").HasMaxLength(250);
-        entity.Property(e => e.PrerequisiteAppIds).HasColumnName("update_prerequisite_app_ids").HasColumnType("uuid[]");
+        entity.PrimitiveCollection(e => e.PrerequisiteAppIds).HasColumnName("update_prerequisite_app_ids").HasColumnType("uuid[]");
 
         // A service tier action on an on-premises environment (#1371) is a gateway command;
         // its outcome is read from there. A plain column, as oe_project_licenses has.

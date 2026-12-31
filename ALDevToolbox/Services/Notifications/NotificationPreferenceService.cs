@@ -82,7 +82,7 @@ public sealed class NotificationPreferenceService
         // both insert and trip the unique (user_id, category) index. Nothing is
         // tracked either, so a failed save leaves the page's context clean for
         // the next one.
-        await _db.Database.ExecuteSqlInterpolatedAsync($"""
+        await _db.Database.ExecuteSqlAsync($"""
             INSERT INTO user_notification_settings (user_id, organization_id, category, delivery, in_app, updated_at)
             VALUES ({userId}, {orgId}, {category.ToString()}, {delivery.ToString()}, {true}, {now})
             ON CONFLICT (user_id, category)
@@ -101,7 +101,7 @@ public sealed class NotificationPreferenceService
         var orgId = RequireOrganizationId();
         var now = _clock.GetUtcNow().UtcDateTime;
         // The same single-statement upsert as the email choice, leaving that alone.
-        await _db.Database.ExecuteSqlInterpolatedAsync($"""
+        await _db.Database.ExecuteSqlAsync($"""
             INSERT INTO user_notification_settings (user_id, organization_id, category, delivery, in_app, updated_at)
             VALUES ({userId}, {orgId}, {category.ToString()}, {DefaultDeliveryFor(category).ToString()}, {inApp}, {now})
             ON CONFLICT (user_id, category)

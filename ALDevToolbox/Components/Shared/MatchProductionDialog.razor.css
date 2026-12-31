@@ -1,0 +1,12 @@
+.match-prod__notes {
+    display: grid;
+    gap: var(--space-2);
+    margin: var(--space-3) 0 0;
+}
+
+/* Not a note: the allowance is a fact to weigh, not a risk. */
+.match-prod__quota {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+}

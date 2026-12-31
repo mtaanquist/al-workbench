@@ -278,7 +278,7 @@ public sealed class RawSqlBaselineTests
         actual.Should().ContainKey("ALDevToolbox/Services/ObjectExplorer/Explore/ReferenceQueryService.cs",
             "SqlQueryRaw<T>(...) is a raw read");
         actual.Should().ContainKey("ALDevToolbox/Services/Notifications/NotificationPreferenceService.cs",
-            "ExecuteSqlInterpolatedAsync is a raw write");
+            "ExecuteSqlAsync is a raw write");
         actual.Should().ContainKey("ALDevToolbox/Services/Organizations/DatabaseUsageService.cs",
             "connection.CreateCommand() is a hand-built command");
         RawSql.IsMatch("_db.OeModules.FromSqlRaw(\"SELECT 1\")").Should().BeTrue();

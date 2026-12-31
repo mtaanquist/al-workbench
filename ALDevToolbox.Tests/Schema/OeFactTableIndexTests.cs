@@ -49,7 +49,7 @@ public sealed class OeFactTableIndexTests
         foreach (var entity in entities)
         {
             var bare = entity.GetIndexes()
-                .Where(i => i.Properties.Count == 1 && i.Properties[0].GetColumnName() == "organization_id")
+                .Where(i => i.Properties.Count == 1 && i.Properties[0] is Microsoft.EntityFrameworkCore.Metadata.IReadOnlyProperty { } p && p.GetColumnName() == "organization_id")
                 .ToList();
             bare.Should().BeEmpty($"{entity.GetTableName()} must not index organization_id alone (#691)");
 
@@ -107,9 +107,11 @@ public sealed class OeFactTableIndexTests
                && string.Equals(bare, $"{fk.Properties[0].GetColumnName()} IS NOT NULL", StringComparison.OrdinalIgnoreCase);
     }
 
+    // EF Core 11 types an index's properties as IPropertyBase (an index can include
+    // complex properties), so compare by reference against the base interface.
     private static bool Covers(
-        IReadOnlyList<Microsoft.EntityFrameworkCore.Metadata.IReadOnlyProperty> indexProperties,
-        IReadOnlyList<Microsoft.EntityFrameworkCore.Metadata.IReadOnlyProperty> fkProperties)
+        IReadOnlyList<Microsoft.EntityFrameworkCore.Metadata.IReadOnlyPropertyBase> indexProperties,
+        IReadOnlyList<Microsoft.EntityFrameworkCore.Metadata.IReadOnlyPropertyBase> fkProperties)
         => indexProperties.Count >= fkProperties.Count
            && fkProperties.Select((p, i) => indexProperties[i] == p).All(match => match);
 }

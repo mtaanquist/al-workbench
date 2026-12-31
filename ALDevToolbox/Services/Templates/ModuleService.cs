@@ -287,7 +287,7 @@ public class ModuleService
     private Task LockAsync(int id, CancellationToken ct)
     {
         var orgId = RequireOrganizationId();
-        return _db.Database.ExecuteSqlInterpolatedAsync(
+        return _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM modules WHERE id = {id} AND organization_id = {orgId} FOR UPDATE", ct);
     }
 

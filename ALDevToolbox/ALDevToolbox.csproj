@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- The project prizes nullable discipline, so fail the build on nullable
@@ -69,8 +69,8 @@
          (autolinks, fenced code, tables). Safe HTML output by default; we
          render through a sanitising pipeline in MarkdownRenderer. -->
     <PackageReference Include="Markdig" Version="1.8.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.16" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="11.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.1" />
     <PackageReference Include="MimeKit" Version="5.2.1" />
     <!-- Model Context Protocol — bearer-token HTTP server mounted at /mcp,
          consumed by AI clients (Claude Desktop, Cursor, VS Code Copilot
@@ -86,19 +86,20 @@
     <PackageReference Include="OpenIddict.EntityFrameworkCore" Version="7.10.1" />
     <PackageReference Include="OpenIddict.Validation.AspNetCore" Version="7.10.1" />
     <!-- Lifts the copy OpenIddict pulls in through Microsoft.IdentityModel.Tokens
-         (10.0.2) past CVE-2026-128145 / GHSA-jhxf-6qff-p2jg (NU1903). Drop this once
-         OpenIddict depends on 10.0.16 or later itself. -->
-    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
-    <!-- Pinned to an exact patch (not 10.*) so the app and the test project
+         (10.0.2) past CVE-2026-128145 / GHSA-jhxf-6qff-p2jg (NU1903), kept on the
+         framework's own 11.0.x patch. Drop this once OpenIddict depends on a fixed
+         version (10.0.16 or later) itself. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
+    <!-- Pinned to an exact patch (not 11.*) so the app and the test project
          always compile against the SAME EF Core version. Left floating, a new
-         10.0.x patch can land in one project's restore before the other's and
+         11.0.x patch can land in one project's restore before the other's and
          the mismatch fails the test build with CS1705. Bump in lockstep with
          the EF Core refs in ALDevToolbox.Tests.csproj. -->
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16">
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1">
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
     <!-- TOTP (RFC 6238) primitives — pure managed, no native deps. -->
     <PackageReference Include="Otp.NET" Version="1.4.1" />
     <!-- QR PNG for the TOTP setup page so we don't ship a JS QR library. This

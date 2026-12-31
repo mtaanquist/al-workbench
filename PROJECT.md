@@ -13,7 +13,7 @@ holds `ALWorkbench.Gateway.Contracts/`: what the app and the on-premises gateway
 (the request and response records, the closed `GatewayVerb` set and its strict JSON converter, `GatewayProtocol` with the protocol version and the
 routes, the signed request token and the key fingerprint, `GatewayPolicyReport` (what the
 local policy file allows, sent with heartbeats) and `GatewayCommandParameters` (the parameter
-names the gateway's policy check and verbs read), and the typed `publish-install` parameters and result (`GatewayPublishInstallParameters`, `GatewayPublishInstallResult`), and `GatewayServerSettingSecrets`, which server settings both sides withhold). It is plain `net10.0` with no
+names the gateway's policy check and verbs read), and the typed `publish-install` parameters and result (`GatewayPublishInstallParameters`, `GatewayPublishInstallResult`), and `GatewayServerSettingSecrets`, which server settings both sides withhold). It is plain `net11.0` with no
 package references, because everything in it ships inside the gateway too; the Dockerfile's
 restore layer copies its csproj beside the app's. Next to it are the gateway's own two, which
 the app never references and `.dockerignore` keeps out of the image:
@@ -185,7 +185,7 @@ The frame of a page — head, filter row, loading and empty states — is the sa
 
 ## Local development environment
 
-- **SDK:** `global.json` pins .NET 10.0.300, installed via asdf — run `export PATH="$HOME/.asdf/shims:$PATH"` before any `dotnet` command, or the pin fails against the bare-PATH SDK.
+- **SDK:** `global.json` pins .NET 11.0.100, installed via asdf — run `export PATH="$HOME/.asdf/shims:$PATH"` before any `dotnet` command, or the pin fails against the bare-PATH SDK.
 - **Lock files:** building with a mismatched local SDK rewrites `packages.lock.json` with different transitive pins. Revert that churn before committing — it is noise, not a dependency change.
 - **Tests:** `dotnet test` spins up PostgreSQL via Testcontainers when Docker is running (`docker info` to check). The 8 backup tests need `pg_dump`/`pg_restore` on the host at the server's major (PG18) and skip otherwise.
 - **Running the app:** `dotnet run --project ALDevToolbox/ALDevToolbox.csproj` binds http://localhost:5246 (launchSettings wins over `ASPNETCORE_URLS`); point `ConnectionStrings__DefaultConnection` at a local Postgres and set `BOOTSTRAP_ADMIN_EMAIL`/`BOOTSTRAP_ADMIN_PASSWORD` on a fresh database. Screenshot verification uses Playwright.

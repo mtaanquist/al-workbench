@@ -22,7 +22,7 @@
   #define AppVersion "0.0.0-dev"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\bin\Release\net10.0-windows\win-x64\publish"
+  #define SourceDir "..\bin\Release\net11.0-windows\win-x64\publish"
 #endif
 #ifndef OutputDir
   #define OutputDir "out"

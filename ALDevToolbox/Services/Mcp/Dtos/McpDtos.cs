@@ -30,7 +30,7 @@ public sealed record ProjectPlanInput(
     IReadOnlyList<string>? SelectedModuleKeys = null,
     [property: Description("Optional short form of the customer's name used in extension names, e.g. JM. Leave out to use the full name.")]
     string? ShortName = null,
-    [property: Description("App ids of shared extensions the workspace's first extension should depend on, from list_shared_extensions. They are added to app.json at the version of their newest build, never copied in. Leave out for none.")]
+    [property: Description("App ids of shared extensions to copy into the workspace, from list_shared_extensions (only ones with canCopy true). Each is copied in as its own extension folder, as its newest build had it and keeping its app id, and the workspace's first extension depends on the copy. Leave out for none.")]
     IReadOnlyList<string>? SharedExtensionAppIds = null)
 {
     public ProjectPlan ToDomain() => new(
