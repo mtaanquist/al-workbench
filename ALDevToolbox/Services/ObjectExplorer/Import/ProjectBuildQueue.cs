@@ -114,7 +114,7 @@ public sealed class ProjectBuildQueue
     /// the waiting builds as they stand, so it is the line's order now: a build queued later
     /// with a better priority can still move ahead. A build held back by a running build of
     /// its own pipeline stays held back for the whole replay, so it counts everything else
-    /// as ahead of it. Counts every organisation's builds, since they share the machine;
+    /// as ahead of it; so does one behind a build of its pipeline the replay placed first. Counts every organisation's builds, since they share the machine;
     /// only the numbers leave this class. One call answers every build, so the lock is
     /// taken once per read.
     /// </summary>
@@ -129,10 +129,13 @@ public sealed class ProjectBuildQueue
                 .ToList();
             var positions = new Dictionary<int, int>(remaining.Count);
             var ahead = 0;
+            // A build placed in the replay is handed out, so from then on it holds its
+            // pipeline exactly as a running build does.
+            var held = new HashSet<string>(_runningKeys);
             while (remaining.Count > 0)
             {
                 Waiting? best = null;
-                var passed = new HashSet<string>(_runningKeys);
+                var passed = new HashSet<string>(held);
                 foreach (var w in remaining)
                 {
                     if (w.Order.SerialKey is { } key && !passed.Add(key)) continue;
@@ -146,6 +149,7 @@ public sealed class ProjectBuildQueue
                     break;
                 }
                 positions.TryAdd(best.Job.ReleaseId, ahead++);
+                if (best.Order.SerialKey is { } placed) held.Add(placed);
                 remaining.Remove(best);
             }
             return positions;
