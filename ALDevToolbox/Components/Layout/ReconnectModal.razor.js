@@ -22,6 +22,52 @@ function handleReconnectStateChanged(event) {
         document.addEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
     } else if (event.detail.state === "rejected") {
         location.reload();
+    } else if (event.detail.state === "paused") {
+        showModalIfClosed();
+        // The server pauses every open page when it shuts down for a deploy
+        // (CircuitShutdownPause). Keep trying to resume until the new
+        // container answers, so the page carries on without a click.
+        if (event.detail.remote) {
+            resumeWhenServerIsBack();
+        }
+    } else if (event.detail.state === "resume-failed") {
+        showModalIfClosed();
+    }
+}
+
+function showModalIfClosed() {
+    if (reconnectModal && !reconnectModal.open) {
+        reconnectModal.showModal();
+    }
+}
+
+// Two minutes covers an image pull and the startup work before /readyz;
+// after that the Resume button is left for the user.
+const resumeAttemptDelaysMs = [1000, 2000, 2000, 3000, 3000, 5000, 5000, 5000, 5000, 5000, 5000, 10000, 10000, 10000, 10000, 10000, 10000, 10000];
+let autoResuming = false;
+
+async function resumeWhenServerIsBack() {
+    if (autoResuming) {
+        return;
+    }
+    autoResuming = true;
+    try {
+        for (const delay of resumeAttemptDelaysMs) {
+            await new Promise(resolve => setTimeout(resolve, delay));
+            try {
+                if (await Blazor.resumeCircuit()) {
+                    reconnectModal?.close();
+                } else {
+                    // The server is back but no longer knows the page.
+                    location.reload();
+                }
+                return;
+            } catch {
+                // Not back yet.
+            }
+        }
+    } finally {
+        autoResuming = false;
     }
 }
 

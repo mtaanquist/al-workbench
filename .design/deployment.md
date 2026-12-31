@@ -74,6 +74,15 @@ Standard:
 2. Stop container.
 3. Start new container against the same volume.
 
+Open pages ride through it. When the app is told to stop it asks every open
+interactive page to pause (`CircuitShutdownPause`, up to five seconds, inside
+Docker's ten-second stop grace). A paused page shows "AL Workbench is
+restarting" and keeps trying to resume until the new container answers, then
+carries on in place. The page's state travels through the browser, encrypted
+with the Data Protection key ring, so this depends on `app-keys` surviving the
+upgrade like everything else does. A page that could not pause in time falls
+back to the reconnect dialog, as before (#1763).
+
 ### Upgrading an install that ran as root (one-off)
 
 Named volumes created by an older image are owned by `root`, and the non-root app cannot write to them. Do the one-off chown after pulling the new image and before starting it:
