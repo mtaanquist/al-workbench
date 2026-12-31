@@ -309,7 +309,7 @@
                             @if (row.LastBuild is { } live && _progress.GetValueOrDefault(live.Id) is { } running)
                             {
                                 <a class="repos__build repos__build--running" href="@live.Href" title="Open the build">
-                                    <BuildProgressLine Progress="@running" ShowIcon="true" />
+                                    <BuildProgressLine Progress="@running" ShowIcon="@true" />
                                 </a>
                             }
                             else if (row.LastBuild is { } build)
