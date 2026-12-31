@@ -131,6 +131,14 @@ else if (Uses is { Count: > 0 })
     {
         if (!UsedBy || _loadedFor == Id) return;
         _loadedFor = Id;
-        _rows = await SharedExtensions.ListUsedByAsync(Id, _gone.Token);
+        try
+        {
+            _rows = await SharedExtensions.ListUsedByAsync(Id, _gone.Token);
+        }
+        catch (ALDevToolbox.Domain.ValueObjects.ProjectAccessDeniedException)
+        {
+            // Deleted, or taken out of the caller's reach, since the page loaded.
+            _rows = [];
+        }
     }
 }

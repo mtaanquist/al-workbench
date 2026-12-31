@@ -91,6 +91,23 @@ public sealed class SharedExtensionToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_deleted_solution_reads_as_not_found()
+    {
+        var seeded = await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            var row = await ctx.OeProjects.FindAsync(seeded.Customer);
+            row!.DeletedAt = DateTime.UtcNow;
+            await ctx.SaveChangesAsync();
+        }
+
+        await using var read = _db.NewContext();
+        var symbols = () => NewTools(read).GetSolutionSharedSymbolsAsync(seeded.Customer);
+
+        (await symbols.Should().ThrowAsync<McpException>()).WithMessage($"Solution {seeded.Customer} was not found in this organisation.");
+    }
+
+    [Fact]
     public async Task A_Private_solution_the_caller_is_not_on_reads_the_same_as_one_that_does_not_exist()
     {
         var seeded = await SeedAsync();
