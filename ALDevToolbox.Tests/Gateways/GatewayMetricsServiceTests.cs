@@ -197,6 +197,29 @@ public sealed class GatewayMetricsServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_tier_chart_picks_its_own_tier_from_a_computer_running_several()
+    {
+        var gatewayId = await GatewayAsync();
+        GatewayTierMetrics Tier(string machine, string instance, double cpu) => new()
+        {
+            Machine = machine, Instance = instance,
+            CpuAverage = cpu, CpuPeak = cpu, MemoryAverage = 1, MemoryPeak = 1, RunningSamples = 4,
+        };
+        await RecordAsync(gatewayId, Summary(4, 10, 20, 4_000, 300) with
+        {
+            Tiers = [Tier("CRONUS-BC01", "BC240", 5), Tier("CRONUS-BC01", "BC250", 7), Tier("CRONUS-BC02", "BC250", 9)],
+        });
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await RecordAsync(gatewayId, Summary(4, 10, 20, 4_000, 300) with { Tiers = [Tier("CRONUS-BC02", "BC250", 3)] });
+
+        await using var ctx = _db.NewContext();
+        (await Service(ctx).GetTierAsync(gatewayId, "cronus-bc01", "Bc250", GatewayMetricRange.Day))
+            .Should().ContainSingle().Which.CpuAverage.Should().Be(7);
+        (await Service(ctx).GetTierAsync(gatewayId, "CRONUS-BC02", "BC250", GatewayMetricRange.Day))
+            .Select(p => p.CpuAverage).Should().Equal(9, 3);
+    }
+
+    [Fact]
     public async Task The_gateway_page_knows_when_customer_IT_turned_readings_off()
     {
         var gatewayId = await GatewayAsync();
