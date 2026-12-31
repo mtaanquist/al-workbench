@@ -36,6 +36,7 @@
          passes its SHA-256 and whether it was signed, so the Gateways page can show
          the hash beside the download. Read by Services/Gateways/GatewayBuild. -->
     <AssemblyMetadata Include="GatewaySha256" Value="$(GatewaySha256)" Condition="'$(GatewaySha256)' != ''" />
+    <AssemblyMetadata Include="GatewaySetupSha256" Value="$(GatewaySetupSha256)" Condition="'$(GatewaySetupSha256)' != ''" />
     <AssemblyMetadata Include="GatewaySigned" Value="$(GatewaySigned)" Condition="'$(GatewaySigned)' != ''" />
   </ItemGroup>
 

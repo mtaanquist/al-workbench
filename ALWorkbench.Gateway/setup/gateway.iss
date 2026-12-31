@@ -6,7 +6,8 @@
 ; (install, register, uninstall), so the setup program and a person at a command
 ; prompt do exactly the same thing. See .design/on-prem-gateway.md, "Setup program".
 ;
-; Built by staging.yml with:
+; Built by release.yml and staging.yml through scripts/build-gateway-setup.ps1, which
+; pins the Inno Setup version and runs:
 ;   ISCC.exe /DAppVersion=<version> /DSourceDir=<publish folder> /DOutputDir=<folder> gateway.iss
 ;
 ; Upgrading: running a newer setup over an older one stops the service (waiting while
@@ -48,7 +49,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir={#OutputDir}
-OutputBaseFilename=ALWorkbench.Gateway.Setup-{#AppVersion}
+; One name for every version, like the program itself: the release asset, the
+; Gateways page's link and the setup guide's commands all name this file.
+OutputBaseFilename=ALWorkbench.Gateway.Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
