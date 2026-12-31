@@ -235,6 +235,11 @@ public sealed class PowerShellRunner
         }
         var marker = "ALWB-RESULT-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         var insideResult = false;
+        // The result block as it went past, kept apart from the output the process runner
+        // caps: a script that logs more than that cap would otherwise lose the block that
+        // comes after its log and be reported as returning nothing (#1846).
+        var markers = 0;
+        var resultLines = new List<string>();
         var spec = BuildSpec(operation, target, parameters, timeout, marker) with
         {
             OnOutputLine = line =>
@@ -242,13 +247,45 @@ public sealed class PowerShellRunner
                 if (line == marker)
                 {
                     insideResult = !insideResult;
+                    markers++;
                     return;
                 }
-                if (!insideResult) progress?.Invoke(line);
+                if (insideResult)
+                {
+                    if (markers == 1) resultLines.Add(line);
+                }
+                else
+                {
+                    progress?.Invoke(line);
+                }
             },
         };
         var outcome = await _processes.RunAsync(spec, ct).ConfigureAwait(false);
-        return Interpret(outcome, marker);
+        return Interpret(WithResultBlock(outcome, marker, markers, resultLines), marker);
+    }
+
+    /// <summary>
+    /// <paramref name="outcome"/> with the result block as it was seen going past, whenever it
+    /// was seen whole. The capped output can have lost any part of it: the runner drops each
+    /// line that no longer fits but keeps later short ones, so near the cap the two marker
+    /// lines survive while the long result line between them does not. So whatever of the
+    /// block the capped output kept is taken out, and the captured block is put at the end.
+    /// Otherwise unchanged.
+    /// </summary>
+    internal static ProcessOutcome WithResultBlock(ProcessOutcome outcome, string marker, int markersSeen, IReadOnlyList<string> resultLines)
+    {
+        if (markersSeen != 2) return outcome;
+        var lines = outcome.StandardOutput.Split('\n').ToList();
+        var first = lines.FindIndex(l => l.TrimEnd('\r') == marker);
+        var last = lines.FindLastIndex(l => l.TrimEnd('\r') == marker);
+        if (first >= 0 && last > first) lines.RemoveRange(first, last - first + 1);
+        else if (first >= 0) lines.RemoveAt(first);
+        var block = new StringBuilder(string.Join('\n', lines));
+        if (block.Length > 0 && block[^1] != '\n') block.Append('\n');
+        block.Append(marker).Append('\n');
+        foreach (var line in resultLines) block.Append(line).Append('\n');
+        block.Append(marker).Append('\n');
+        return outcome with { StandardOutput = block.ToString() };
     }
 
     /// <summary>Reads the child's output: the result between the markers, the rest as log.</summary>

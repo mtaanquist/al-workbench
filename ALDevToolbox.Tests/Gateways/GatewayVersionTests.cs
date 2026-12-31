@@ -162,6 +162,20 @@ public sealed class GatewayVersionTests
     }
 
     [Fact]
+    public void A_release_links_the_setup_program_attached_to_the_same_release_with_its_own_hash()
+    {
+        var hash = new string('a', 64);
+        var setupHash = new string('b', 64);
+
+        var download = new GatewayBuild("12.1.0", hash, signed: false, setupSha256: setupHash).Download!;
+
+        download.SetupUrl.Should().Be("https://github.com/mtaanquist/al-workbench/releases/download/v12.1.0/ALWorkbench.Gateway.Setup.exe");
+        download.SetupChecksumUrl.Should().Be("https://github.com/mtaanquist/al-workbench/releases/download/v12.1.0/ALWorkbench.Gateway.Setup.exe.sha256");
+        download.SetupSha256.Should().Be(setupHash.ToUpperInvariant());
+        download.Sha256.Should().Be(hash.ToUpperInvariant(), "the program alone keeps its own hash");
+    }
+
+    [Fact]
     public void A_release_candidate_links_its_own_release()
     {
         new GatewayBuild("12.1.0-rc.2", null, signed: false).Download!.Url

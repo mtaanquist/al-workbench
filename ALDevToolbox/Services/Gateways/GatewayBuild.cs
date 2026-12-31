@@ -24,11 +24,25 @@ public enum GatewayVersionState
 /// release.yml attached to the same GitHub release.
 /// </summary>
 /// <param name="Version">The release, which the gateway shares with AL Workbench.</param>
-/// <param name="Url">The program itself.</param>
+/// <param name="Url">The program itself, for installing by hand.</param>
 /// <param name="ChecksumUrl">A <c>sha256sum</c>-style file beside it.</param>
 /// <param name="Sha256">The program's SHA-256 in upper-case hex, as PowerShell's <c>Get-FileHash</c> prints it; null when the image was not stamped with one.</param>
 /// <param name="Signed">Whether the release job signed it. The page says when a release is not code-signed yet.</param>
-public sealed record GatewayDownload(string Version, string Url, string ChecksumUrl, string? Sha256, bool Signed);
+/// <param name="SetupUrl">The setup program (#1778), which installs or updates the gateway.</param>
+/// <param name="SetupChecksumUrl">A <c>sha256sum</c>-style file beside the setup program.</param>
+/// <param name="SetupSha256">The setup program's SHA-256, as <paramref name="Sha256"/>.</param>
+public sealed record GatewayDownload(
+    string Version, string Url, string ChecksumUrl, string? Sha256, bool Signed,
+    string SetupUrl, string SetupChecksumUrl, string? SetupSha256);
+
+/// <summary>Which of the two gateway downloads a link offers.</summary>
+public enum GatewayDownloadKind
+{
+    /// <summary>The setup program: installs the service, or updates an installed gateway.</summary>
+    Setup,
+    /// <summary>The program alone, for installing by hand.</summary>
+    Program,
+}
 
 /// <summary>
 /// What this AL Workbench knows about the gateway that matches it: the version it
@@ -37,9 +51,9 @@ public sealed record GatewayDownload(string Version, string Url, string Checksum
 /// compares. Singleton; it reads build-time stamps only. See
 /// <c>.design/on-prem-gateway.md</c>, "Versions and updates".
 ///
-/// <para>release.yml publishes and signs the gateway first, then passes its hash and
-/// whether it was signed into the image build (<c>GATEWAY_SHA256</c> /
-/// <c>GATEWAY_SIGNED</c>), which the csproj turns into assembly metadata the way
+/// <para>release.yml publishes and signs the gateway and its setup program first, then
+/// passes their hashes and whether they were signed into the image build
+/// (<c>GATEWAY_SHA256</c> / <c>GATEWAY_SETUP_SHA256</c> / <c>GATEWAY_SIGNED</c>), which the csproj turns into assembly metadata the way
 /// <see cref="BuildInfo"/>'s release stamp is. A local or staging build has no release
 /// version, so it offers no download: there is no release to link to.</para>
 /// </summary>
@@ -48,21 +62,28 @@ public sealed class GatewayBuild
     /// <summary>The asset name on every release. Fixed, so updating is replacing one file the service already points at.</summary>
     public const string ExecutableName = "ALWorkbench.Gateway.exe";
 
+    /// <summary>The setup program's asset name on every release, fixed like <see cref="ExecutableName"/> (#1778).</summary>
+    public const string SetupName = "ALWorkbench.Gateway.Setup.exe";
+
     private static readonly GatewayVersion Minimum = GatewayVersion.Parse(GatewayProtocol.MinimumGatewayVersion);
 
     private readonly GatewayVersion? _expected;
 
     /// <param name="workbenchVersion">This AL Workbench's release version, or null for a local or staging build.</param>
     /// <param name="sha256">The gateway program's SHA-256 as stamped by the release job, in any case.</param>
-    /// <param name="signed">Whether the release job signed it.</param>
-    public GatewayBuild(string? workbenchVersion, string? sha256, bool signed)
+    /// <param name="signed">Whether the release job signed it and its setup program.</param>
+    /// <param name="setupSha256">The setup program's SHA-256 as stamped by the release job, in any case.</param>
+    public GatewayBuild(string? workbenchVersion, string? sha256, bool signed, string? setupSha256 = null)
     {
         if (GatewayVersion.TryParse(workbenchVersion, out var parsed) && !parsed.IsPreview)
         {
             _expected = parsed;
-            var tag = "v" + parsed;
-            var baseUrl = $"{BuildInfo.RepositoryUrl}/releases/download/{tag}/{ExecutableName}";
-            Download = new GatewayDownload(parsed.ToString(), baseUrl, baseUrl + ".sha256", NormaliseHash(sha256), signed);
+            var releaseUrl = $"{BuildInfo.RepositoryUrl}/releases/download/v{parsed}/";
+            var programUrl = releaseUrl + ExecutableName;
+            var setupUrl = releaseUrl + SetupName;
+            Download = new GatewayDownload(
+                parsed.ToString(), programUrl, programUrl + ".sha256", NormaliseHash(sha256), signed,
+                setupUrl, setupUrl + ".sha256", NormaliseHash(setupSha256));
         }
     }
 
@@ -74,7 +95,8 @@ public sealed class GatewayBuild
         return new GatewayBuild(
             BuildInfo.Create(Value("ReleaseVersion"), null)?.Version,
             Value("GatewaySha256"),
-            string.Equals(Value("GatewaySigned"), "true", StringComparison.OrdinalIgnoreCase));
+            string.Equals(Value("GatewaySigned"), "true", StringComparison.OrdinalIgnoreCase),
+            Value("GatewaySetupSha256"));
     }
 
     /// <summary>The download for this release, or null when this AL Workbench is not a release build.</summary>

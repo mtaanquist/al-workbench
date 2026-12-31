@@ -17,6 +17,7 @@ namespace ALDevToolbox.Tests.Components;
 public sealed class GatewayDownloadLinkTests : IDisposable
 {
     private static readonly string Hash = "0123456789abcdef".PadRight(64, 'e');
+    private static readonly string SetupHash = "fedcba9876543210".PadRight(64, 'c');
 
     private readonly BunitContext _ctx = new();
 
@@ -25,34 +26,50 @@ public sealed class GatewayDownloadLinkTests : IDisposable
 
     public void Dispose() => _ctx.Dispose();
 
-    private IRenderedComponent<GatewayDownloadLink> Render(GatewayBuild build)
+    private IRenderedComponent<GatewayDownloadLink> Render(
+        GatewayBuild build, GatewayDownloadKind kind = GatewayDownloadKind.Setup)
     {
         _ctx.Services.AddSingleton(build);
-        return _ctx.Render<GatewayDownloadLink>(p => p.Add(c => c.IdPrefix, "gw-test"));
+        return _ctx.Render<GatewayDownloadLink>(p => p.Add(c => c.IdPrefix, "gw-test").Add(c => c.Kind, kind));
     }
 
     [Fact]
-    public void A_signed_release_links_its_own_gateway_with_the_hash_to_check()
+    public void A_signed_release_offers_its_setup_program_with_the_hash_to_check()
     {
-        var cut = Render(new GatewayBuild("12.1.0", Hash, signed: true));
+        var cut = Render(new GatewayBuild("12.1.0", Hash, signed: true, SetupHash));
 
         var link = cut.Find("a.btn");
-        link.GetAttribute("href").Should().Be("https://github.com/mtaanquist/al-workbench/releases/download/v12.1.0/ALWorkbench.Gateway.exe");
+        link.GetAttribute("href").Should().Be("https://github.com/mtaanquist/al-workbench/releases/download/v12.1.0/ALWorkbench.Gateway.Setup.exe");
         link.ClassList.Should().NotContain("btn--primary", "Add gateway stays the page's one primary action");
-        link.TextContent.Should().Contain("Download ALWorkbench.Gateway.exe");
+        link.TextContent.Should().Contain("Download ALWorkbench.Gateway.Setup.exe");
         cut.Markup.Should().Contain("Version 12.1.0");
-        cut.Find("#gw-test-sha256").TextContent.Should().Be(Hash.ToUpperInvariant());
+        cut.Find("#gw-test-sha256").TextContent.Should().Be(SetupHash.ToUpperInvariant());
         cut.Find("[data-copy-target]").GetAttribute("data-copy-target").Should().Be("#gw-test-sha256");
-        cut.Markup.Should().Contain("Get-FileHash").And.NotContain("not code-signed");
+        cut.Markup.Should().Contain("Get-FileHash .\\ALWorkbench.Gateway.Setup.exe").And.NotContain("not code-signed");
+        cut.Find(".gw-download__alt a").GetAttribute("href")
+            .Should().Be("https://github.com/mtaanquist/al-workbench/releases/download/v12.1.0/ALWorkbench.Gateway.exe",
+                "the program alone stays one click away for installing by hand");
+    }
+
+    [Fact]
+    public void The_program_alone_links_the_program_with_its_own_hash_and_no_setup()
+    {
+        var cut = Render(new GatewayBuild("12.1.0", Hash, signed: true, SetupHash), GatewayDownloadKind.Program);
+
+        cut.Find("a.btn").GetAttribute("href")
+            .Should().Be("https://github.com/mtaanquist/al-workbench/releases/download/v12.1.0/ALWorkbench.Gateway.exe");
+        cut.Find("#gw-test-sha256").TextContent.Should().Be(Hash.ToUpperInvariant());
+        cut.FindAll(".gw-download__alt").Should().BeEmpty();
+        cut.Markup.Should().NotContain("Setup.exe");
     }
 
     [Fact]
     public void An_unsigned_release_says_it_is_not_code_signed_without_calling_it_a_preview()
     {
-        var cut = Render(new GatewayBuild("12.1.0", Hash, signed: false));
+        var cut = Render(new GatewayBuild("12.1.0", Hash, signed: false, SetupHash));
 
         cut.Find(".gw-download__note").TextContent.Should().Contain("not code-signed yet").And.NotContain("preview");
-        cut.Find("#gw-test-sha256").TextContent.Should().Be(Hash.ToUpperInvariant());
+        cut.Find("#gw-test-sha256").TextContent.Should().Be(SetupHash.ToUpperInvariant());
     }
 
     [Fact]
@@ -62,7 +79,7 @@ public sealed class GatewayDownloadLinkTests : IDisposable
 
         cut.FindAll("#gw-test-sha256").Should().BeEmpty();
         cut.FindAll("a").Select(a => a.GetAttribute("href")).Should()
-            .Contain("https://github.com/mtaanquist/al-workbench/releases/download/v12.1.0/ALWorkbench.Gateway.exe.sha256");
+            .Contain("https://github.com/mtaanquist/al-workbench/releases/download/v12.1.0/ALWorkbench.Gateway.Setup.exe.sha256");
     }
 
     [Theory]
