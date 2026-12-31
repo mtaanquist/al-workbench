@@ -1,0 +1,160 @@
+@using System.Globalization
+@inject ALDevToolbox.Services.Organizations.DisplayTimeZone TimeZone
+
+@*
+    A small line chart of one measure over time (#1809): inline SVG, no script. One
+    series, so no legend; the heading names it. A gap in the readings breaks the line
+    rather than drawing across it. Each point has a hover title with its time, average
+    and peak, and the latest value is written out beside the heading, so nothing is
+    told by the line alone.
+*@
+
+<figure class="metric-chart">
+    <figcaption class="metric-chart__head">
+        <span class="metric-chart__title">@Title</span>
+        @if (Latest is not null)
+        {
+            <span class="metric-chart__latest">@Latest</span>
+        }
+    </figcaption>
+    @if (Points.Count == 0)
+    {
+        <p class="metric-chart__empty u-muted">@EmptyText</p>
+    }
+    else
+    {
+        <svg class="metric-chart__plot" viewBox="0 0 @Width @Height" role="img" aria-label="@AriaLabel">
+            @foreach (var fraction in new[] { 0.0, 0.5, 1.0 })
+            {
+                var y = Y(Max * fraction);
+                <g>
+                    <line class="metric-chart__grid" x1="@F(Left)" x2="@F(Width)" y1="@F(y)" y2="@F(y)" />
+                    <text class="metric-chart__axis" x="@F(Left - 6)" y="@F(y + 4)" text-anchor="end">@Format(Max * fraction)</text>
+                </g>
+            }
+            @foreach (var run in Runs().Where(r => r.Count > 1 && r.Any(p => p.Peak is not null)))
+            {
+                <polygon class="metric-chart__band" points="@Band(run)" />
+            }
+            @foreach (var run in Runs())
+            {
+                if (run.Count == 1)
+                {
+                    <circle class="metric-chart__dot" cx="@F(X(run[0].At))" cy="@F(Y(run[0].Value!.Value))" r="2" />
+                }
+                else
+                {
+                    <polyline class="metric-chart__line" points="@string.Join(" ", run.Select(p => $"{F(X(p.At))},{F(Y(p.Value!.Value))}"))" />
+                }
+            }
+            @{
+                var slot = Math.Max(1.0, (Width - Left) / Math.Max(1, (To - From).TotalMinutes / Step.TotalMinutes));
+            }
+            @foreach (var p in Points)
+            {
+                <rect class="metric-chart__hit" x="@F(X(p.At) - slot / 2)" y="0" width="@F(slot)" height="@F(Bottom)">
+                    <title>@PointTitle(p)</title>
+                </rect>
+            }
+            <text class="metric-chart__axis" x="@F(Left)" y="@F(Height - 2)" text-anchor="start">@TimeZone.Format(From, TimeFormat)</text>
+            <text class="metric-chart__axis" x="@F(Left + (Width - Left) / 2)" y="@F(Height - 2)" text-anchor="middle">@TimeZone.Format(From + (To - From) / 2, TimeFormat)</text>
+            <text class="metric-chart__axis" x="@F(Width)" y="@F(Height - 2)" text-anchor="end">@TimeZone.Format(To, TimeFormat)</text>
+        </svg>
+        @if (Points.Any(p => p.Peak is not null))
+        {
+            <p class="metric-chart__key u-muted"><span class="metric-chart__key-line"></span>Average <span class="metric-chart__key-band"></span>Peak</p>
+        }
+    }
+</figure>
+
+@code {
+    private const double Width = 600;
+    private const double Height = 150;
+    private const double Left = 44;
+    private const double Top = 6;
+    private const double Bottom = 128;
+
+    /// <summary>The measure, e.g. "Processor".</summary>
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+
+    /// <summary>The readings, oldest first.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<MetricChartPoint> Points { get; set; } = [];
+
+    /// <summary>The start and end of the range shown, UTC.</summary>
+    [Parameter, EditorRequired] public DateTime From { get; set; }
+    [Parameter, EditorRequired] public DateTime To { get; set; }
+
+    /// <summary>How far apart readings are: a minute or an hour. Twice this without a reading is a gap.</summary>
+    [Parameter, EditorRequired] public TimeSpan Step { get; set; }
+
+    /// <summary>The top of the scale, e.g. 100 for percent or the computer's memory.</summary>
+    [Parameter, EditorRequired] public double Max { get; set; }
+
+    /// <summary>Writes a value for the axis and the hover titles.</summary>
+    [Parameter, EditorRequired] public Func<double, string> Format { get; set; } = v => v.ToString(CultureInfo.CurrentCulture);
+
+    /// <summary>The newest value in words, shown beside the title.</summary>
+    [Parameter] public string? Latest { get; set; }
+
+    [Parameter] public string EmptyText { get; set; } = "No readings in this period.";
+
+    private string TimeFormat => Step >= TimeSpan.FromHours(1) ? "ddd d MMM" : "ddd HH:mm";
+
+    private string AriaLabel => $"{Title} from {TimeZone.Format(From, "yyyy-MM-dd HH:mm")} to {TimeZone.Format(To, "yyyy-MM-dd HH:mm")}" + (Latest is null ? "" : $", latest {Latest}");
+
+    private double X(DateTime at)
+    {
+        var span = (To - From).TotalSeconds;
+        var share = span <= 0 ? 1 : Math.Clamp((at - From).TotalSeconds / span, 0, 1);
+        return Left + share * (Width - Left);
+    }
+
+    private double Y(double value)
+    {
+        var share = Max <= 0 ? 0 : Math.Clamp(value / Max, 0, 1);
+        return Bottom - share * (Bottom - Top);
+    }
+
+    private static string F(double value) => value.ToString("0.#", CultureInfo.InvariantCulture);
+
+    /// <summary>Runs of points with no gap between them; a stopped tier's points end a run.</summary>
+    private List<List<MetricChartPoint>> Runs()
+    {
+        var runs = new List<List<MetricChartPoint>>();
+        List<MetricChartPoint>? current = null;
+        MetricChartPoint? previous = null;
+        foreach (var point in Points)
+        {
+            if (point.Value is null)
+            {
+                current = null;
+                previous = null;
+                continue;
+            }
+            if (current is null || previous is null || point.At - previous.At > Step * 2)
+            {
+                current = [];
+                runs.Add(current);
+            }
+            current.Add(point);
+            previous = point;
+        }
+        return runs;
+    }
+
+    /// <summary>The shaded area from each point's average up to its peak.</summary>
+    private string Band(List<MetricChartPoint> run)
+    {
+        var top = run.Select(p => $"{F(X(p.At))},{F(Y(p.Peak ?? p.Value!.Value))}");
+        var bottom = Enumerable.Reverse(run).Select(p => $"{F(X(p.At))},{F(Y(p.Value!.Value))}");
+        return string.Join(" ", top.Concat(bottom));
+    }
+
+    private string PointTitle(MetricChartPoint p)
+    {
+        var when = TimeZone.Format(p.At, Step >= TimeSpan.FromHours(1) ? "ddd d MMM HH:mm" : "ddd HH:mm");
+        if (p.Value is null) return $"{when}: {p.Note ?? "no reading"}";
+        var text = $"{when}: average {Format(p.Value.Value)}";
+        return p.Peak is { } peak ? $"{text}, peak {Format(peak)}" : text;
+    }
+}

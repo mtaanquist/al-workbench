@@ -1,0 +1,133 @@
+@*
+    Change one server setting of an on-premises service tier (#1796). Named user: a
+    consultant who would otherwise remote into the customer's server and open the Business
+    Central Server Administration tool to change, say, the SQL command timeout.
+
+    Shows the value as the gateway last read it and asks for the new one. Restarting is a
+    choice, off by default, because it signs everyone out; without it the new value takes
+    effect when the service tier next restarts. On Production the person ticks that they
+    understand, as for a restart. The dialog only asks: the caller sends it
+    (OnPremisesTierActionService.RequestSettingChangeAsync), which checks everything again.
+    See .design/on-prem-gateway.md, "Changing server settings, as built".
+*@
+@using ALDevToolbox.Services.Gateways
+@using ALWorkbench.Gateway.Contracts
+@inject OnPremisesTierActionService TierActions
+@inject ILogger<ServerSettingChangeDialog> Log
+
+<ConfirmDialog @ref="_confirm" Wide="true" HeadIcon="settings" ConfirmDisabled="@(!CanConfirm)">
+    <div class="setting-dialog">
+        @if (_error is { } error)
+        {
+            <Alert Tone="AlertTone.Danger"><span>@error</span></Alert>
+        }
+        else if (_view is null)
+        {
+            <LoadingBlock Text="Reading the service tier..." />
+        }
+        else if (_view.Unavailable is { } unavailable)
+        {
+            <Alert Tone="AlertTone.Danger"><span>@unavailable</span></Alert>
+        }
+        else
+        {
+            <dl class="setting-dialog__now">
+                <dt>Current value</dt>
+                <dd>@(string.IsNullOrEmpty(_current) ? "Empty" : _current)</dd>
+            </dl>
+            <div class="field">
+                <label class="field__label" for="setting-new-value">New value</label>
+                <input id="setting-new-value" class="input" maxlength="@(GatewayServerSettingParameters.MaxValueChars - 1)"
+                       autocomplete="off" spellcheck="false" @bind="_value" @bind:event="oninput" />
+                @if (ValueProblem is { } problem)
+                {
+                    <FieldError Message="@problem" />
+                }
+            </div>
+
+            <div class="field">
+                <label class="@(_restart ? "check is-checked" : "check")">
+                    <input type="checkbox" checked="@_restart" disabled="@(_view.RestartUnavailable is not null)"
+                           @onchange="e => _restart = (bool)(e.Value ?? false)" />
+                    <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                    <span>Restart the service tier afterwards</span>
+                </label>
+                @if (_view.RestartUnavailable is { } cannotRestart)
+                {
+                    <small class="field__hint">@cannotRestart</small>
+                }
+                else if (!_restart)
+                {
+                    <small class="field__hint">Without a restart, the new value takes effect the next time the service tier restarts.</small>
+                }
+            </div>
+            @if (_restart)
+            {
+                <Alert Tone="AlertTone.Warn" Role="" Block="true" Class="setting-dialog__alert">
+                    <span><b>Everyone signed in to @_tierName is signed out and loses unsaved work.</b> It is unavailable for the minute or two the restart takes.</span>
+                </Alert>
+            }
+            @if (_view.IsProduction)
+            {
+                <label class="check check--ack @(_ack ? "is-checked" : "")">
+                    <input type="checkbox" checked="@_ack" @onchange="e => _ack = (bool)(e.Value ?? false)" />
+                    <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                    <span>I understand this changes a Production service tier.</span>
+                </label>
+            }
+        }
+    </div>
+</ConfirmDialog>
+
+@code {
+    private ConfirmDialog? _confirm;
+    private ServerSettingChangeView? _view;
+    private string? _error;
+    private string _key = string.Empty;
+    private string _current = string.Empty;
+    private string _value = string.Empty;
+    private string _tierName = string.Empty;
+    private bool _restart;
+    private bool _ack;
+
+    /// <summary>The server's rules for the value, mirrored so the person sees them by the field; the server checks them again.</summary>
+    private string? ValueProblem => _value == _current ? null : GatewayServerSettingParameters.Problem(_key, _value);
+
+    private bool CanConfirm => _view is { Unavailable: null } view
+                               && _value != _current
+                               && ValueProblem is null
+                               && (!_restart || view.RestartUnavailable is null)
+                               && (!view.IsProduction || _ack);
+
+    /// <summary>
+    /// Asks for a new value of <paramref name="key"/>, shown as <paramref name="current"/>. The
+    /// value and whether to restart; null when the person cancelled.
+    /// </summary>
+    public async Task<(string Value, bool Restart)?> OpenAsync(int environmentId, string tierName, string key, string? current)
+    {
+        if (_confirm is null) return null;
+        _key = key;
+        _current = current ?? string.Empty;
+        _value = _current;
+        _tierName = tierName;
+        _restart = false;
+        _ack = false;
+        _view = null;
+        _error = null;
+        StateHasChanged();
+        var opening = _confirm.OpenAsync($"Change {key}", "", "Change setting", "");
+        try
+        {
+            _view = await TierActions.GetSettingChangeViewAsync(environmentId);
+            if (_view is null) _error = "This environment is no longer linked to a service tier.";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.LogWarning(ex, "Reading the setting change view for environment {EnvironmentId} failed.", environmentId);
+            _error = "Couldn't read the service tier. Close this and try again.";
+        }
+        StateHasChanged();
+        if (!await opening) return null;
+        return (_value, _restart && _view?.RestartUnavailable is null);
+    }
+}

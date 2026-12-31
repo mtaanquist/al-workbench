@@ -220,6 +220,9 @@ else
                     : $"Restarted every service tier on {database}",
                 UpgradeActionKind.StopServiceTier => asked ? $"Asked to stop {tier}" : failed ? $"Tried to stop {tier}" : $"Stopped {tier}",
                 UpgradeActionKind.StartServiceTier => asked ? $"Asked to start {tier}" : failed ? $"Tried to start {tier}" : $"Started {tier}",
+                UpgradeActionKind.ChangeServerSetting => asked ? $"Asked to change {Setting(entry)} on {tier}"
+                    : failed ? $"Tried to change {Setting(entry)} on {tier}"
+                    : $"Changed {Setting(entry)} on {tier}",
                 _ => asked ? $"Asked to restart {tier}" : failed ? $"Tried to restart {tier}" : $"Restarted {tier}",
             };
         }
@@ -327,6 +330,8 @@ else
     /// every class name the component renders is a whole name a stylesheet can be checked
     /// against - the same rule the Upgrades page's row results follow.
     /// </summary>
+    private static string Setting(UpgradeActionRow entry) => entry.SettingKey ?? "a server setting";
+
     private static string ItemClass(UpgradeActionStatus status) => status switch
     {
         UpgradeActionStatus.Pending => "eaf__item eaf__item--pending",

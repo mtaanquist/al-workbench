@@ -28,6 +28,9 @@ public sealed class GatewaySettingsTier
     public bool AllowUnsigned { get; set; }
     public string Signers { get; set; } = string.Empty;
     public bool AllowForceSync { get; set; }
+
+    /// <summary>The server settings AL Workbench may change (#1796), one key per line; only written with <c>server_settings</c>.</summary>
+    public string ChangeSettings { get; set; } = string.Empty;
     public string Scope { get; set; } = "tenant";
 
     /// <summary><c>5.1</c>, <c>7</c>, or empty to let the gateway choose.</summary>
@@ -107,6 +110,7 @@ public static partial class GatewaySettingsBuilder
     public const string Production = "production";
     public const string Inventory = "inventory";
     public const string Publish = "publish";
+    public const string ServerSettings = "server_settings";
     public const string DefaultTenant = "default";
 
     /// <summary>Where the setup program puts the gateway, and so its settings file; it offers no other folder.</summary>
@@ -212,6 +216,7 @@ public static partial class GatewaySettingsBuilder
                 AllowUnsigned = instance.AllowUnsigned,
                 Signers = string.Join('\n', instance.Signers ?? []),
                 AllowForceSync = instance.AllowForceSync,
+                ChangeSettings = string.Join('\n', instance.ChangeSettings ?? []),
                 Scope = Scopes.Contains(instance.Scope) ? instance.Scope : "tenant",
                 PowerShell = instance.PowerShell is { } ps && PowerShells.Contains(ps) ? ps : string.Empty,
             };
@@ -360,6 +365,7 @@ public static partial class GatewaySettingsBuilder
             if (ListProblem(tier.Tenants, "tenant", required: true) is { } tenants) Add($"{at}.tenants", tenants);
             if (ListProblem(tier.Publishers, "publisher", required: false) is { } publishers) Add($"{at}.publishers", publishers);
             if (ListProblem(tier.Signers, "signer", required: false) is { } signers) Add($"{at}.signers", signers);
+            if (tier.Allow.Contains(ServerSettings) && SettingKeysProblem(tier.ChangeSettings) is { } changeSettings) Add($"{at}.changeSettings", changeSettings);
             if (!Scopes.Contains(tier.Scope)) Add($"{at}.scope", "Choose per tenant or for the whole server.");
             if (tier.PowerShell.Length > 0 && !PowerShells.Contains(tier.PowerShell)) Add($"{at}.powerShell", "Choose 5.1, 7 or let the gateway choose.");
         }
@@ -482,6 +488,8 @@ public static partial class GatewaySettingsBuilder
             var signers = Lines(tier.Signers);
             if (signers.Count > 0) Line($"signers = {QuoteList(signers)}");
             if (tier.AllowForceSync) Line("allow_force_sync = true");
+            var changeSettings = Lines(tier.ChangeSettings);
+            if (tier.Allow.Contains(ServerSettings) && changeSettings.Count > 0) Line($"change_settings = {QuoteList(changeSettings)}");
             if (tier.Scope != "tenant") Line($"scope = {Quote(tier.Scope)}");
             if (tier.PowerShell.Length > 0) Line($"powershell = {Quote(tier.PowerShell)}");
         }
@@ -560,6 +568,21 @@ public static partial class GatewaySettingsBuilder
         if (lines.Count > MaxListItems) return $"At most {MaxListItems} entries.";
         if (lines.Any(l => l.Length > MaxTextLength)) return $"A {what} is longer than {MaxTextLength} characters.";
         if (lines.Any(l => l.Any(char.IsControl))) return $"A {what} contains a tab.";
+        return null;
+    }
+
+    /// <summary>The gateway's own rules for <c>change_settings</c>: a setting's name, never one holding a secret.</summary>
+    private static string? SettingKeysProblem(string value)
+    {
+        if (ListProblem(value, "setting", required: false) is { } problem) return problem;
+        foreach (var key in Lines(value))
+        {
+            if (key.Length > GatewayServerSettingParameters.MaxKeyChars || !key.All(char.IsAsciiLetterOrDigit) || !char.IsAsciiLetter(key[0]))
+            {
+                return $"\"{key}\" is not a setting's name. Write it as Business Central spells it, for example SqlCommandTimeout.";
+            }
+            if (GatewayServerSettingSecrets.IsSecret(key)) return $"{key} holds a secret, and AL Workbench never changes secrets.";
+        }
         return null;
     }
 

@@ -44,7 +44,8 @@ public sealed record PolicyRequest(
     bool UnpublishPrevious,
     bool StartedByAgent,
     string SyncMode = GatewaySyncModes.Add,
-    bool RestartAfterImport = true)
+    bool RestartAfterImport = true,
+    GatewayServerSettingParameters? Setting = null)
 {
     /// <summary>
     /// Reads the request out of a command, or says why it cannot. A parameter of the
@@ -142,6 +143,13 @@ public sealed record PolicyRequest(
             return null;
         }
 
+        GatewayServerSettingParameters? setting = null;
+        if (command.Verb == GatewayVerb.ChangeServerSetting)
+        {
+            setting = GatewayServerSettingParameters.From(parameters, out problem);
+            if (setting is null) return null;
+        }
+
         return new PolicyRequest(
             command.Verb,
             machine is null ? null : new TierRef(machine, instance!),
@@ -150,7 +158,8 @@ public sealed record PolicyRequest(
             unpublish,
             command.StartedByAgent,
             syncMode,
-            restartAfterImport);
+            restartAfterImport,
+            setting);
     }
 
     /// <summary>
@@ -214,6 +223,8 @@ public sealed record PolicyRequest(
 /// <item><c>restart-group</c>: <c>service_control</c> on every tier of the group.</item>
 /// <item><c>restart-instance</c>, <c>stop-instance</c>, <c>start-instance</c>:
 /// <c>service_control</c> on the tier.</item>
+/// <item><c>change-server-setting</c>: <c>server_settings</c> on the tier and the key listed
+/// in its <c>change_settings</c>; <c>service_control</c> too when it restarts the tier.</item>
 /// </list>
 /// <para>Every change is then refused when any tier it touches is production and an AI
 /// assistant asked for it, or when it is outside a touched tier's <c>change_hours</c>.</para>
@@ -287,6 +298,16 @@ public static class PolicyEnforcer
             case GatewayVerb.StopInstance:
             case GatewayVerb.StartInstance:
                 refusal = Need(tier, PolicyPermission.ServiceControl);
+                break;
+
+            case GatewayVerb.ChangeServerSetting:
+                refusal = request.Setting is not { } setting
+                    ? PolicyDecision.Refuse("The command does not say which server setting to change.")
+                    : Need(tier, PolicyPermission.ServerSettings)
+                      ?? (tier.AllowsChangeOf(setting.Key)
+                          ? null
+                          : PolicyDecision.Refuse($"Not allowed by {Settings}: {tier.Tier} does not list {setting.Key} under change_settings."))
+                      ?? (setting.Restart ? Need(tier, PolicyPermission.ServiceControl) : null);
                 break;
 
             default:

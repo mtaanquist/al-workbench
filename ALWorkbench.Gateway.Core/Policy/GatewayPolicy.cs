@@ -56,6 +56,15 @@ public sealed record EffectiveInstance(
     public bool AllowForceSync { get; init; }
 
     /// <summary>
+    /// <c>change_settings</c>: the server settings AL Workbench may change on this tier, by
+    /// Business Central's key (#1796). Empty unless customer IT lists them; never a secret.
+    /// </summary>
+    public IReadOnlyList<string> ChangeSettings { get; init; } = [];
+
+    /// <summary>Whether <paramref name="key"/> is listed in <see cref="ChangeSettings"/>, ignoring case as Business Central does.</summary>
+    public bool AllowsChangeOf(string key) => ChangeSettings.Contains(key.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Whether a signature by this certificate is accepted: any when <see cref="Signers"/>
     /// is null; otherwise its thumbprint (ignoring case and spaces) or its subject (ignoring
     /// case) must be listed.
@@ -81,6 +90,7 @@ public sealed record EffectiveInstance(
         AllowUnsigned = AllowUnsigned,
         Signers = Signers,
         AllowForceSync = AllowForceSync,
+        ChangeSettings = ChangeSettings.Count == 0 ? null : ChangeSettings,
         Scope = PolicyWords.Scopes[Scope],
         PowerShell = PowerShell is { } edition ? PolicyWords.PowerShellEditions[edition] : null,
     };
@@ -143,6 +153,12 @@ public sealed class GatewayPolicy
 
     public IReadOnlyList<PolicyMachine> Machines { get; }
 
+    /// <summary>
+    /// Whether the gateway reports its computer's processor, memory and disks (#1809):
+    /// <c>report_metrics</c> under <c>[gateway]</c>, on unless customer IT turned it off.
+    /// </summary>
+    public bool ReportMetrics { get; init; } = true;
+
     public EffectiveInstance? Find(TierRef tier) => Instances.FirstOrDefault(i => i.Tier.Equals(tier));
 
     /// <summary>The database whose publishing tier or restart group includes <paramref name="tier"/>; a tier belongs to at most one.</summary>
@@ -166,9 +182,10 @@ public sealed class GatewayPolicy
         Instances.Select(i => i with
         {
             Allow = i.Allows(PolicyPermission.Inventory) ? new HashSet<PolicyPermission> { PolicyPermission.Inventory } : new HashSet<PolicyPermission>(),
+            ChangeSettings = [],
         }).ToList(),
         Databases,
-        Machines);
+        Machines) { ReportMetrics = ReportMetrics };
 
     public GatewayPolicyReport ToReport(string state, IReadOnlyList<string> problems) => new()
     {
@@ -177,5 +194,6 @@ public sealed class GatewayPolicy
         Instances = Instances.Select(i => i.ToReport()).ToList(),
         Databases = Databases.Select(d => d.ToReport()).ToList(),
         Machines = Machines.Select(m => m.ToReport()).ToList(),
+        ReportMetrics = ReportMetrics,
     };
 }

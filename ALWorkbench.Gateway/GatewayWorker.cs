@@ -2,11 +2,13 @@ using System.Runtime.Versioning;
 using System.Security.Principal;
 using ALWorkbench.Gateway.Core;
 using ALWorkbench.Gateway.Core.Inventory;
+using ALWorkbench.Gateway.Core.Metrics;
 using ALWorkbench.Gateway.Core.Licence;
 using ALWorkbench.Gateway.Core.Policy;
 using ALWorkbench.Gateway.Core.PowerShell;
 using ALWorkbench.Gateway.Core.PublishInstall;
 using ALWorkbench.Gateway.Core.RestartGroup;
+using ALWorkbench.Gateway.Core.Settings;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -82,6 +84,8 @@ internal sealed class GatewayWorker : BackgroundService
             [ALWorkbench.Gateway.Contracts.GatewayVerb.RestartInstance] = new ServiceTierVerb(policy, restarts),
             [ALWorkbench.Gateway.Contracts.GatewayVerb.StopInstance] = new ServiceTierVerb(policy, restarts),
             [ALWorkbench.Gateway.Contracts.GatewayVerb.StartInstance] = new ServiceTierVerb(policy, restarts),
+            // Change one server setting from the environment page's Server settings tab (#1796).
+            [ALWorkbench.Gateway.Contracts.GatewayVerb.ChangeServerSetting] = new ChangeServerSettingVerb(policy, powerShell, locator, Environment.MachineName, restarts),
         });
         var runner = new GatewayRunner(
             http,
@@ -94,7 +98,8 @@ internal sealed class GatewayWorker : BackgroundService
             _logger,
             new GatewayRunnerOptions(_folder.WorkFolder, Environment.MachineName, GatewayHttp.ProgramVersion),
             inventory: new GatewayInventory(new PowerShellInventoryReader(powerShell, locator, Environment.MachineName)),
-            recovery: new StoppedTierRecovery(restarts, runOnce, _logger));
+            recovery: new StoppedTierRecovery(restarts, runOnce, _logger),
+            metrics: new MetricsCollector(new WindowsMachineSampler(), policy, clock, Environment.MachineName, _logger));
         return await runner.RunAsync(stoppingToken).ConfigureAwait(false);
     }
 
