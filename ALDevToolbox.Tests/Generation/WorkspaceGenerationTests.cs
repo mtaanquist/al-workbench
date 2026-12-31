@@ -961,13 +961,13 @@ public sealed class WorkspaceGenerationTests : IDisposable
         appJson.RootElement.GetProperty("application").GetString().Should().Be("28.2.0.0");
     }
 
-    // ── Shared extensions as dependencies (#1872) ──────────────────────────────
+    // ── Shared extensions copied in (#1872, #1921) ─────────────────────────────
 
     [Fact]
-    public async Task A_picked_shared_extension_is_added_to_the_first_extension_as_a_dependency_at_its_newest_version()
+    public async Task A_picked_shared_extension_is_copied_in_as_its_own_extension_and_the_first_extension_depends_on_the_copy()
     {
         await SeedTemplateAsync(TemplateBuilder.Default());
-        var appId = await SeedSharedExtensionAsync("1.4.0.0");
+        var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: "src/Profiles");
 
         using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
 
@@ -976,8 +976,82 @@ public sealed class WorkspaceGenerationTests : IDisposable
         dep.GetProperty("id").GetString().Should().Be(appId);
         dep.GetProperty("name").GetString().Should().Be("CRONUS Profiles");
         dep.GetProperty("publisher").GetString().Should().Be("CRONUS A/S");
-        dep.GetProperty("version").GetString().Should().Be("1.4.0.0");
-        zip.Entries.Should().NotContain(e => e.FullName.Contains("Profiles"), "a shared extension is depended on, never copied in");
+        dep.GetProperty("version").GetString().Should().Be("1.0.0.0", "the dependency is on the copy, at the version its app.json gives");
+
+        // The copy is written as the build kept it, binary files included, with nothing of
+        // the template's rendered into it.
+        ReadEntry(zip.GetEntry("AcmeCustomer/Profiles/app.json")!).Should().Be(CopiedAppJson(appId));
+        ReadEntry(zip.GetEntry("AcmeCustomer/Profiles/src/Profile.Codeunit.al")!).Should().Be("codeunit 70000 Profile { }");
+        using (var layout = zip.GetEntry("AcmeCustomer/Profiles/layouts/Profile.docx")!.Open())
+        using (var buffer = new MemoryStream())
+        {
+            layout.CopyTo(buffer);
+            buffer.ToArray().Should().Equal(LayoutBytes);
+        }
+        zip.Entries.Where(e => e.FullName.StartsWith("AcmeCustomer/Profiles/", StringComparison.Ordinal))
+            .Should().HaveCount(3, "no per-extension template file goes into a copy");
+
+        var workspace = ReadEntry(zip.GetEntry("AcmeCustomer/AcmeCustomer.code-workspace")!);
+        workspace.Should().Contain("Profiles");
+        var toml = ReadEntry(zip.GetEntry($"AcmeCustomer/{WorkspaceConfigService.FileName}")!);
+        toml.Should().Contain("kind = \"shared\"").And.Contain("https://github.com/cronus/profiles").And.Contain("abc123");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_at_the_repository_root_is_copied_into_a_folder_named_after_it()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+        var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: "");
+
+        using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
+
+        zip.GetEntry("AcmeCustomer/CRONUSProfiles/app.json").Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_shared_extension_whose_build_kept_no_source_is_refused_and_says_to_build_it_again()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+        var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: null);
+
+        var errors = await NewService().ValidateWorkspaceAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
+
+        errors[nameof(ProjectPlan.SharedExtensionAppIds)].Should().Contain("Build CRONUS Profiles again");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_whose_ids_overlap_the_workspace_is_refused_under_its_field()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+        var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: "Profiles");
+
+        var errors = await NewService().ValidateWorkspaceAsync(
+            PlanBuilder.WorkspacePlan(coreFrom: 70050, coreTo: 70500) with { SharedExtensionAppIds = [appId] });
+
+        errors[nameof(ProjectPlan.SharedExtensionAppIds)].Should().Contain("70000-70099").And.Contain("overlap");
+    }
+
+    [Fact]
+    public async Task A_shared_extension_whose_folder_clashes_with_the_template_is_named_after_its_app()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+        var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: "shared/Core");
+
+        using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
+
+        zip.GetEntry("AcmeCustomer/CRONUSProfiles/app.json").Should().NotBeNull();
+        ReadEntry(zip.GetEntry("AcmeCustomer/Core/app.json")!).Should().NotContain("kept as written", "the template's Core is left alone");
+    }
+
+    [Fact]
+    public async Task A_copied_app_json_with_a_byte_order_mark_is_read()
+    {
+        await SeedTemplateAsync(TemplateBuilder.Default());
+        var appId = await SeedSharedExtensionAsync("1.4.0.0", folder: "Profiles", byteOrderMark: true);
+
+        using var zip = await GenerateAsync(PlanBuilder.WorkspacePlan() with { SharedExtensionAppIds = [appId] });
+
+        zip.GetEntry("AcmeCustomer/Profiles/app.json").Should().NotBeNull();
     }
 
     [Fact]
@@ -990,7 +1064,18 @@ public sealed class WorkspaceGenerationTests : IDisposable
         errors.Should().ContainKey(nameof(ProjectPlan.SharedExtensionAppIds));
     }
 
-    private async Task<string> SeedSharedExtensionAsync(string version)
+    private static readonly byte[] LayoutBytes = [0x50, 0x4B, 0x03, 0x04, 0x00, 0xFF, 0x10];
+
+    private static string CopiedAppJson(string appId) =>
+        "{\n  // kept as written\n  \"id\": \"" + appId + "\",\n  \"name\": \"CRONUS Profiles\",\n  \"publisher\": \"CRONUS A/S\",\n"
+        + "  \"version\": \"1.0.0.0\",\n  \"idRanges\": [ { \"from\": 70000, \"to\": 70099 } ],\n}\n";
+
+    /// <summary>
+    /// A shared extension with one successful pipeline build of <paramref name="version"/>.
+    /// With a <paramref name="folder"/>, the build kept its source, taken from that folder of
+    /// its repository; with null it kept none, as a build from before #1921.
+    /// </summary>
+    private async Task<string> SeedSharedExtensionAsync(string version, string? folder, bool byteOrderMark = false)
     {
         await using var ctx = _db.NewContext();
         var now = DateTime.UtcNow;
@@ -1016,11 +1101,37 @@ public sealed class WorkspaceGenerationTests : IDisposable
         await ctx.SaveChangesAsync();
         var appId = Guid.NewGuid().ToString();
         var bytes = ALDevToolbox.Tests.ObjectExplorer.SyntheticApp.Build(appId, "CRONUS Profiles", "CRONUS A/S", version);
-        ctx.OeProjectBuildArtifacts.Add(new ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifact
+        var artifact = new ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifact
         {
             OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = build.Id, FileName = "CRONUS Profiles.app",
             AppId = appId, AppName = "CRONUS Profiles", AppVersion = version, SizeBytes = bytes.Length, Content = bytes, CreatedAt = now,
-        });
+        };
+        ctx.OeProjectBuildArtifacts.Add(artifact);
+        if (folder is not null)
+        {
+            var dir = Directory.CreateTempSubdirectory("shared-src-");
+            try
+            {
+                File.WriteAllText(Path.Combine(dir.FullName, "app.json"), CopiedAppJson(appId),
+                    new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: byteOrderMark));
+                Directory.CreateDirectory(Path.Combine(dir.FullName, "src"));
+                File.WriteAllText(Path.Combine(dir.FullName, "src", "Profile.Codeunit.al"), "codeunit 70000 Profile { }");
+                Directory.CreateDirectory(Path.Combine(dir.FullName, "layouts"));
+                File.WriteAllBytes(Path.Combine(dir.FullName, "layouts", "Profile.docx"), LayoutBytes);
+                Directory.CreateDirectory(Path.Combine(dir.FullName, ".alpackages"));
+                File.WriteAllBytes(Path.Combine(dir.FullName, ".alpackages", "Microsoft_System.app"), [1, 2, 3]);
+                var (zip, _) = ALDevToolbox.Services.ObjectExplorer.Projects.SharedExtensionSource.Capture(dir.FullName, []);
+                ctx.OeProjectBuildArtifactSources.Add(new ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuildArtifactSource
+                {
+                    OrganizationId = TestDb.DefaultOrgId, Artifact = artifact, Folder = folder,
+                    RepositoryUrl = "https://github.com/cronus/profiles", CommitSha = "abc123", Content = zip!, CreatedAt = now,
+                });
+            }
+            finally
+            {
+                dir.Delete(recursive: true);
+            }
+        }
         await ctx.SaveChangesAsync();
         return appId;
     }

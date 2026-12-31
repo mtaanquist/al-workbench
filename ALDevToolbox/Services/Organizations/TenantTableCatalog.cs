@@ -103,6 +103,7 @@ internal static class TenantTableCatalog
         "oe_project_build_commits",
         "oe_project_build_artifacts",
         "oe_project_build_dependencies",
+        "oe_project_build_artifact_sources",
         "oe_project_build_logs",
         "oe_project_build_diagnostics",
         "oe_project_deliveries",

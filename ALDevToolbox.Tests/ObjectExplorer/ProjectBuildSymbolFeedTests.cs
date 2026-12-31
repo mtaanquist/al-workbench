@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
@@ -737,6 +738,63 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
     }
 
     [Fact]
+    public async Task A_customers_copy_of_a_shared_extension_never_supplies_another_solution()
+    {
+        // #1921: a customer's copy keeps the shared extension's app id, may have been changed,
+        // and is numbered by the customer's pipeline, so its version can be the higher one.
+        var (projectId, releaseId, buildId) = await SeedAsync();
+        var shared = await SeedSiblingBuildAsync("CRONUS Profiles", ProjectVisibility.Public, "1.2.0.0", kind: ProjectKind.SharedExtension);
+        await SeedSiblingBuildAsync("Contoso", ProjectVisibility.Public, "1.5.0.0");
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        Status(outcome, "CRONUS PTE Extension").Should().Be(ProjectBuildResultStatus.Compiled);
+        _tools.SeenVersions["CRONUS PTE Extension"][PteId].Should().Be("1.2.0.0");
+        (await SymbolsLogAsync(buildId)).Should().Contain($"from solution CRONUS Profiles's build #{shared}.");
+    }
+
+    [Fact]
+    public async Task A_shared_extensions_build_keeps_each_apps_folder_as_committed_and_a_customers_build_keeps_none()
+    {
+        var (projectId, releaseId, buildId, _) = await SeedChangedOnlyAsync(changedAppsOnly: true);
+        _tools.Diffs["sales-ext"] = "sales-ext/src/Sales.Codeunit.al\n";
+        await using (var seed = _db.NewContext())
+        {
+            var project = await seed.OeProjects.SingleAsync(p => p.Id == projectId);
+            project.Kind = ProjectKind.SharedExtension;
+            await seed.SaveChangesAsync();
+        }
+
+        await BuildAsync(projectId, releaseId);
+
+        await using var read = _db.NewContext();
+        var sources = await read.OeProjectBuildArtifactSources.AsNoTracking()
+            .Where(s => s.Artifact!.ProjectBuildId == buildId)
+            .Select(s => new { s.Artifact!.AppId, s.Folder, s.RepositoryUrl, s.CommitSha, s.Content })
+            .ToListAsync();
+        sources.Select(s => s.AppId).Should().BeEquivalentTo([BaseId, SalesId],
+            "the carried app is kept too: it is the same code, and it is what the newest build offers");
+        var sales = sources.Single(s => s.AppId == SalesId);
+        sales.Folder.Should().Be("sales-ext");
+        sales.RepositoryUrl.Should().Be("https://github.com/cronus/extensions");
+        sales.CommitSha.Should().Be(HeadSha);
+        var files = SharedExtensionSource.Read(sales.Content);
+        var appJson = Encoding.UTF8.GetString(files.Single(f => f.Path == "app.json").Content);
+        appJson.Should().NotContain($"1.0.{buildId}.0", "the copy is the code as committed, not the build's numbered copy");
+
+        // The same build of a customer's solution keeps nothing.
+        await using (var seed = _db.NewContext())
+        {
+            var project = await seed.OeProjects.SingleAsync(p => p.Id == projectId);
+            project.Kind = ProjectKind.Customer;
+            await seed.SaveChangesAsync();
+        }
+        await BuildAsync(projectId, releaseId);
+        await using var again = _db.NewContext();
+        (await again.OeProjectBuildArtifactSources.AnyAsync(s => s.Artifact!.ProjectBuildId == buildId)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task A_test_app_in_a_folder_of_any_name_is_not_built_and_the_log_says_why()
     {
         var (projectId, releaseId, buildId) = await SeedAsync();
@@ -840,7 +898,7 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         IReadOnlyList<(string Id, string Name, string Version)>? dependencies = null,
         int organizationId = TestDb.DefaultOrgId, int? projectId = null,
         string status = ProjectBuildStatus.Ready, string trigger = ProjectBuildTrigger.Manual,
-        string bcVersion = "29.0", DateTime? finishedAt = null)
+        string bcVersion = "29.0", DateTime? finishedAt = null, ProjectKind kind = ProjectKind.Customer)
     {
         await using var seed = _db.NewContext();
         var now = DateTime.UtcNow;
@@ -855,6 +913,7 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
                 OrganizationId = organizationId,
                 Name = solution,
                 Visibility = visibility,
+                Kind = kind,
                 CreatedAt = now,
                 UpdatedAt = now,
             };

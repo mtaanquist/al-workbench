@@ -126,8 +126,17 @@ internal sealed class BuildArtifactSymbolResolver
                 a.ProjectBuild.FinishedAt,
                 a.ProjectBuild.ProjectId,
                 ProjectName = a.ProjectBuild.Project!.Name,
+                a.ProjectBuild.Project.Kind,
             })
             .ToListAsync(ct);
+
+        // A shared extension copied into a customer's repository keeps its app id (#1921), and
+        // the customer may have changed their copy. Another solution that depends on the app
+        // gets the shared extension's own build, never someone's copy of it.
+        if (rows.Any(r => r.Kind == ProjectKind.SharedExtension))
+        {
+            rows = rows.Where(r => r.Kind == ProjectKind.SharedExtension || r.ProjectId == projectId).ToList();
+        }
 
         return rows
             .Select(r => new Candidate(r.Id, r.FileName, r.AppName, r.AppVersion, AlSymbolFeedResolver.ParseVersion(r.AppVersion),
