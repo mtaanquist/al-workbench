@@ -116,13 +116,26 @@
 
     private async Task CopyAsync()
     {
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", _codesText);
-        _copied = true;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _codesText);
+            _copied = true;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to show anything on.
+        }
     }
 
     private async Task DownloadAsync()
     {
         var name = $"aldt-recovery-codes-{DateTime.UtcNow:yyyyMMdd}.txt";
-        await JS.InvokeVoidAsync("aldtDownload.text", name, _codesText);
+        try
+        {
+            await JS.InvokeVoidAsync("aldtDownload.text", name, _codesText);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
     }
 }

@@ -434,7 +434,15 @@
         var customer = _customerName.Trim();
         var url = $"/api/cookbook/{_recipe.Id}/download?customer={Uri.EscapeDataString(customer)}";
         _showDownloadModal = false;
-        await JS.InvokeVoidAsync("location.assign", url);
+        try
+        {
+            await JS.InvokeVoidAsync("location.assign", url);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to download into.
+            return;
+        }
 
         // The browser streams the attachment without a navigation, so without
         // this the modal just vanishes and nothing says the download happened.

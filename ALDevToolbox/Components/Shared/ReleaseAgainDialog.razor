@@ -282,7 +282,6 @@
             if (InstallsNow && _sessionsCheck is null)
             {
                 _checkingSessions = true;
-                StateHasChanged();
                 var check = await OpenSessionsCheck.AskAsync(() => Deliveries.CheckOpenSessionsAsync(r.ReleasePipelineId), r.EnvironmentName, Log);
                 _checkingSessions = false;
                 if (check.NeedsConfirmation)

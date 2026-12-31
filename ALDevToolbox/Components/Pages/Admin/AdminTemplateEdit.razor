@@ -1281,19 +1281,26 @@
 
         if (_mode == EditorMode.Toml && _editorId != 0 && _editorModule is not null)
         {
-            if (_editorMountedToml != _toml)
+            try
             {
-                await _editorModule.InvokeVoidAsync("setValue", _editorId, _toml);
-                _editorMountedToml = _toml;
-            }
+                if (_editorMountedToml != _toml)
+                {
+                    await _editorModule.InvokeVoidAsync("setValue", _editorId, _toml);
+                    _editorMountedToml = _toml;
+                }
 
-            if (_editorIssueSyncPending)
+                if (_editorIssueSyncPending)
+                {
+                    _editorIssueSyncPending = false;
+                    var payload = _tomlIssues
+                        .Select(i => new { line = i.Line, message = i.Message, severity = "error" })
+                        .ToArray();
+                    await _editorModule.InvokeVoidAsync("setIssues", _editorId, payload);
+                }
+            }
+            catch (JSDisconnectedException)
             {
-                _editorIssueSyncPending = false;
-                var payload = _tomlIssues
-                    .Select(i => new { line = i.Line, message = i.Message, severity = "error" })
-                    .ToArray();
-                await _editorModule.InvokeVoidAsync("setIssues", _editorId, payload);
+                // Circuit gone - there is no editor left to sync.
             }
         }
     }

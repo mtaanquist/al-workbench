@@ -253,8 +253,8 @@ public sealed class AdminEmailChangeTests : IDisposable
             var cancel = Task.Run(() => CancelAsync(request.CancelToken));
             await Task.WhenAll(confirm, cancel);
 
-            var confirmed = confirm.Result.Outcome == EmailChangeConfirmOutcome.Confirmed;
-            var stopped = cancel.Result is not null;
+            var confirmed = (await confirm).Outcome == EmailChangeConfirmOutcome.Confirmed;
+            var stopped = await cancel is not null;
             (confirmed ^ stopped).Should().BeTrue($"exactly one of them takes effect (round {round})");
             var user = await ReadUserAsync(memberId);
             user.Email.Should().Be(confirmed ? $"race{round}@elsewhere.example" : before);

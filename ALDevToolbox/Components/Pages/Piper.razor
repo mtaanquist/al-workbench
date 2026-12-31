@@ -267,12 +267,20 @@
     {
         if (!firstRender) return;
 
-        _module = await JS.InvokeAsync<IJSObjectReference>(
-            "import", "./Components/Pages/Piper.razor.js");
-        _selfRef = DotNetObjectReference.Create(this);
-        // The input box reports its value through the module rather than a
-        // bind: see OnLargeInputChanged for why.
-        await _module.InvokeVoidAsync("init", _selfRef, _inputRef);
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>(
+                "import", "./Components/Pages/Piper.razor.js");
+            _selfRef = DotNetObjectReference.Create(this);
+            // The input box reports its value through the module rather than a
+            // bind: see OnLargeInputChanged for why.
+            await _module.InvokeVoidAsync("init", _selfRef, _inputRef);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to wire up.
+            return;
+        }
 
         // Restore the last-used input mode from localStorage. Done after the
         // first render so the SSR pass doesn't depend on per-browser state.
@@ -456,7 +464,9 @@
         Transform();
         if (_module is not null)
         {
+#pragma warning disable BL0016 // Fire-and-forget: the discarded task already drops any failure, and a try here could catch nothing
             _ = _module.InvokeVoidAsync("writeMode", mode.ToString()).AsTask();
+#pragma warning restore BL0016
         }
     }
 

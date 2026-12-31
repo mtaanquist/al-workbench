@@ -90,65 +90,72 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender)
+        try
         {
-            _module = await JS.InvokeAsync<IJSObjectReference>("import", "/code-editor.js");
-            _callbacks = DotNetObjectReference.Create(new CodeViewerCallbacks(this));
-
-            var options = new
+            if (firstRender)
             {
-                lineDecorations = LineClasses is null
-                    ? null
-                    : LineClasses.ToDictionary(kvp => kvp.Key.ToString(), kvp => kvp.Value),
-                declarations = Declarations?.Select(d => new
+                _module = await JS.InvokeAsync<IJSObjectReference>("import", "/code-editor.js");
+                _callbacks = DotNetObjectReference.Create(new CodeViewerCallbacks(this));
+
+                var options = new
                 {
-                    line = d.Line,
-                    columnStart = d.ColumnStart,
-                    columnEnd = d.ColumnEnd,
-                    symbolId = d.SymbolId,
-                    kind = d.Kind,
-                    name = d.Name,
-                }).ToArray(),
-                resolvables = Resolvables?.Select(r => new
-                {
-                    line = r.Line,
-                    columnStart = r.ColumnStart,
-                    columnEnd = r.ColumnEnd,
-                }).ToArray(),
-                // Pass the .NET reference when either gesture is wired up.
-                // Right-click only fires when declarations exist, but
-                // Cmd/Ctrl-click is meaningful even without a symbol index.
-                dotNetRef = (Declarations is { Count: > 0 } || OnGoToDefinition.HasDelegate)
-                    ? _callbacks : null,
-                scrollToLine = ScrollToLine,
-            };
+                    lineDecorations = LineClasses is null
+                        ? null
+                        : LineClasses.ToDictionary(kvp => kvp.Key.ToString(), kvp => kvp.Value),
+                    declarations = Declarations?.Select(d => new
+                    {
+                        line = d.Line,
+                        columnStart = d.ColumnStart,
+                        columnEnd = d.ColumnEnd,
+                        symbolId = d.SymbolId,
+                        kind = d.Kind,
+                        name = d.Name,
+                    }).ToArray(),
+                    resolvables = Resolvables?.Select(r => new
+                    {
+                        line = r.Line,
+                        columnStart = r.ColumnStart,
+                        columnEnd = r.ColumnEnd,
+                    }).ToArray(),
+                    // Pass the .NET reference when either gesture is wired up.
+                    // Right-click only fires when declarations exist, but
+                    // Cmd/Ctrl-click is meaningful even without a symbol index.
+                    dotNetRef = (Declarations is { Count: > 0 } || OnGoToDefinition.HasDelegate)
+                        ? _callbacks : null,
+                    scrollToLine = ScrollToLine,
+                };
 
-            _editorId = await _module.InvokeAsync<int>(
-                "mountReadOnly", _container, Content ?? string.Empty, Language, options);
-            _mountedContent = Content;
-            _mountedScrollSequence = ScrollSequence;
-            return;
+                _editorId = await _module.InvokeAsync<int>(
+                    "mountReadOnly", _container, Content ?? string.Empty, Language, options);
+                _mountedContent = Content;
+                _mountedScrollSequence = ScrollSequence;
+                return;
+            }
+
+            if (_module is null || _editorId == 0) return;
+
+            if (!string.Equals(_mountedContent, Content, StringComparison.Ordinal))
+            {
+                await _module.InvokeVoidAsync("setValue", _editorId, Content ?? string.Empty);
+                _mountedContent = Content;
+            }
+
+            // Re-scroll whenever the parent bumps the sequence - covers both
+            // "go to definition lands inside the current file" and "user clicks
+            // the same outline / reference link again after scrolling away".
+            // Stamp _mountedScrollSequence *before* the await so a follow-up
+            // render (e.g. from the explicit-then-auto StateHasChanged pair
+            // a parent fires for one user click) doesn't queue a second
+            // identical scrollToLine while this one is still in flight.
+            if (ScrollToLine is { } line && line >= 1 && _mountedScrollSequence != ScrollSequence)
+            {
+                _mountedScrollSequence = ScrollSequence;
+                await _module.InvokeVoidAsync("scrollToLine", _editorId, line, true);
+            }
         }
-
-        if (_module is null || _editorId == 0) return;
-
-        if (!string.Equals(_mountedContent, Content, StringComparison.Ordinal))
+        catch (JSDisconnectedException)
         {
-            await _module.InvokeVoidAsync("setValue", _editorId, Content ?? string.Empty);
-            _mountedContent = Content;
-        }
-
-        // Re-scroll whenever the parent bumps the sequence - covers both
-        // "go to definition lands inside the current file" and "user clicks
-        // the same outline / reference link again after scrolling away".
-        // Stamp _mountedScrollSequence *before* the await so a follow-up
-        // render (e.g. from the explicit-then-auto StateHasChanged pair
-        // a parent fires for one user click) doesn't queue a second
-        // identical scrollToLine while this one is still in flight.
-        if (ScrollToLine is { } line && line >= 1 && _mountedScrollSequence != ScrollSequence)
-        {
-            _mountedScrollSequence = ScrollSequence;
-            await _module.InvokeVoidAsync("scrollToLine", _editorId, line, true);
+            // The circuit is gone, so there is no editor left to update.
         }
     }
 

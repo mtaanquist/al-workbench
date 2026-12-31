@@ -1092,6 +1092,10 @@
             // posts the form natively so the ZIP streams back as a download.
             await JS.InvokeVoidAsync("aldtGenerate.submit", "gen-workspace-form");
         }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to submit.
+        }
         finally
         {
             _submitting = false;
