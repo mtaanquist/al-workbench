@@ -67,6 +67,45 @@ internal static class FreshnessSeed
         return build.Id;
     }
 
+    /// <summary>
+    /// A queued or running build of <paramref name="pipelineId"/> that has cloned nothing yet,
+    /// with its release still ingesting, so the running test counts it.
+    /// </summary>
+    public static async Task<int> AddRunningBuildAsync(
+        TestDb db, int projectId, int? pipelineId, string status, DateTime? runningSince = null,
+        string trigger = ProjectBuildTrigger.Push)
+    {
+        await using var ctx = db.NewContext();
+        var now = DateTime.UtcNow;
+        var release = new OeRelease
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            Label = "CRONUS " + Guid.NewGuid().ToString("N"),
+            Kind = "project",
+            Status = "ingesting",
+            ImportedAt = now,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        ctx.OeReleases.Add(release);
+        await ctx.SaveChangesAsync();
+        var build = new OeProjectBuild
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            ProjectId = projectId,
+            PipelineId = pipelineId,
+            ReleaseId = release.Id,
+            Status = status,
+            Trigger = trigger,
+            Branch = "main",
+            StartedAt = (runningSince ?? now).AddMinutes(-1),
+            BuildingStartedAt = status == ProjectBuildStatus.Building ? runningSince ?? now : null,
+        };
+        ctx.OeProjectBuilds.Add(build);
+        await ctx.SaveChangesAsync();
+        return build.Id;
+    }
+
     /// <summary>The head the last push stored for <paramref name="branch"/>; <paramref name="commits"/> oldest first.</summary>
     public static async Task AddHeadAsync(
         TestDb db, int repositoryId, string branch, string sha, IReadOnlyList<string>? commits = null,
