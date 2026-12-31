@@ -85,6 +85,9 @@ public sealed class RawSqlBaselineTests
         ["ALDevToolbox/Services/Gateways/GatewayCommandService.cs"] = new(
             "Reads a file's or a build artifact's content (or its hash) by id, with organization_id = the signed-in organisation (or the calling gateway's claim) named in the statement; and the tier-action advisory lock keyed on the id of a gateway already read through the filter, which reads and writes no rows (moved here from OnPremisesTierActionService so queueing a deployment, upload or licence import takes it too, #1846).",
             new() { ["ArtifactHashAsync"] = 1, ["CopyFileContentAsync"] = 1, ["LockTierActionsAsync"] = 1 }),
+        ["ALDevToolbox/Services/Gateways/GatewayMetricsService.cs"] = new(
+            "A read of gateway_metric_samples through FromSql, which composes with the organisation query filter; it only narrows each row's tier list in the database. Approved by the maintainer 2026-12-31.",
+            new() { ["GetTierAsync"] = 1 }),
         ["ALDevToolbox/Services/Gateways/GatewayService.cs"] = new(
             "Inserts a seen token id stamped with the organisation and gateway of a credential already resolved from its signed token; reads no rows.",
             new() { ["TryRecordTokenAsync"] = 1 }),

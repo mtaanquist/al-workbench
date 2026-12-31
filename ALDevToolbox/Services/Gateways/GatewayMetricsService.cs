@@ -261,7 +261,23 @@ public sealed class GatewayMetricsService
     public async Task<List<GatewayTierPoint>> GetTierAsync(int gatewayId, string machine, string instance, GatewayMetricRange range, CancellationToken ct = default)
     {
         var (hourly, since) = Window(range);
+        // A day holds 1,440 rows, each with every tier on the computer. Postgres keeps only
+        // the tiers that can match before anything crosses the wire, so a page render reads
+        // one small array per row instead of deserialising them all. lower() is a superset of
+        // the match for the ASCII names Windows and Business Central use; the exact,
+        // case-insensitive pick below stays the rule. FromSql composes with the query filter,
+        // so the organisation fence still applies.
         var rows = await _db.GatewayMetricSamples
+            .FromSql($"""
+                SELECT s.id, s.organization_id, s.gateway_id, s.hourly, s.at, s.samples,
+                       s.cpu_average, s.cpu_peak, s.memory_used_average, s.memory_used_peak,
+                       s.memory_total, s.drives_json,
+                       COALESCE((SELECT jsonb_agg(e.t ORDER BY e.i)
+                                 FROM jsonb_array_elements(s.tiers_json) WITH ORDINALITY AS e(t, i)
+                                 WHERE lower(e.t->>'machine') = lower({machine})
+                                   AND lower(e.t->>'instance') = lower({instance})), '[]'::jsonb) AS tiers_json
+                FROM gateway_metric_samples s
+                """)
             .AsNoTracking()
             .Where(s => s.GatewayId == gatewayId && s.Hourly == hourly && s.At >= since)
             .OrderBy(s => s.At)
