@@ -319,8 +319,19 @@ public sealed class GatewayCommandService
         if (touchesTiers) await LockTierActionsAsync(_db, request.GatewayId, ct);
 
         _db.GatewayCommands.Add(command);
-        await _db.SaveChangesAsync(ct);
-        if (ownTransaction is not null) await ownTransaction.CommitAsync(ct);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            if (ownTransaction is not null) await ownTransaction.CommitAsync(ct);
+        }
+        catch when (ownTransaction is not null)
+        {
+            // Rolled back with the transaction, so the tracked row must not look saved to
+            // the next call on this (circuit-long) context.
+            _db.Entry(command).State = EntityState.Detached;
+            foreach (var file in command.Files) _db.Entry(file).State = EntityState.Detached;
+            throw;
+        }
 
         // Inside the caller's transaction (a deployment recording the command it queued,
         // #1367) the row is not visible to the gateway until the caller commits, so waking

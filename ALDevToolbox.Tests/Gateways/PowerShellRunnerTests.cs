@@ -206,6 +206,32 @@ public sealed class PowerShellRunnerTests
     }
 
     [Fact]
+    public async Task A_result_line_dropped_by_the_cap_between_kept_markers_is_put_back()
+    {
+        var processes = new CapturingRunner();
+        processes.Answer = spec =>
+        {
+            var marker = Envelope(spec)["marker"]!.GetValue<string>();
+            var result = Convert.ToBase64String(Encoding.UTF8.GetBytes("[{\"state\":\"Running\"}]"));
+            return new ProcessOutcome(0, $"a lot of log\n{marker}\n{result}\n{marker}\n", string.Empty, false);
+        };
+        // The real runner drops each line that no longer fits and keeps later short ones:
+        // the two short marker lines survive, the long result line between them does not.
+        processes.Kept = o =>
+        {
+            var lines = o.StandardOutput.Split('\n');
+            return o with { StandardOutput = $"{lines[0]}\n{lines[1]}\n{lines[3]}\n" };
+        };
+
+        var outcome = await new PowerShellRunner(processes, Programs, new FakeFileAccess())
+            .RunAsync(Echo, new PowerShellTarget(PowerShellEdition.WindowsPowerShell, null), new JsonObject(), TimeSpan.FromMinutes(1), null, CancellationToken.None);
+
+        outcome.Succeeded.Should().BeTrue();
+        outcome.Output.Single()!["state"]!.GetValue<string>().Should().Be("Running");
+        outcome.Log.Should().Equal("a lot of log");
+    }
+
+    [Fact]
     public void A_failure_a_timeout_and_a_missing_result_are_each_reported()
     {
         var failed = PowerShellRunner.Interpret(new ProcessOutcome(1, "Loading\n", "Get-NAVServerInstance : The term is not recognized\n", false), "M");
