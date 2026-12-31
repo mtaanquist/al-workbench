@@ -26,7 +26,6 @@ public enum WorkbenchMergeOutcome
     NotTargetingDefaultBranch,
     Blocked,
     TurnedOff,
-    PushedBeforeTurnedOn,
     NotConnected,
     NotOpen,
     HeadMoved,
@@ -177,17 +176,6 @@ public sealed class WorkbenchPullRequestMergeService
         return row ?? new WorkbenchAutoMergeSettings(false, false);
     }
 
-    /// <summary>When the current organisation turned on merging for <paramref name="kind"/>, if it recorded that.</summary>
-    private async Task<DateTime?> GetEnabledSinceAsync(WorkbenchPullRequestKind kind, CancellationToken ct)
-    {
-        var orgId = _orgContext.CurrentOrganizationId;
-        if (orgId is null) return null;
-        var query = _db.OrganizationSettings.AsNoTracking().Where(s => s.OrganizationId == orgId.Value);
-        return kind == WorkbenchPullRequestKind.VersionUpdate
-            ? await query.Select(s => s.AutoMergeVersionUpdatesSince).FirstOrDefaultAsync(ct)
-            : await query.Select(s => s.AutoMergeWorkspaceFilesSince).FirstOrDefaultAsync(ct);
-    }
-
     /// <summary>
     /// Saves the current organisation's choices. Audited through the interceptor like the
     /// other settings columns. Needs an authenticated request.
@@ -206,19 +194,9 @@ public sealed class WorkbenchPullRequestMergeService
         {
             return;
         }
-        var now = DateTime.UtcNow;
-        // Turning a kind on starts from now: pull requests already open stay with people.
-        if (settings.VersionUpdates != row.AutoMergeVersionUpdates)
-        {
-            row.AutoMergeVersionUpdatesSince = settings.VersionUpdates ? now : null;
-        }
-        if (settings.WorkspaceFiles != row.AutoMergeWorkspaceFiles)
-        {
-            row.AutoMergeWorkspaceFilesSince = settings.WorkspaceFiles ? now : null;
-        }
         row.AutoMergeVersionUpdates = settings.VersionUpdates;
         row.AutoMergeWorkspaceFiles = settings.WorkspaceFiles;
-        row.UpdatedAt = now;
+        row.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
         _config.InvalidateCache(orgId);
         _logger.LogInformation(
@@ -278,15 +256,6 @@ public sealed class WorkbenchPullRequestMergeService
             {
                 return Skip(WorkbenchMergeOutcome.NotWorkbenchCommit, repositoryFullName, number,
                     "the commit was not pushed by the workbench, or somebody else pushed to the branch");
-            }
-
-            // Only pull requests the workbench pushed to since the setting was turned on:
-            // the ones already open when it was are left for a person.
-            var since = await GetEnabledSinceAsync(kind, ct);
-            if (since is not null && recorded.UpdatedAt < since.Value)
-            {
-                return Skip(WorkbenchMergeOutcome.PushedBeforeTurnedOn, repositoryFullName, number,
-                    "it was last updated before automatic merging was turned on");
             }
 
             if (!string.Equals(state.HeadSha, headSha, StringComparison.OrdinalIgnoreCase))

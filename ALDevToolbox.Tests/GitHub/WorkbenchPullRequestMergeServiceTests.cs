@@ -75,57 +75,6 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_pull_request_already_open_when_the_setting_is_turned_on_is_left_for_a_person()
-    {
-        await ConfigureAsync();
-        await RecordHeadAsync(RepositoryFilesService.Branch);
-        await SaveSettingsAsync(new WorkbenchAutoMergeSettings(false, true));
-        var api = Api(RepositoryFilesService.Branch);
-
-        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.PushedBeforeTurnedOn);
-        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
-    }
-
-    [Fact]
-    public async Task A_pull_request_the_workbench_pushes_to_after_the_setting_is_turned_on_is_merged()
-    {
-        await ConfigureAsync();
-        await RecordHeadAsync(RepositoryFilesService.Branch, sha: "before");
-        await SaveSettingsAsync(new WorkbenchAutoMergeSettings(false, true));
-        await using (var ctx = _db.NewContext())
-        {
-            await WorkbenchPullRequestMergeService.RecordPushAsync(ctx, TestDb.DefaultOrgId, Repository,
-                RepositoryFilesService.Branch, Number, "before", HeadSha, fromDefaultBranch: false, DateTime.UtcNow, default);
-        }
-
-        (await TryMergeAsync(Api(RepositoryFilesService.Branch))).Should().Be(WorkbenchMergeOutcome.Merged);
-    }
-
-    [Fact]
-    public async Task Turning_the_setting_off_and_on_again_starts_from_the_second_time()
-    {
-        await ConfigureAsync();
-        await SaveSettingsAsync(new WorkbenchAutoMergeSettings(true, false));
-        await RecordHeadAsync(DependencyDriftService.BranchPrefix + "27.0");
-        await SaveSettingsAsync(new WorkbenchAutoMergeSettings(false, false));
-        await SaveSettingsAsync(new WorkbenchAutoMergeSettings(true, false));
-
-        (await TryMergeAsync(Api(DependencyDriftService.BranchPrefix + "27.0")))
-            .Should().Be(WorkbenchMergeOutcome.PushedBeforeTurnedOn);
-    }
-
-    [Fact]
-    public async Task Saving_a_switch_that_stays_on_keeps_when_it_was_turned_on()
-    {
-        await ConfigureAsync();
-        await SaveSettingsAsync(new WorkbenchAutoMergeSettings(true, false));
-        await RecordHeadAsync(DependencyDriftService.BranchPrefix + "27.0");
-        await SaveSettingsAsync(new WorkbenchAutoMergeSettings(true, true));
-
-        (await TryMergeAsync(Api(DependencyDriftService.BranchPrefix + "27.0"))).Should().Be(WorkbenchMergeOutcome.Merged);
-    }
-
-    [Fact]
     public async Task A_recorded_version_update_is_merged()
     {
         await ConfigureAsync(versionUpdates: true);
@@ -559,12 +508,6 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         row.GitHubOrgLogin = "cronus-dk";
         row.GitHubConnectedAt = DateTime.UtcNow;
         await ctx.SaveChangesAsync();
-    }
-
-    private async Task SaveSettingsAsync(WorkbenchAutoMergeSettings settings)
-    {
-        await using var ctx = _db.NewContext();
-        await NewService(ctx, new FakeGitHubApi()).SaveSettingsAsync(settings);
     }
 
     private async Task RecordHeadAsync(string branch, string sha = HeadSha)

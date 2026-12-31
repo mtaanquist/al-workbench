@@ -206,16 +206,6 @@ public class OrganizationSettings
     public bool AutoMergeWorkspaceFiles { get; set; }
 
     /// <summary>
-    /// When <see cref="AutoMergeVersionUpdates"/> was last turned on (UTC). Only a pull
-    /// request the workbench pushed to after this is merged, so turning the setting on
-    /// leaves the ones already open for a person. Null when off.
-    /// </summary>
-    public DateTime? AutoMergeVersionUpdatesSince { get; set; }
-
-    /// <summary>The same as <see cref="AutoMergeVersionUpdatesSince"/>, for <see cref="AutoMergeWorkspaceFiles"/>.</summary>
-    public DateTime? AutoMergeWorkspaceFilesSince { get; set; }
-
-    /// <summary>
     /// When the daily auto-import sweep last ran for this org (UTC), stamped by
     /// <c>ReleaseAutoImportScheduler</c> after each per-org pass — including
     /// passes that found nothing new. Null until the first sweep; shown on the

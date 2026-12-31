@@ -1378,9 +1378,6 @@ and one for workspace file updates (`aldt/workspace-files`). Both off by default
   previous recorded one, from a branch created off the default branch. A person's commit
   on the branch, under or over the workbench's, leaves it for a person to merge. Honouring
   `blocked` keeps required reviews and checks in force as well.
-- **Only after it is turned on.** Each switch records when it was turned on, and a pull
-  request is merged only if the workbench pushed to it after that, so turning a switch on
-  never merges the ones already open. Turning it off and on again starts the clock again.
 - **Merge method.** Squash when the repository allows it, else a merge commit, else rebase.
 - **Left out.** GitHub's native auto-merge and required status checks: both need a
   ruleset per repository. Pull requests opened before the setting existed have no
