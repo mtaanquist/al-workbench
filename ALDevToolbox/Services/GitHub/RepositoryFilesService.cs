@@ -1023,6 +1023,15 @@ public sealed class RepositoryFilesService
         var existing = await _db.GitHubRepositoryFileChecks
             .Where(c => key == null || c.Repository == key)
             .ToListAsync(ct);
+        // A count GitHub would not give this time (a rate limit, an error) keeps the last
+        // one it did, as RecountAsync does: a check is no reason to forget it (#1944).
+        var previous = existing.ToDictionary(c => c.Repository, StringComparer.Ordinal);
+        foreach (var check in checks)
+        {
+            if (!previous.TryGetValue(check.Repository, out var before)) continue;
+            check.OpenPullRequestCount ??= before.OpenPullRequestCount;
+            check.BranchCount ??= before.BranchCount;
+        }
         _db.GitHubRepositoryFileChecks.RemoveRange(existing);
         await _db.SaveChangesAsync(ct);
         _db.GitHubRepositoryFileChecks.AddRange(checks

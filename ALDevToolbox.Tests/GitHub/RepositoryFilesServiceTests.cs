@@ -728,7 +728,34 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         (await read.GitHubRepositoryFileChecks.AsNoTracking().AnyAsync()).Should().BeFalse();
     }
 
-    private async Task SeedFileCheckAsync(int pullRequestNumber)
+    [Fact]
+    public async Task A_check_of_every_repository_keeps_the_last_counts_when_GitHub_will_not_count_this_time()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31, openPullRequests: 4, branches: 9);
+        var api = RepositoryApi()
+            .OnWithHeaders(HttpMethod.Get, $"/repos/{Repo}/pulls", request => IsCount(request)
+                ? (HttpStatusCode.Forbidden, "{\"message\":\"API rate limit exceeded\"}", [("x-ratelimit-remaining", "0")])
+                : (HttpStatusCode.OK, "[]", []))
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.InternalServerError, "{\"message\":\"boom\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckAllAsync()).Should().Be(1);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.MissingPaths.Should().NotEqual(["stale.txt"], "the rest of the row was read again");
+        check.OpenPullRequestCount.Should().Be(4, "a refused count is no reason to forget the last one");
+        check.BranchCount.Should().Be(9);
+    }
+
+    /// <summary>The open pull request count, as against the search for the workbench's own branch.</summary>
+    private static bool IsCount(HttpRequestMessage request) =>
+        !(request.RequestUri?.Query.Contains("head=", StringComparison.Ordinal) ?? false);
+
+    private async Task SeedFileCheckAsync(int pullRequestNumber, int? openPullRequests = null, int? branches = null)
     {
         await using var ctx = _db.NewContext();
         ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
@@ -740,6 +767,8 @@ public sealed class RepositoryFilesServiceTests : IDisposable
             PullRequestUrl = $"https://github.com/{Repo}/pull/{pullRequestNumber}",
             TemplateKey = string.Empty,
             CheckedAt = DateTime.UtcNow.AddDays(-1),
+            OpenPullRequestCount = openPullRequests,
+            BranchCount = branches,
         });
         await ctx.SaveChangesAsync();
     }
