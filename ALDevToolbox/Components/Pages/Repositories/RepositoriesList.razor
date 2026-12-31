@@ -959,7 +959,6 @@
         _checkingAll = true;
         _error = null;
         _results.Clear();
-        StateHasChanged();
         try
         {
             await using var scope = Scopes.CreateAsyncScope();

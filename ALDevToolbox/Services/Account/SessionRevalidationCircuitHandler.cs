@@ -142,7 +142,9 @@ public sealed class SessionRevalidationCircuitHandler : CircuitHandler
             }
             // The users table may be empty or gone during a restore, so the claim
             // decides, as it does in the maintenance middleware.
+#pragma warning disable BL0013 // Read on purpose at this fixed point, not kept: a fresh read each check (#1763)
             var principal = (await _authState.GetAuthenticationStateAsync()).User;
+#pragma warning restore BL0013
             var siteAdmin = principal.FindFirstValue(HttpOrganizationContext.SiteAdminClaim) == "true";
             if (_maintenance.IsActive && !siteAdmin)
             {

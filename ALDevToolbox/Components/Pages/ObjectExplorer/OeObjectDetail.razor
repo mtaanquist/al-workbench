@@ -4,7 +4,6 @@
 @inject ALDevToolbox.Services.ObjectExplorer.Explore.ObjectExplorerService ObjectExplorer
 @inject ALDevToolbox.Services.ObjectExplorer.Explore.ObjectExplorerLinks Links
 @inject ALDevToolbox.Services.ObjectExplorer.Explore.ReferenceSessionService ReferenceSessions
-@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthState
 @using ALDevToolbox.Services.ObjectExplorer
 @using Microsoft.EntityFrameworkCore
 @using ALDevToolbox.Components.Shared
@@ -268,6 +267,10 @@
 @code {
     [Parameter] public long ObjectId { get; set; }
 
+    // Cascaded by AddCascadingAuthenticationState, which works in both prerender
+    // and interactive contexts and follows auth state changes.
+    [CascadingParameter] private Task<AuthenticationState>? AuthStateTask { get; set; }
+
     /// <summary>
     /// Release the user is viewing from, carried as <c>?from=</c>. When this is
     /// a descendant of the object's home Release (the solution-on-base case),
@@ -357,10 +360,10 @@
 
     private async Task<string?> OwnerKeyAsync()
     {
-        // AuthenticationStateProvider works in both prerender and interactive
-        // contexts, unlike IHttpContextAccessor (which returns null after
-        // the SignalR circuit takes over).
-        var state = await AuthState.GetAuthenticationStateAsync();
+        // The cascaded state, unlike IHttpContextAccessor (which returns null
+        // after the SignalR circuit takes over).
+        if (AuthStateTask is null) return null;
+        var state = await AuthStateTask;
         var user = state.User;
         if (user?.Identity?.IsAuthenticated != true) return null;
         return user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value

@@ -200,7 +200,6 @@
         }
 
         _reading = true;
-        StateHasChanged();
         try
         {
             await using var stream = chosen.OpenReadStream(GatewayLicenceFormats.MaxBytes);

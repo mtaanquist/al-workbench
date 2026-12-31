@@ -636,7 +636,9 @@
         _loadingDiscovery = true;
         _discoverError = null;
         _saveError = null;
+#pragma warning disable BL0012 // LoadDiscoveryAsync also calls this after its own awaits, outside any event handler's render
         StateHasChanged();
+#pragma warning restore BL0012
         try
         {
             await Discovery.RequestDiscoveryAsync(_projectId);

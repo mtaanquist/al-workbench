@@ -356,7 +356,15 @@
         _linkPending = false;
         // The link box has just been drawn: put the link in it, from the key the
         // browser kept back. The key never comes through here.
-        _linkLost = !await JS.InvokeAsync<bool>("aldtSealed.finish", _link.Handle, _link.Token, _linkRef, _secretRef, _passphraseRef);
+        try
+        {
+            _linkLost = !await JS.InvokeAsync<bool>("aldtSealed.finish", _link.Handle, _link.Token, _linkRef, _secretRef, _passphraseRef);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to show the link on.
+            return;
+        }
         if (_linkLost) StateHasChanged();
     }
 
@@ -451,8 +459,14 @@
 
     private async Task CopyLinkAsync()
     {
-        _copied = await JS.InvokeAsync<bool>("aldtSealed.copy", _linkRef);
-        _copyFailed = !_copied;
+        try
+        {
+            _copied = await JS.InvokeAsync<bool>("aldtSealed.copy", _linkRef);
+            _copyFailed = !_copied;
+        }
+        catch (JSDisconnectedException)
+        {
+        }
     }
 
     private async Task StartAnother()

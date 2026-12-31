@@ -269,8 +269,15 @@
         if (!_pasteBound && _form is not null)
         {
             _selfRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("aldt.registerGridPaste", _editorRef, _selfRef);
-            _pasteBound = true;
+            try
+            {
+                await JS.InvokeVoidAsync("aldt.registerGridPaste", _editorRef, _selfRef);
+                _pasteBound = true;
+            }
+            catch (JSDisconnectedException)
+            {
+                // The circuit is gone, so there is no page left to bind to.
+            }
         }
     }
 

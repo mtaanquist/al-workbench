@@ -359,7 +359,9 @@
         else _phase = Phase.Working;
         _tcs.TrySetResult(true);
         _tcs = null;
+#pragma warning disable BL0012 // The grace countdown calls this through InvokeAsync, where no event render follows
         StateHasChanged();
+#pragma warning restore BL0012
     }
 
     private void Cancel()

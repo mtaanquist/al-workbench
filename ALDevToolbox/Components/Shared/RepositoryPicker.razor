@@ -419,7 +419,6 @@
     {
         _loading = true;
         _loadFailed = false;
-        StateHasChanged();
         try
         {
             var listing = await ReadAsync(r => r.ListAccessibleWithTruncationAsync(_gone.Token));

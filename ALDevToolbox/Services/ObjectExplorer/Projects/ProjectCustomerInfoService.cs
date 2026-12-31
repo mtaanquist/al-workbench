@@ -242,7 +242,7 @@ public sealed class ProjectCustomerInfoService
     /// organisation, since raw SQL skips the query filter; reads nothing back.
     /// </summary>
     internal static Task LockProjectAsync(AppDbContext db, int projectId, int orgId, CancellationToken ct) =>
-        db.Database.ExecuteSqlInterpolatedAsync(
+        db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM oe_projects WHERE id = {projectId} AND organization_id = {orgId} FOR NO KEY UPDATE", ct);
 
     /// <summary>
