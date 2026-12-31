@@ -308,6 +308,16 @@ public enum UpgradeActionKind
 
     /// <summary>An on-premises service tier was started from its environment page (#1371). As <see cref="RestartServiceTier"/>.</summary>
     StartServiceTier,
+
+    /// <summary>
+    /// A sandbox was given a production environment's database configuration for the
+    /// period Microsoft sets (#1837). Recorded like <see cref="CopyEnvironment"/> - never
+    /// booked, written already <c>Sent</c> - with Business Central's operation id in
+    /// <see cref="OeEnvironmentUpgradeAction.BcOperationId"/>, so the Operations tab names
+    /// who started it. Worth a line because it uses one of the tenant's few monthly
+    /// requests and restarts the environment.
+    /// </summary>
+    MatchProductionConfiguration,
 }
 
 /// <summary>

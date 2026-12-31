@@ -187,6 +187,28 @@ public sealed class ProjectConnectionServiceTests : IDisposable
             return Task.FromResult(new BcEnvironmentCopy("op-1f8f", "scheduled"));
         }
 
+        /// <summary>The allowance read's answer, and every environment a production match reached.</summary>
+        public BcProductionMatchMetrics Metrics = new(3, 2, new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero), true, null, 72);
+        public BcApiException? MetricsThrows;
+        public List<string> Matched { get; } = new();
+        public BcApiException? MatchThrows;
+        public string? MatchOperationId = "3f2a6b1e-6c1d-4a63-9b2e-0d6f9a1c2b3d";
+
+        public Task<BcProductionMatchMetrics> GetProductionMatchMetricsAsync(
+            string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+        {
+            if (MetricsThrows is not null) throw MetricsThrows;
+            return Task.FromResult(Metrics);
+        }
+
+        public Task<BcProductionMatchStart> MatchProductionConfigurationAsync(
+            string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+        {
+            if (MatchThrows is not null) throw MatchThrows;
+            Matched.Add(environmentName);
+            return Task.FromResult(new BcProductionMatchStart(MatchOperationId, "scheduled"));
+        }
+
         /// <summary>
         /// Who is signed in, per environment name, and every session the service asked to
         /// end - so a test can show that a refusal ended nothing at all.
@@ -1492,6 +1514,169 @@ public sealed class ProjectConnectionServiceTests : IDisposable
 
         await act.Should().ThrowAsync<ProjectAccessDeniedException>();
         admin.Copies.Should().BeEmpty();
+    }
+
+    // ── Matching production (#1837) ───────────────────────────────────────
+
+    private async Task<(int ProjectId, int EnvironmentId)> SeedSandboxAsync(string name = "CRONUS-Test")
+    {
+        var (projectId, envId) = await SeedEnvironmentAsync(name);
+        await using var seed = _db.NewContext();
+        var row = await seed.OeProjectEnvironments.SingleAsync(e => e.Id == envId);
+        row.Type = "Sandbox";
+        await seed.SaveChangesAsync();
+        return (projectId, envId);
+    }
+
+    [Fact]
+    public async Task Matching_production_starts_it_and_records_the_operation_on_the_sandbox()
+    {
+        var (projectId, envId) = await SeedSandboxAsync();
+        var admin = new FakeAdminClient();
+
+        await using (var ctx = _db.NewContext())
+        {
+            var started = await Svc(ctx, TokenOk(), admin).MatchProductionConfigurationAsync(projectId, envId);
+            started.Status.Should().Be("scheduled");
+        }
+
+        admin.Matched.Should().ContainSingle().Which.Should().Be("CRONUS-Test");
+        await using var read = _db.NewContext();
+        var entry = await read.OeEnvironmentUpgradeActions.AsNoTracking().SingleAsync();
+        entry.EnvironmentId.Should().Be(envId);
+        entry.Kind.Should().Be(UpgradeActionKind.MatchProductionConfiguration);
+        entry.Status.Should().Be(UpgradeActionStatus.Sent, "a record, never something for the worker to fire");
+        entry.BcOperationId.Should().Be(Guid.Parse(admin.MatchOperationId!),
+            "the operation id is what lets the Operations tab name who started it");
+        entry.Outcome.Should().Contain("72 hours");
+    }
+
+    /// <summary>Business Central offers it for sandboxes only; the refusal comes before anything is sent.</summary>
+    [Fact]
+    public async Task A_production_environment_cannot_match_production()
+    {
+        var (projectId, envId) = await SeedEnvironmentAsync("Production");
+        var admin = new FakeAdminClient();
+
+        await using var ctx = _db.NewContext();
+        var act = () => Svc(ctx, TokenOk(), admin).MatchProductionConfigurationAsync(projectId, envId);
+
+        var thrown = await act.Should().ThrowAsync<PlanValidationException>();
+        thrown.Which.Errors["Environment"].Should().Contain("isn't a sandbox");
+        admin.Matched.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_sandbox_business_central_is_still_working_on_cannot_match_production()
+    {
+        var (projectId, envId) = await SeedSandboxAsync();
+        await using (var seed = _db.NewContext())
+        {
+            var row = await seed.OeProjectEnvironments.SingleAsync(e => e.Id == envId);
+            row.Status = "Upgrading";
+            await seed.SaveChangesAsync();
+        }
+        var admin = new FakeAdminClient();
+
+        await using var ctx = _db.NewContext();
+        var act = () => Svc(ctx, TokenOk(), admin).MatchProductionConfigurationAsync(projectId, envId);
+
+        var thrown = await act.Should().ThrowAsync<PlanValidationException>();
+        thrown.Which.Errors["Environment"].Should().Contain("upgrading");
+        admin.Matched.Should().BeEmpty();
+    }
+
+    /// <summary>A refusal from Business Central arrives as a sentence, and leaves no history line.</summary>
+    [Fact]
+    public async Task A_production_match_business_central_refuses_comes_back_as_a_sentence()
+    {
+        var (projectId, envId) = await SeedSandboxAsync();
+        var admin = new FakeAdminClient
+        {
+            MatchThrows = new BcApiException(HttpStatusCode.BadRequest,
+                "The customer has used every request Business Central allows this month."),
+        };
+
+        await using (var ctx = _db.NewContext())
+        {
+            var act = () => Svc(ctx, TokenOk(), admin).MatchProductionConfigurationAsync(projectId, envId);
+            var thrown = await act.Should().ThrowAsync<PlanValidationException>();
+            thrown.Which.Errors["Environment"].Should().Contain("every request");
+        }
+
+        await using var read = _db.NewContext();
+        (await read.OeEnvironmentUpgradeActions.AsNoTracking().AnyAsync(a => a.EnvironmentId == envId))
+            .Should().BeFalse("nothing happened, so nothing is recorded");
+    }
+
+    [Fact]
+    public async Task Someone_who_does_not_manage_the_solution_cannot_match_production()
+    {
+        var (projectId, envId) = await SeedSandboxAsync();
+        await SeedUserAsync(9778, "onlooker3@example.com", UserRole.User);
+        await NarrowAsync(projectId);
+        _db.OrgContext.CurrentUserId = 9778;
+        var admin = new FakeAdminClient();
+
+        await using (var ctx = _db.NewContext())
+        {
+            var act = () => Svc(ctx, TokenOk(), admin).MatchProductionConfigurationAsync(projectId, envId);
+            await act.Should().ThrowAsync<ProjectAccessDeniedException>();
+        }
+        await using (var ctx = _db.NewContext())
+        {
+            var preview = () => Svc(ctx, TokenOk(), admin).GetProductionMatchPreviewAsync(projectId, envId);
+            await preview.Should().ThrowAsync<ProjectAccessDeniedException>();
+        }
+        admin.Matched.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// The confirm shows the allowance and who the restart reaches, counted the way a
+    /// deployment counts them - people, not sessions, and never a background job.
+    /// </summary>
+    [Fact]
+    public async Task The_preview_carries_the_allowance_and_counts_who_is_signed_in()
+    {
+        var (projectId, envId) = await SeedSandboxAsync();
+        var admin = new FakeAdminClient
+        {
+            OnSessions = _ => new[]
+            {
+                Session(1, "anna@cronus.example"),
+                Session(2, "anna@cronus.example"),
+                Session(3, "USER_1A2B"),
+                Session(4, "jobs@cronus.example", clientType: "Background"),
+            },
+        };
+
+        await using var ctx = _db.NewContext();
+        var preview = await Svc(ctx, TokenOk(), admin).GetProductionMatchPreviewAsync(projectId, envId);
+
+        preview.Metrics.Should().Be(admin.Metrics);
+        preview.MetricsFailure.Should().BeNull();
+        preview.Sessions.EndUsers.Should().Be(1);
+        preview.Sessions.DelegatedUsers.Should().Be(1);
+    }
+
+    /// <summary>Neither half failing stops the dialog: it says it couldn't tell, and the write rechecks.</summary>
+    [Fact]
+    public async Task A_preview_whose_reads_fail_says_so_rather_than_refusing()
+    {
+        var (projectId, envId) = await SeedSandboxAsync();
+        var admin = new FakeAdminClient
+        {
+            MetricsThrows = new BcApiException(HttpStatusCode.ServiceUnavailable, "Business Central didn't answer."),
+            SessionsThrows = new BcApiException(HttpStatusCode.ServiceUnavailable, "Business Central didn't answer."),
+        };
+
+        await using var ctx = _db.NewContext();
+        var preview = await Svc(ctx, TokenOk(), admin).GetProductionMatchPreviewAsync(projectId, envId);
+
+        preview.Metrics.Should().BeNull();
+        preview.MetricsFailure.Should().Contain("didn't answer");
+        preview.Sessions.Failure.Should().Contain("didn't answer");
+        preview.Sessions.NeedsConfirmation.Should().BeTrue();
     }
 
     // ── Sessions ──────────────────────────────────────────────────────────

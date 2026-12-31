@@ -184,6 +184,21 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
             Cancelled.Add(sessionId);
             return Task.CompletedTask;
         }
+
+        /// <summary>The production-match allowance the dialog shows, and every sandbox a match reached.</summary>
+        public BcProductionMatchMetrics Metrics { get; set; } = new(3, 2, null, true, null, 72);
+        public List<string> Matched { get; } = new();
+
+        public override Task<BcProductionMatchMetrics> GetProductionMatchMetricsAsync(
+            string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+            => Task.FromResult(Metrics);
+
+        public override Task<BcProductionMatchStart> MatchProductionConfigurationAsync(
+            string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+        {
+            Matched.Add(environmentName);
+            return Task.FromResult(new BcProductionMatchStart(null, "scheduled"));
+        }
     }
 
     /// <summary>A login that answers with a token, so the sessions read gets as far as the client.</summary>
@@ -565,6 +580,80 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
             // Production into a sandbox: the sandbox holds the customer's real data.
             cut.Find(".note--warn").TextContent.Should().Contain("real data");
         });
+    }
+
+    // ── Matching production (#1837) ───────────────────────────────────────
+
+    private async Task MakeSandboxAsync(int envId)
+    {
+        await using var ctx = _db.NewContext();
+        var row = await ctx.OeProjectEnvironments.SingleAsync(e => e.Id == envId);
+        row.Type = "Sandbox";
+        await ctx.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task A_production_environment_is_not_offered_a_production_match()
+    {
+        var (projectId, envId) = await SeedAsync();
+        _panels.Set(projectId, envId, Panel());
+
+        var cut = Render(envId);
+
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Copy environment..."));
+        cut.Markup.Should().NotContain("Match production...");
+    }
+
+    [Fact]
+    public async Task A_sandbox_offers_a_production_match_that_shows_the_allowance_and_who_is_signed_in()
+    {
+        var (projectId, envId) = await SeedAsync();
+        await MakeSandboxAsync(envId);
+        await SeedCredentialsAsync(projectId);
+        _panels.Set(projectId, envId, Panel());
+        _admin.OnSessions = () => [Session(1, "anna@cronus.example")];
+
+        var cut = Render(envId);
+
+        cut.WaitForAssertion(() =>
+            cut.FindAll(".env-detail__actions button")
+                .Single(b => b.TextContent.Contains("Match production...")).Click());
+
+        cut.WaitForAssertion(() =>
+        {
+            cut.Markup.Should().Contain("Match production on Production?");
+            cut.Markup.Should().Contain("2 requests of 3 left this month");
+            cut.Find(".note--warn").TextContent.Should().Contain("restarts the environment").And.Contain("1 end-user");
+        });
+
+        cut.FindAll("button").Single(b => b.TextContent.Trim() == "Match production").Click();
+
+        cut.WaitForAssertion(() => _admin.Matched.Should().ContainSingle().Which.Should().Be("Production"));
+    }
+
+    /// <summary>Out of requests: the dialog says so and the button can't be pressed.</summary>
+    [Fact]
+    public async Task A_blocked_production_match_says_why_and_cannot_be_started()
+    {
+        var (projectId, envId) = await SeedAsync();
+        await MakeSandboxAsync(envId);
+        await SeedCredentialsAsync(projectId);
+        _panels.Set(projectId, envId, Panel());
+        _admin.Metrics = new BcProductionMatchMetrics(3, 0, null, false, "MonthlyLimitReached", 72);
+
+        var cut = Render(envId);
+
+        cut.WaitForAssertion(() =>
+            cut.FindAll(".env-detail__actions button")
+                .Single(b => b.TextContent.Contains("Match production...")).Click());
+
+        cut.WaitForAssertion(() =>
+        {
+            cut.Find(".note--danger").TextContent.Should().Contain("used every request");
+            cut.FindAll("button").Single(b => b.TextContent.Trim() == "Match production")
+                .HasAttribute("disabled").Should().BeTrue();
+        });
+        _admin.Matched.Should().BeEmpty();
     }
 
     [Fact]

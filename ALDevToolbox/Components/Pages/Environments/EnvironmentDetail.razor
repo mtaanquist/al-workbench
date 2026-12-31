@@ -139,6 +139,16 @@
                         <span class="btn__label">@(_settingBusy == "copy" ? "Starting the copy" : "Copy environment...")</span>
                     </button>
                 }
+                @* Sandbox only: Business Central offers it for nothing else (#1837). *@
+                @if (_canManage && !Row.IsSoftDeleted && !Row.IsOnPremises && BcEnvironmentTypes.IsSandbox(Row.EnvironmentType))
+                {
+                    <button type="button" class="btn btn--sm @(_settingBusy is "match-check" or "match" ? "btn--loading" : "")"
+                            @onclick="MatchProductionAsync" disabled="@(_settingSaving || _settingBusy == "match-check")"
+                            title="Give this sandbox a production environment's database configuration for a few days">
+                        <Icon Name="database" Width="14" Height="14" />
+                        <span class="btn__label">@(_settingBusy switch { "match-check" => "Checking", "match" => "Starting", _ => "Match production..." })</span>
+                    </button>
+                }
             </div>
         </div>
 
@@ -1253,6 +1263,7 @@
 <OnPremisesUploadDialog @ref="_onPremisesUploadDialog" />
 <RescheduleDeploymentDialog @ref="_rescheduleDialog" OnRescheduled="OnPipelineRescheduledAsync" />
 <CopyEnvironmentDialog @ref="_copyDialog" />
+<MatchProductionDialog @ref="_matchDialog" />
 
 @code {
     /// <summary>The numeric address, /environments/42. Still served, and forwarded to the readable one.</summary>
@@ -1311,6 +1322,7 @@
     private UploadAppDialog? _uploadDialog;
     private OnPremisesUploadDialog? _onPremisesUploadDialog;
     private CopyEnvironmentDialog? _copyDialog;
+    private MatchProductionDialog? _matchDialog;
 
     /// <summary>What the app in the update dialog waits for, and so what moves with it. Empty for a ready app.</summary>
     private IReadOnlyList<BcAppUpdateRequirement> _updateAlongside = Array.Empty<BcAppUpdateRequirement>();
@@ -2915,6 +2927,64 @@
         if (made)
         {
             // The copy outlives this page load, so the notice says where to watch it.
+            _settingDoneLink = (Row.Href("operations"), "Open the Operations tab");
+        }
+    }
+
+    // ── Matching production ─────────────────────────────────────────────
+
+    /// <summary>
+    /// Gives this sandbox production's database configuration for a while (#1837). Reads
+    /// the allowance and who is signed in first, so the confirm can say whether it can be
+    /// done and who the restart reaches; the service refuses the write for anyone who does
+    /// not manage the solution, whatever this page offered.
+    /// </summary>
+    private async Task MatchProductionAsync()
+    {
+        if (_matchDialog is null) return;
+
+        ProductionMatchPreview preview;
+        _settingBusy = "match-check";
+        _settingError = null;
+        _settingDone = null;
+        _settingDoneLink = null;
+        try
+        {
+            preview = await Read(ct => Connection.GetProductionMatchPreviewAsync(Row.ProjectId, Id, ct));
+        }
+        catch (PlanValidationException ex)
+        {
+            _settingError = ex.Errors.Values.FirstOrDefault() ?? "Couldn't ask Business Central about this sandbox.";
+            return;
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _settingError = ex.Message;
+            return;
+        }
+        catch (OperationCanceledException) when (_calls.IsGone)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "Reading the production match allowance failed for {EnvId}.", Id);
+            _settingError = "Something went wrong at our end while asking Business Central. Try again in a moment.";
+            return;
+        }
+        finally
+        {
+            _settingBusy = null;
+        }
+
+        if (!await _matchDialog.OpenAsync(Row.ProjectName, Row.EnvironmentName, preview)) return;
+
+        var started = await RunSettingWriteAsync("match",
+            () => Connection.MatchProductionConfigurationAsync(Row.ProjectId, Id),
+            $"Couldn't start it on {Row.EnvironmentName}. Check AL Workbench still has admin access in the customer's Business Central admin centre, then try again.",
+            () => MatchProductionDialog.DoneMessage(Row.EnvironmentName));
+        if (started)
+        {
             _settingDoneLink = (Row.Href("operations"), "Open the Operations tab");
         }
     }

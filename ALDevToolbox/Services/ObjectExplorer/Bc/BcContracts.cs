@@ -336,6 +336,57 @@ public static class BcEnvironmentName
 public sealed record BcEnvironmentCopy(string? OperationId, string? Status);
 
 /// <summary>
+/// A sandbox's allowance for matching a production environment's database configuration,
+/// from <c>GET .../matchProductionConfiguration/metrics</c>. The allowance is the
+/// tenant's, counted per calendar month; reading it consumes nothing. See
+/// <c>.design/environment-updates.md</c>, "Matching production".
+/// </summary>
+/// <param name="RequestsPerMonth">How many the tenant may start in a calendar month - three, today.</param>
+/// <param name="RequestsRemaining">How many are left this month.</param>
+/// <param name="ResetsAtUtc">When the count starts again; null when Business Central didn't say.</param>
+/// <param name="CanMatch">Whether a request can be made now.</param>
+/// <param name="BlockedReason">Microsoft's word for why not (<c>NotEligible</c>, <c>AlreadyActive</c>, <c>MonthlyLimitReached</c>, <c>QuotaCheckUnavailable</c>); null when it can.</param>
+/// <param name="DurationInHours">How long the production configuration stays, Microsoft's choice; null when not said.</param>
+public sealed record BcProductionMatchMetrics(
+    int? RequestsPerMonth,
+    int? RequestsRemaining,
+    DateTimeOffset? ResetsAtUtc,
+    bool CanMatch,
+    string? BlockedReason,
+    int? DurationInHours)
+{
+    /// <summary>How long the production configuration lasts when Business Central doesn't say.</summary>
+    public const int DefaultDurationInHours = 72;
+
+    /// <summary>The duration to tell a person: Microsoft's, or the documented 72 hours.</summary>
+    public int Hours => DurationInHours is { } h && h > 0 ? h : DefaultDurationInHours;
+
+    /// <summary>
+    /// Why a request can't be made now, as a sentence with the next step; null when it can.
+    /// An unknown reason still says that Business Central refused, rather than nothing.
+    /// </summary>
+    public string? BlockedSentence(string environmentName) => CanMatch ? null : BlockedReason?.Trim() switch
+    {
+        "NotEligible" =>
+            $"Business Central says {environmentName} can't match production. Only an active sandbox can, and the customer needs a paid Business Central licence.",
+        "AlreadyActive" =>
+            $"{environmentName} already has the production configuration. It goes back to a sandbox's on its own when the {Hours} hours are up.",
+        "MonthlyLimitReached" =>
+            "The customer has used every request Business Central allows this month. It counts across all their sandboxes.",
+        "QuotaCheckUnavailable" =>
+            "Business Central couldn't check how many requests are left this month. Try again in a few minutes.",
+        _ => $"Business Central won't start this on {environmentName} right now.",
+    };
+}
+
+/// <summary>
+/// What Business Central answered when asked to match production: the operation it
+/// scheduled. Best-effort like <see cref="BcEnvironmentCopy"/> - the request has been
+/// accepted by the time this is returned.
+/// </summary>
+public sealed record BcProductionMatchStart(string? OperationId, string? Status);
+
+/// <summary>
 /// One thing Business Central did, or is doing, to an environment - an app install or
 /// update, a platform update, a rename, a restart, a setting change. Whoever did it:
 /// this workbench, the admin centre, or Microsoft.
@@ -387,6 +438,8 @@ public static class BcEnvironmentOperationDisplay
             "delete" => "Environment deleted",
             "recover" => "Environment recovered",
             "pitrestore" => "Restored from a backup",
+            "movetoproductiondatabaseconfiguration" => "Matched production's database configuration",
+            "movetosandboxdatabaseconfiguration" => "Back to a sandbox's database configuration",
             "movetoanotheraadtenant" => "Moved to another Microsoft Entra organisation",
             _ => SpaceOut(op.Type),
         };
