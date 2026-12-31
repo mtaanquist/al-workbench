@@ -452,7 +452,8 @@ public sealed class UpgradeActionService
     /// <summary>The kinds that are service tier actions on an on-premises environment, carried by a gateway command (#1371).</summary>
     public static bool IsServiceTierAction(UpgradeActionKind kind) =>
         kind is UpgradeActionKind.RestartServiceTier or UpgradeActionKind.RestartServiceTiers
-            or UpgradeActionKind.StopServiceTier or UpgradeActionKind.StartServiceTier;
+            or UpgradeActionKind.StopServiceTier or UpgradeActionKind.StartServiceTier
+            or UpgradeActionKind.ChangeServerSetting;
 
     /// <summary>
     /// Every action still waiting to fire across the projects this caller can see — what
@@ -855,7 +856,9 @@ public sealed record UpgradeActionRow(
     /// gateway last read it, so a restart of every tier on it can name it. Null when not read,
     /// and for every other kind.
     /// </summary>
-    string? TierDatabase = null)
+    string? TierDatabase = null,
+    /// <summary>The server setting a settings change named (#1796), read from its command. Null for every other kind.</summary>
+    string? SettingKey = null)
 {
     /// <summary>True for a service tier action on an on-premises environment (#1371).</summary>
     public bool IsServiceTierAction => UpgradeActionService.IsServiceTierAction(Kind);

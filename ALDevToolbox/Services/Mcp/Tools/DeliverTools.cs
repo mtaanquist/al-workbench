@@ -958,7 +958,7 @@ public sealed record LicenceUploadSummary(
 public sealed record InstalledApp(Guid AppId, string Name, string Publisher, string Version, bool DeliveredFromWorkbench);
 
 /// <summary>One line of an environment's Workbench history.</summary>
-/// <param name="Action">'PushDateToLatest', 'RunNow', 'SelectVersion', 'UpdateApp', 'UploadApp', 'RecoverEnvironment', 'CopyEnvironment', 'MatchProductionConfiguration' or 'CancelSession'; on an on-premises environment also 'RestartServiceTier', 'RestartServiceTiers' (every tier on the database), 'StopServiceTier' or 'StartServiceTier' (#1371).</param>
+/// <param name="Action">'PushDateToLatest', 'RunNow', 'SelectVersion', 'UpdateApp', 'UploadApp', 'RecoverEnvironment', 'CopyEnvironment', 'MatchProductionConfiguration' or 'CancelSession'; on an on-premises environment also 'RestartServiceTier', 'RestartServiceTiers' (every tier on the database), 'StopServiceTier', 'StartServiceTier' (#1371) or 'ChangeServerSetting' (#1796).</param>
 /// <param name="IsBooking">True when it was booked for a later slot (ExecuteAfter) rather than done there and then.</param>
 /// <param name="Automatic">True for a date move the workbench booked itself after an update it started finished; RequestedBy is then whoever started that update. One that ends 'Cancelled' with no CancelledBy found nothing to move, or its upgrade was marked done first - Outcome says which.</param>
 /// <param name="ServiceTier">The on-premises service tier a service tier action named, SERVER / INSTANCE; null for every other action.</param>

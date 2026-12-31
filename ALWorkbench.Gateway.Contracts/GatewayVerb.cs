@@ -33,6 +33,9 @@ public enum GatewayVerb
 
     /// <summary><c>import-licence</c>: import a licence file, then restart the group.</summary>
     ImportLicence,
+
+    /// <summary><c>change-server-setting</c>: change one server setting of one tier, then restart it if asked (#1796).</summary>
+    ChangeServerSetting,
 }
 
 /// <summary>The wire spelling of each <see cref="GatewayVerb"/>, and the strict parse back.</summary>
@@ -47,6 +50,7 @@ public static class GatewayVerbs
         [GatewayVerb.StopInstance] = "stop-instance",
         [GatewayVerb.StartInstance] = "start-instance",
         [GatewayVerb.ImportLicence] = "import-licence",
+        [GatewayVerb.ChangeServerSetting] = "change-server-setting",
     };
 
     private static readonly Dictionary<string, GatewayVerb> FromWireMap =
