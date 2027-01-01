@@ -363,6 +363,7 @@ public sealed class RepositoryFilesService
 
         _drift.UsePace(pace ?? new GitHubWritePace());
         var opened = 0;
+        var updated = 0;
         var left = 0;
         string? blocked = null;
         var rateLimited = false;
@@ -375,6 +376,7 @@ public sealed class RepositoryFilesService
             {
                 if (result.IsNewPullRequest) opened++;
                 else if (result.IsUpToDate) left++;
+                else updated++;
             }
             else if (result.IsRateLimited)
             {
@@ -397,8 +399,8 @@ public sealed class RepositoryFilesService
         }
 
         _logger.LogInformation(
-            "Automatic workspace files pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories with files to update, {OpenedCount} pull requests opened, {LeftCount} left alone because the same changes were already proposed (open or closed) or nothing was left to write.",
-            projectId, userId, due.Count, opened, left);
+            "Automatic workspace files pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories with files to update, {OpenedCount} pull requests opened, {UpdatedCount} open ones updated, {LeftCount} left alone because the same changes were already proposed (open or closed) or nothing was left to write.",
+            projectId, userId, due.Count, opened, updated, left);
         return new AutomaticUpdatePullRequests(opened, blocked, rateLimited);
     }
 

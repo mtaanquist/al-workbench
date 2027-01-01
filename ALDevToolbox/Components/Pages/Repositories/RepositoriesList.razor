@@ -119,7 +119,7 @@
                 <span class="freshness__spacer"></span>
                 <button type="button" class="btn btn--sm @(_checkingAll ? "btn--loading" : "")"
                         disabled="@(_busy || CheckAllResting)" @onclick="CheckAllAsync" data-page-refresh
-                        title="@(CheckAllResting ? "Checked less than 10 minutes ago. Check one repository from its menu meanwhile." : null)"
+                        title="@(CheckAllResting ? "Every repository was read less than 10 minutes ago. Check one from its menu meanwhile." : null)"
                         aria-busy="@(_checkingAll ? "true" : null)">
                     @* A busy label of its own, as the generator's buttons have: the bare spinner
                        the button fell back to sat behind the icon, which stayed put. *@
@@ -991,12 +991,20 @@
     internal static readonly TimeSpan CheckAllRest = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// True while the last check is too recent to read every repository again, unless the
-    /// organisation's workspace files changed since: the check is how those show up.
+    /// True while every repository was read too recently to read them all again, unless
+    /// the organisation's workspace files changed since: the check is how those show up.
+    /// Every row counts, not the newest, so checking one repository from its menu does not
+    /// hold back checking the rest.
     /// </summary>
-    private bool CheckAllResting =>
-        !_filesChanged && _rows is not null && LastChecked() is { } last
-        && Clock.GetUtcNow().UtcDateTime - last < CheckAllRest;
+    private bool CheckAllResting
+    {
+        get
+        {
+            if (_filesChanged || _rows is not { Count: > 0 }) return false;
+            var now = Clock.GetUtcNow().UtcDateTime;
+            return _rows.All(r => new[] { r.CheckedAt, r.Files?.CheckedAt }.Max() is { } read && now - read < CheckAllRest);
+        }
+    }
 
     private static string ShortName(RepositoryListRow row) =>
         row.FullName is { } full ? full[(full.IndexOf('/') + 1)..] : row.Repository;
@@ -1308,6 +1316,8 @@
 
     private async Task CheckAllAsync()
     {
+        // A page left open can still show the button as it was: the rule holds here too.
+        if (_busy || CheckAllResting) return;
         _busy = true;
         _checkingAll = true;
         _error = null;
@@ -1538,7 +1548,7 @@
     private async Task SetAutomaticAsync()
     {
         if (_autoDialog is null || _busy) return;
-        var solutions = SelectedRows().Select(r => r.SolutionId).Distinct().ToList();
+        var solutions = SelectedSolutionIds();
         if (solutions.Count == 0) return;
 
         _autoUpdates = string.Empty;
@@ -1550,7 +1560,7 @@
                 $"Automatic pull requests for {solutions.Count} {(solutions.Count == 1 ? "solution" : "solutions")}",
                 string.Empty, "Save", "btn--primary", "check")) return;
         // The list refreshes while the dialog is open: leave out a solution that has left it.
-        solutions = SelectedRows().Select(r => r.SolutionId).Distinct().ToList();
+        solutions = SelectedSolutionIds();
         if (solutions.Count == 0) return;
 
         bool? updates = _autoUpdates switch { "on" => true, "off" => false, _ => null };
@@ -1575,6 +1585,18 @@
         }
         await ReloadKeepingResultsAsync();
     }
+
+    /// <summary>
+    /// The solutions of the ticked rows the list shows now. Not through
+    /// <see cref="SelectedRows"/>, which keeps one row per repository: a repository on
+    /// two solutions is two rows, and both solutions are meant.
+    /// </summary>
+    private List<int> SelectedSolutionIds() =>
+        Filtered()
+            .Where(r => _selected.Contains(r.RepositoryId) && r.FullName is not null)
+            .Select(r => r.SolutionId)
+            .Distinct()
+            .ToList();
 
     private async Task<RowResult> SetOneAutomaticAsync(int solutionId, bool? updates, bool? files)
     {
