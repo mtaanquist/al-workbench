@@ -479,6 +479,74 @@ public sealed class PushBuildTests : IDisposable
         (await read.OeProjectBuilds.CountAsync(b => b.PipelineId == pipelineId)).Should().Be(1);
     }
 
+    // --- Pushes that change no extension ------------------------------------
+
+    [Fact]
+    public async Task A_push_that_changes_only_workspace_files_after_a_built_push_is_not_built()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await GiveTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        var workspace = GitHubWebhookPayloads.Sha(77);
+        var api = ApiWithExtensionIn("app", workspace);
+        var worker = NewWorker(new ProjectBuildQueue(), api);
+
+        await worker.RunOneAsync(Push(), CancellationToken.None);
+        await worker.RunOneAsync(
+            Push(before: GitHubWebhookPayloads.After, after: workspace, paths: ["CRONUS.code-workspace", ".vscode/settings.json"], pushedAt: 1_790_000_060),
+            CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.Where(b => b.PipelineId == pipelineId).Select(b => b.HeadSha).ToListAsync())
+            .Should().Equal([GitHubWebhookPayloads.After], "nothing a build compiles changed");
+        api.Calls.Should().Contain(c => c.Contains($"/git/trees/{workspace}"));
+    }
+
+    [Fact]
+    public async Task A_push_that_changes_an_extension_after_a_built_push_is_built()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await GiveTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        var change = GitHubWebhookPayloads.Sha(77);
+        var worker = NewWorker(new ProjectBuildQueue(), ApiWithExtensionIn("app", change));
+
+        await worker.RunOneAsync(Push(), CancellationToken.None);
+        await worker.RunOneAsync(
+            Push(before: GitHubWebhookPayloads.After, after: change, paths: ["CRONUS.code-workspace", "app/src/Vat.Codeunit.al"], pushedAt: 1_790_000_060),
+            CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.Where(b => b.PipelineId == pipelineId).OrderBy(b => b.Id).Select(b => b.HeadSha).ToListAsync())
+            .Should().Equal(GitHubWebhookPayloads.After, change);
+    }
+
+    [Fact]
+    public async Task A_first_push_is_built_without_asking_GitHub_what_changed()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await GiveTokenAsync(owner);
+        await SeedSolutionAsync(owner, branch: "main");
+        var api = ApiWithExtensionIn("app", GitHubWebhookPayloads.After);
+
+        await NewWorker(new ProjectBuildQueue(), api)
+            .RunOneAsync(Push(paths: ["CRONUS.code-workspace"]), CancellationToken.None);
+
+        api.Calls.Should().NotContain(c => c.Contains("/git/trees/"),
+            "no build covers the commit it started from, so nothing could be skipped");
+    }
+
+    /// <summary>A GitHub that mints an installation token and lists one extension in <paramref name="folder"/> at <paramref name="sha"/>.</summary>
+    private static FakeGitHubApi ApiWithExtensionIn(string folder, string sha) =>
+        new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{ConnectedInstallation}/access_tokens",
+                System.Net.HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+            .On(HttpMethod.Get, $"/repos/cronus-dk/customer-app/git/trees/{sha}", System.Net.HttpStatusCode.OK,
+                $$"""{"sha":"{{sha}}","truncated":false,"tree":[{"path":"{{folder}}/app.json","type":"blob","sha":"b1"},{"path":"CRONUS.code-workspace","type":"blob","sha":"b2"}]}""");
+
     // --- Fixture -------------------------------------------------------------
 
     private static GitHubPushJob Push(
@@ -595,7 +663,7 @@ public sealed class PushBuildTests : IDisposable
     /// the organisation and the acting person come only from the ambient scope the
     /// worker enters, which is what makes "runs as the person who turned it on" real.
     /// </summary>
-    private GitHubPullRequestBuildWorker NewWorker(ProjectBuildQueue builds)
+    private GitHubPullRequestBuildWorker NewWorker(ProjectBuildQueue builds, FakeGitHubApi? api = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IOrganizationContext>(new AmbientOnlyOrganizationContext());
@@ -608,7 +676,7 @@ public sealed class PushBuildTests : IDisposable
         _db.AddStorageServices(services);
         services.AddScoped<OrganizationConfigService>();
         services.AddScoped<SystemSettingsService>();
-        _db.AddGitHubServices(services, new FakeGitHubApi());
+        _db.AddGitHubServices(services, api ?? new FakeGitHubApi());
         services.AddSingleton(builds);
         services.AddScoped<ALDevToolbox.Services.Translation.TranslationMemoryService>();
         services.AddScoped<TranslationImportService>();
