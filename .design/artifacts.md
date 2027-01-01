@@ -287,14 +287,22 @@ app). The **New build** action lets the user pick which to build:
   search scope. Audit `ObjectExplorerService` listings, the global compare picker, and any
   `WHERE kind …` enumeration, and exclude project releases from the global ones.
   **One deliberate exception:** the `/object-explorer` Solutions tab (between Microsoft and
-  Third-party) surfaces each pipeline's *latest ready* build release
-  (`ObjectExplorerService.ListLatestPipelineBuildReleasesAsync` — one table row per pipeline,
-  sorted by solution then pipeline) so a pipeline's current objects are findable without opening
-  its project first. It is a table, not cards, because it grows with the number of customers, and
-  like C/AL it is hidden while there is nothing to list. The page's search box looks across every
+  Third-party) surfaces the *latest ready* build release of each pipeline that builds the
+  **default branch** (`ObjectExplorerService.ListLatestPipelineBuildReleasesAsync` — one table
+  row per pipeline, sorted by solution then pipeline) so a solution's current objects are
+  findable without opening its project first. A pipeline builds the default branch when it names
+  no branch, or names the branch GitHub reports as a repository's default; test and feature
+  branch pipelines are left out, so neither a person nor an agent has two versions of "the
+  customer's code" to choose between. Shared extensions' builds get their own Shared extensions
+  tab right after it, so they do not crowd the customers. Each row names the solution (linking
+  to it), the repository and the commit the build was taken at with its author (from the build
+  changelogs, so blank for a repository's first build), the BC version the build's `app.json`
+  files asked for, and an Explore link into the release. It is a table, not cards, because it
+  grows with the number of customers, and like C/AL both tabs are hidden while there is nothing
+  to list. The page's search box looks across every
   tab at once and groups the matches by tab; clicking a tab narrows the same search to it. Older
   builds remain Artifacts-only. MCP `list_releases` lists the same latest-per-pipeline builds, as
-  kind `solution` with the solution and pipeline named, so an agent asked about a customer finds
+  kind `solution` (or `shared_extension`) with the solution and pipeline named, so an agent asked about a customer finds
   that customer's code in the Object Explorer rather than going to GitHub for it; older builds are
   reached through `list_solution_builds`.
 - **Comparing two builds of the same project is kept** — it's genuinely useful — but scoped to that

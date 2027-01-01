@@ -11,7 +11,8 @@ namespace ALDevToolbox.Services.ObjectExplorer;
 /// run, which is fine for a "how much room is this taking" overview.
 /// <see cref="PipelineName"/> is filled only by
 /// <see cref="ObjectExplorerService.ListLatestPipelineBuildReleasesAsync"/> —
-/// the pipeline-build rows surfaced on the Object Explorer's Solutions tab.
+/// the pipeline-build rows surfaced on the Object Explorer's Solutions and Shared
+/// extensions tabs, which also fills <see cref="Build"/>.
 /// </summary>
 public sealed record ReleaseListItem(
     int Id,
@@ -30,7 +31,28 @@ public sealed record ReleaseListItem(
     string? StatusMessage = null,
     string? PipelineName = null,
     bool IsPrerelease = false,
-    bool HasSkippedApps = false);
+    bool HasSkippedApps = false,
+    SolutionBuildFacts? Build = null);
+
+/// <summary>
+/// What the Object Explorer's Solutions and Shared extensions tabs say about a
+/// pipeline's newest build beyond the release itself: which solution it belongs
+/// to (for the link), and the repository and commit it was built from. The
+/// repository is the solution's first by name, as on the Artifacts pages;
+/// <see cref="RepositoryCount"/> says how many more there are. The author is read
+/// from the changelog of whichever build first listed the commit, so it is null
+/// for a commit no changelog has listed (a repository's first build).
+/// </summary>
+public sealed record SolutionBuildFacts(
+    int ProjectId,
+    string? ProjectSlug,
+    bool IsSharedExtension,
+    string? RepositoryName,
+    string? RepositoryWebUrl,
+    int RepositoryCount,
+    string? CommitSha,
+    string? CommitAuthor,
+    DateTime? CommittedAt);
 
 /// <summary>
 /// Release detail surface for the header bar — adds module count and the
