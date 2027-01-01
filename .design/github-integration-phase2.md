@@ -1456,7 +1456,9 @@ fails its own `AL Workbench / Build` check, which a ruleset can require.
     commits from `test`" (below).
   - `NoCompilerWarnings`, after the build: a build with no errors but compiler warnings in
     the repository under review fails, "N compiler warnings", with the warnings annotated as
-    before. Warnings treated as errors for pull requests only; other builds are unchanged.
+    before. Every warning in the repository counts, not only those in changed files, so a
+    repository has to be clean before the rule is turned on. Pull requests only; other
+    builds are unchanged.
   - `NotNewerThanProduction`, after the build: the Business Central version the build
     compiled against (`oe_project_builds.bc_version`, Major.Minor) must not be newer than the
     one the solution is measured against on the Repositories list (production, else a
@@ -1465,7 +1467,8 @@ fails its own `AL Workbench / Build` check, which a ruleset can require.
     and object IDs by the compiler, so neither is a rule (Mads, 2027-01-01).
 
   After-build rules run as the build's check is completed (`GitHubCheckRunService.CompleteAsync`),
-  only on a pull request build that passed; they read the pull request's current base from
+  only on a pull request build that passed, so they never apply to a pull request the
+  branch policy or "no extension changes" leaves unbuilt; they read the pull request's current base from
   GitHub, and a failed one turns the conclusion to `failure`, which the workbench's own
   auto-merge also reads. The base is either a named branch or each repository's default branch (a
   null `base_branch`, the choice offered first), read from the delivery or, when it does not
@@ -1480,8 +1483,8 @@ fails its own `AL Workbench / Build` check, which a ruleset can require.
   opened is not noticed until the next push.
 - **What "commits from test" means** (`PullRequestRuleService`). The commits on the head
   that the base lacks (`compare/main...head`), intersected with the first-parent line of
-  `test` back to where it meets `main` (the branch tip first, then `compare/main...{tip}`,
-  so a push in between cannot move the tip out of what was compared). That
+  `test` back to where it meets `main` (both branches resolved to commits first, then compared,
+  so a push in between cannot move either side while the pages are read). That
   line is `test`'s own history: direct commits, pushes, and the merge commits that brought
   work in (including the `refresh-test` merges of `main`), so a branch cut from `test`, or
   one with `test` merged into it, always carries at least one. A feature branch that was

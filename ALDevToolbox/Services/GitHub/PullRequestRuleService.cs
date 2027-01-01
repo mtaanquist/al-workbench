@@ -235,7 +235,11 @@ public sealed class PullRequestRuleService
         // in between cannot leave the tip outside what was compared.
         var tip = await _github.GetBranchHeadShaAsync(token, owner, repo, other, ct);
         if (tip is null) return null;
-        var onOther = await _github.CompareCommitsAsync(token, owner, repo, baseRef, tip, ct);
+        // The base pinned to a commit too: the comparisons read several pages each, and a
+        // base that moved between them would shift the pages under the reader.
+        var baseSha = await _github.GetBranchHeadShaAsync(token, owner, repo, baseRef, ct);
+        if (baseSha is null) return null;
+        var onOther = await _github.CompareCommitsAsync(token, owner, repo, baseSha, tip, ct);
         if (onOther is null || onOther.AheadBy == 0) return null;
 
         var parents = onOther.Commits.ToDictionary(c => c.Sha, c => c.Parents, StringComparer.Ordinal);
@@ -251,7 +255,7 @@ public sealed class PullRequestRuleService
                 other, owner, repo, onOther.AheadBy, baseRef, onOther.Commits.Count);
         }
 
-        var onHead = await _github.CompareCommitsAsync(token, owner, repo, baseRef, headSha, ct);
+        var onHead = await _github.CompareCommitsAsync(token, owner, repo, baseSha, headSha, ct);
         if (onHead is null) return null;
         var offending = onHead.Commits.Where(c => line.Contains(c.Sha)).ToList();
         if (offending.Count == 0) return null;
@@ -303,7 +307,8 @@ public sealed class PullRequestRuleService
                     rule,
                     warnings == 1 ? "1 compiler warning" : $"{warnings} compiler warnings",
                     $"Your organisation treats compiler warnings as errors in pull requests into `{baseRef}`. "
-                    + "Fix the warnings marked on the changed files, then push again."),
+                    + "Every warning in this repository counts, not only those in the changed files; "
+                    + "they are listed below and in the build in AL Workbench. Fix them, then push again."),
                 PullRequestRuleKind.NotNewerThanProduction => await FindNewerThanProductionAsync(rule, projectId, bcVersion, ct),
                 _ => null,
             };

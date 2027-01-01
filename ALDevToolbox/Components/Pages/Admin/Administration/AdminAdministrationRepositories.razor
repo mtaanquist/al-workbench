@@ -277,7 +277,7 @@
                     @* Checks run on pull requests, before or after the build; a failed one
                        fails the check on GitHub. Saved with the page's Save changes. *@
                     <SettingRow Name="Pull request checks"
-                                Hint="A pull request that fails a check gets a failed AL Workbench / Build check on GitHub with the reason. Make that check required in your GitHub rules to stop it being merged.">
+                                Hint="A pull request that fails a check gets a failed AL Workbench / Build check on GitHub with the reason. Make that check required in your GitHub rules to stop it being merged. The warnings and production checks need a build, so they only apply where pull requests are built.">
                         <div class="u-stack">
                             @if (_rules.Count == 0)
                             {
@@ -613,7 +613,10 @@
             _newRuleKind,
             _newRuleIntoDefault ? null : _newRuleBase.Trim(),
             _newRuleKind.NeedsOtherBranch() ? _newRuleOther.Trim() : null);
-        var next = _rules.Any(r => r.Key == rule.Key) ? _rules : [.. _rules, rule];
+        // Adding one already listed switches it back on.
+        var next = _rules.Any(r => r.Key == rule.Key)
+            ? _rules.Select(r => r.Key == rule.Key ? r with { Enabled = true } : r).ToList()
+            : [.. _rules, rule];
         if ((PullRequestRuleService.ValidateRule(rule) ?? PullRequestRuleService.ValidateRules(next)) is { } error)
         {
             _errors[PullRequestRuleService.RulesField] = error;

@@ -189,7 +189,7 @@ public sealed class PullRequestRuleServiceTests : IDisposable
         await ArrangeAsync();
         var api = TokenApi()
             .On(HttpMethod.Get, $"{Repo}/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"T2"}}""")
-            .On(HttpMethod.Get, $"{Repo}/compare/main...T2", HttpStatusCode.InternalServerError, "{}");
+            .On(HttpMethod.Get, $"{Repo}/compare/M9...T2", HttpStatusCode.InternalServerError, "{}");
 
         (await FindAsync(api, "B1")).Should().BeNull("a GitHub outage must not stop every build");
     }
@@ -237,14 +237,14 @@ public sealed class PullRequestRuleServiceTests : IDisposable
         string Page(int n) => JsonSerializer.Serialize(new { ahead_by = 250, commits = line.Skip((n - 1) * 100).Take(100) });
         var api = TokenApi()
             .On(HttpMethod.Get, $"{Repo}/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"t250"}}""")
-            .OnSequence(HttpMethod.Get, $"{Repo}/compare/main...t250", (HttpStatusCode.OK, Page(1)), (HttpStatusCode.OK, Page(3)), (HttpStatusCode.OK, Page(2)))
-            .On(HttpMethod.Get, $"{Repo}/compare/main...B1", HttpStatusCode.OK,
+            .OnSequence(HttpMethod.Get, $"{Repo}/compare/M9...t250", (HttpStatusCode.OK, Page(1)), (HttpStatusCode.OK, Page(3)), (HttpStatusCode.OK, Page(2)))
+            .On(HttpMethod.Get, $"{Repo}/compare/M9...B1", HttpStatusCode.OK,
                 Comparison([Commit("t250", "Test 250", "t249"), Commit("B1", "My feature", "t250")]));
 
         var violation = await FindAsync(api, "B1");
 
         violation.Should().NotBeNull();
-        api.Calls.Where(c => c.Contains("compare/main...t250")).Select(c => c[(c.LastIndexOf("&page=", StringComparison.Ordinal) + 1)..])
+        api.Calls.Where(c => c.Contains("compare/M9...t250")).Select(c => c[(c.LastIndexOf("&page=", StringComparison.Ordinal) + 1)..])
             .Should().Equal("page=1", "page=3", "page=2");
     }
 
@@ -269,19 +269,21 @@ public sealed class PullRequestRuleServiceTests : IDisposable
     private static string Comparison(IReadOnlyCollection<object> commits) =>
         JsonSerializer.Serialize(new { status = "ahead", ahead_by = commits.Count, behind_by = 0, commits });
 
+    /// <summary>GitHub's installation token, and <c>main</c> at commit M9.</summary>
     private static FakeGitHubApi TokenApi() => new FakeGitHubApi()
         .On(HttpMethod.Post, $"/app/installations/{Installation}/access_tokens",
-            HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson());
+            HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+        .On(HttpMethod.Get, $"{Repo}/git/ref/heads/main", HttpStatusCode.OK, """{"object":{"sha":"M9"}}""");
 
     /// <summary>GitHub answering for the graph above, with <paramref name="headCommits"/> on the pull request's side.</summary>
     private static FakeGitHubApi Graph(string head, params object[] headCommits) => TokenApi()
-        .On(HttpMethod.Get, $"{Repo}/compare/main...T2", HttpStatusCode.OK, Comparison(
+        .On(HttpMethod.Get, $"{Repo}/compare/M9...T2", HttpStatusCode.OK, Comparison(
         [
             Commit("T1", "Fix posting on test", "M1"), Commit("F1", "Start VAT", "M1"),
             Commit("F2", "Finish VAT", "F1"), Commit("T2", "Merge feature/vat into test", "T1", "F2"),
         ]))
         .On(HttpMethod.Get, $"{Repo}/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"T2"}}""")
-        .On(HttpMethod.Get, $"{Repo}/compare/main...{head}", HttpStatusCode.OK, Comparison(headCommits));
+        .On(HttpMethod.Get, $"{Repo}/compare/M9...{head}", HttpStatusCode.OK, Comparison(headCommits));
 
     private async Task<PullRequestRuleViolation?> FindAsync(
         FakeGitHubApi api, string headSha, string baseRef = "main", PullRequestRuleInput? rule = null, string defaultBranch = "main")
