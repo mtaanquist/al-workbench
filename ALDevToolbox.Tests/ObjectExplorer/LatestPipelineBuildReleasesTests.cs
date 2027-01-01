@@ -134,9 +134,10 @@ public sealed class LatestPipelineBuildReleasesTests : IDisposable
             var followsDefault = await SeedPipelineAsync(seed, cronus, "Default branch");
             var test = await SeedPipelineAsync(seed, cronus, "test", branch: "test");
             defaultRelease = await SeedProjectReleaseAsync(seed, "CRONUS on BC 28.0");
-            await SeedBuildAsync(seed, cronus, followsDefault, defaultRelease, ProjectBuildStatus.Ready, DateTime.UtcNow);
+            await SeedBuildAsync(seed, cronus, followsDefault, defaultRelease, ProjectBuildStatus.Ready, DateTime.UtcNow,
+                defaultBranch: "main");
             var testRelease = await SeedProjectReleaseAsync(seed, "CRONUS on BC 28.0");
-            await SeedBuildAsync(seed, cronus, test, testRelease, ProjectBuildStatus.Ready, DateTime.UtcNow);
+            await SeedBuildAsync(seed, cronus, test, testRelease, ProjectBuildStatus.Ready, DateTime.UtcNow, branch: "test");
 
             // A pipeline that names the branch GitHub reports as the default counts too.
             var fabrikam = await SeedProjectAsync(seed, "Fabrikam");
@@ -144,13 +145,58 @@ public sealed class LatestPipelineBuildReleasesTests : IDisposable
             await SeedDefaultBranchAsync(seed, repository, "main");
             var main = await SeedPipelineAsync(seed, fabrikam, "main", branch: "main");
             namedDefaultRelease = await SeedProjectReleaseAsync(seed, "Fabrikam on BC 28.0");
-            await SeedBuildAsync(seed, fabrikam, main, namedDefaultRelease, ProjectBuildStatus.Ready, DateTime.UtcNow);
+            await SeedBuildAsync(seed, fabrikam, main, namedDefaultRelease, ProjectBuildStatus.Ready, DateTime.UtcNow, branch: "main");
+            var fabrikamTest = await SeedPipelineAsync(seed, fabrikam, "test", branch: "test");
+            var fabrikamTestRelease = await SeedProjectReleaseAsync(seed, "Fabrikam on BC 28.0");
+            await SeedBuildAsync(seed, fabrikam, fabrikamTest, fabrikamTestRelease, ProjectBuildStatus.Ready, DateTime.UtcNow, branch: "test");
         }
 
         await using var read = _db.NewContext();
         var rows = await NewQuery(read).ListLatestPipelineBuildReleasesAsync();
 
         rows.Select(r => r.Id).Should().BeEquivalentTo(new[] { defaultRelease, namedDefaultRelease });
+    }
+
+    [Fact]
+    public async Task Keeps_a_named_branch_while_no_default_branch_is_known()
+    {
+        // An Azure DevOps repository, or one GitHub has sent no pushes for yet:
+        // nothing says which branch is the default, so nothing is hidden.
+        int release;
+        await using (var seed = _db.NewContext())
+        {
+            var cronus = await SeedProjectAsync(seed, "CRONUS");
+            var main = await SeedPipelineAsync(seed, cronus, "main", branch: "main");
+            release = await SeedProjectReleaseAsync(seed, "CRONUS on BC 28.0");
+            await SeedBuildAsync(seed, cronus, main, release, ProjectBuildStatus.Ready, DateTime.UtcNow, branch: "main");
+        }
+
+        await using var read = _db.NewContext();
+        (await NewQuery(read).ListLatestPipelineBuildReleasesAsync()).Should().ContainSingle()
+            .Which.Id.Should().Be(release);
+    }
+
+    [Fact]
+    public async Task Goes_by_the_branch_a_build_took_not_the_pipelines_branch_now()
+    {
+        // The pipeline built test, then was moved to the default branch and has
+        // not built since: its default-branch build from before is the one listed.
+        int defaultRelease;
+        await using (var seed = _db.NewContext())
+        {
+            var cronus = await SeedProjectAsync(seed, "CRONUS");
+            var pipeline = await SeedPipelineAsync(seed, cronus, "Default branch");
+            defaultRelease = await SeedProjectReleaseAsync(seed, "CRONUS on BC 28.0");
+            await SeedBuildAsync(seed, cronus, pipeline, defaultRelease, ProjectBuildStatus.Ready,
+                DateTime.UtcNow.AddDays(-2), defaultBranch: "main");
+            var testRelease = await SeedProjectReleaseAsync(seed, "CRONUS on BC 28.1");
+            await SeedBuildAsync(seed, cronus, pipeline, testRelease, ProjectBuildStatus.Ready,
+                DateTime.UtcNow.AddDays(-1), branch: "test");
+        }
+
+        await using var read = _db.NewContext();
+        (await NewQuery(read).ListLatestPipelineBuildReleasesAsync()).Should().ContainSingle()
+            .Which.Id.Should().Be(defaultRelease);
     }
 
     [Fact]
@@ -172,7 +218,7 @@ public sealed class LatestPipelineBuildReleasesTests : IDisposable
             seed.OeProjectBuildCommits.Add(new OeProjectBuildCommit
             {
                 OrganizationId = TestDb.DefaultOrgId, ProjectBuildId = earlierBuild, ProjectRepositoryId = first,
-                ShortHash = sha[..7], Message = "Add the thing", Author = "Jane Doe",
+                ShortHash = sha[..9], Message = "Add the thing", Author = "Jane Doe",
             });
 
             var latest = await SeedProjectReleaseAsync(seed, "CRONUS on BC 28.1");
@@ -392,7 +438,7 @@ public sealed class LatestPipelineBuildReleasesTests : IDisposable
 
     private static async Task<int> SeedBuildAsync(
         AppDbContext ctx, int projectId, int? pipelineId, int releaseId, string status, DateTime startedAt,
-        string? bcVersion = null)
+        string? bcVersion = null, string? branch = null, string? defaultBranch = null)
     {
         var build = new OeProjectBuild
         {
@@ -403,6 +449,8 @@ public sealed class LatestPipelineBuildReleasesTests : IDisposable
             Status = status,
             StartedAt = startedAt,
             BcVersion = bcVersion,
+            Branch = branch,
+            DefaultBranch = defaultBranch,
         };
         ctx.OeProjectBuilds.Add(build);
         await ctx.SaveChangesAsync();

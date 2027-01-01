@@ -425,7 +425,9 @@
     /// </summary>
     private RenderFragment SolutionTable(List<ReleaseListItem> items)
     {
-        var rowsPerSolution = items
+        // Counted over every listed build, not the search's matches, so a search
+        // that finds one of a solution's two pipelines still says which one.
+        var rowsPerSolution = _pipelineReleases
             .GroupBy(r => r.Build?.ProjectId ?? -r.Id)
             .ToDictionary(g => g.Key, g => g.Count());
         return

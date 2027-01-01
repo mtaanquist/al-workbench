@@ -2,9 +2,6 @@
    no component for: the "latest release" hero and the version timeline. Both are
    composed from its own pieces rather than given a private look. */
 
-/* The three categories are one word each, and Microsoft / Third-party / C/AL are
-   not distinguishable at a glance without their glyphs. .pill-tab has no icon
-   slot but nothing in it objects to one. */
 /* Five categories do not fit a phone's width: the strip scrolls sideways
    rather than stretching the page or breaking a label over two lines. */
 .filter-bar {
@@ -18,6 +15,9 @@
     scrollbar-width: none;
 }
 
+/* The categories are short labels, and Microsoft / Third-party / C/AL are
+   not distinguishable at a glance without their glyphs. .pill-tab has no icon
+   slot but nothing in it objects to one. */
 .oe-tabs .pill-tab {
     display: inline-flex;
     align-items: center;

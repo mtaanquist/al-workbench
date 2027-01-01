@@ -170,8 +170,10 @@ public class ObjectExplorerService
     /// <para>Only default-branch pipelines count: a <c>test</c> or feature branch
     /// pipeline's build is work in progress, and listing it beside the default
     /// branch's gave an agent two sets of "the customer's code" to choose from. A
-    /// pipeline is on the default branch when it names no branch, or names the one
-    /// GitHub last reported as a repository's default.</para>
+    /// build is of the default branch when it named no branch, or named the one GitHub
+    /// last reported as a repository's default or a default-branch build of the
+    /// solution recorded cloning. A named branch is kept while no default is known
+    /// at all, since not knowing is no reason to hide it.</para>
     /// <para>One row per pipeline, with <see cref="ReleaseListItem.PipelineName"/>,
     /// <see cref="ReleaseListItem.ProjectName"/> and <see cref="ReleaseListItem.Build"/>
     /// filled. <see cref="ReleaseListItem.BcVersion"/> is the build's: the
@@ -198,11 +200,20 @@ public class ObjectExplorerService
                         && b.Release!.DeletedAt == null
                         && b.Pipeline!.DeletedAt == null
                         && b.BcTarget == ProjectBuildTarget.Current
-                        && (b.Pipeline.Branch == null
+                        // The branch the build took, not the pipeline's branch now:
+                        // a pipeline moved off test still has test's build as its newest.
+                        && (b.Branch == null
                             || _db.OeRepositoryBranchHeads.Any(h => h.ProjectRepository!.ProjectId == b.ProjectId
                                                                     && h.IsDefaultBranch
                                                                     && h.DeletedAt == null
-                                                                    && h.Branch == b.Pipeline.Branch)))
+                                                                    && h.Branch == b.Branch)
+                            || _db.OeProjectBuilds.Any(o => o.ProjectId == b.ProjectId && o.DefaultBranch == b.Branch)
+                            // No default known at all (Azure DevOps, no GitHub pushes yet,
+                            // no default-branch build): not knowing is no reason to hide it.
+                            || (!_db.OeRepositoryBranchHeads.Any(h => h.ProjectRepository!.ProjectId == b.ProjectId
+                                                                     && h.IsDefaultBranch
+                                                                     && h.DeletedAt == null)
+                                && !_db.OeProjectBuilds.Any(o => o.ProjectId == b.ProjectId && o.DefaultBranch != null))))
             .GroupBy(b => b.PipelineId)
             .Select(g => g.OrderByDescending(b => b.StartedAt).ThenByDescending(b => b.Id).First().Id)
             .ToListAsync(ct);
@@ -266,6 +277,7 @@ public class ObjectExplorerService
                 .Where(c => c.ProjectRepositoryId != null && !string.IsNullOrEmpty(c.CommitHash))
                 .Select(c => (c.ProjectRepositoryId!.Value, c.CommitHash))
                 .ToList(),
+            buildIds,
             ct);
 
         var rows = builds.Select(b =>
@@ -313,10 +325,31 @@ public class ObjectExplorerService
     /// no entry.
     /// </summary>
     private async Task<Dictionary<(int RepositoryId, string Sha), string>> CommitAuthorsAsync(
-        List<(int RepositoryId, string Sha)> commits, CancellationToken ct)
+        List<(int RepositoryId, string Sha)> commits, List<int> buildIds, CancellationToken ct)
     {
         var result = new Dictionary<(int, string), string>();
         if (commits.Count == 0) return result;
+
+        var remaining = commits;
+        if (buildIds.Count > 0)
+        {
+            // Usually the build that is listed added the commit itself, and its own
+            // changelog is a cheap indexed read.
+            var own = await _db.OeProjectBuildCommits.AsNoTracking()
+                .Where(c => buildIds.Contains(c.ProjectBuildId) && c.ProjectRepositoryId != null
+                            && c.ShortHash != "" && c.Author != "")
+                .Select(c => new { RepositoryId = c.ProjectRepositoryId!.Value, c.ShortHash, c.Author })
+                .ToListAsync(ct);
+            foreach (var (repositoryId, sha) in commits)
+            {
+                var match = own.FirstOrDefault(c => c.RepositoryId == repositoryId
+                    && sha.StartsWith(c.ShortHash, StringComparison.OrdinalIgnoreCase));
+                if (match is not null) result[(repositoryId, sha)] = match.Author;
+            }
+            remaining = commits.Where(c => !result.ContainsKey(c)).ToList();
+            if (remaining.Count == 0) return result;
+        }
+        commits = remaining;
 
         var repositoryIds = commits.Select(c => c.RepositoryId).Distinct().ToList();
         // git abbreviates to at least 7 characters and lengthens only to stay unique.
