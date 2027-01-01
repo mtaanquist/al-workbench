@@ -60,14 +60,17 @@ public sealed class ObjectExplorerTools
     /// <summary>Default row count for <c>list_releases</c>: enough for a version list, small enough to read in one response.</summary>
     private const int DefaultReleaseListLimit = 50;
 
-    /// <summary>The <c>kind</c> values <c>list_releases</c> accepts; "solution" names the pipeline builds, stored as kind "project".</summary>
-    private static readonly string[] ReleaseListKinds = ["first_party", "third_party", "cal", "solution"];
+    /// <summary>
+    /// The <c>kind</c> values <c>list_releases</c> accepts; "solution" and "shared_extension"
+    /// name the pipeline builds of customer solutions and shared extensions, both stored as kind "project".
+    /// </summary>
+    private static readonly string[] ReleaseListKinds = ["first_party", "third_party", "cal", "solution", "shared_extension"];
 
     [McpServerTool(Name = "list_releases", ReadOnly = true)]
-    [Description("Lists the releases you can search with the other Object Explorer tools - the same list the Releases page shows. That is Microsoft's Business Central releases (kind 'first_party'), third-party apps ('third_party'), legacy C/AL TXT imports ('cal'), and the newest ready build of each solution's build pipeline ('solution'), which is where a customer's own extensions are: pass the customer or solution name as search to find them, and use the id, since builds of one solution on the same BC version share a label. Releases still importing or whose import failed are left out. Returns each release's id, label (e.g. 'BC 28.1'), kind, BC version, publisher, the release it was layered on, the solution and pipeline for a solution build, and IsPrerelease - true for a Microsoft preview build of an upcoming version imported from the insider channel, which is replaced once that version ships; prefer a non-preview release for anything that has to match what customers run. Ordered Microsoft and other imported releases first, newest BC version first, then the solution builds by solution name; returns the first 50 unless you raise limit, and Truncated and Note say what was left out, so pass search or kind rather than paging. For an older build of a solution, use list_solution_builds and pass its releaseId.")]
+    [Description("Lists the releases you can search with the other Object Explorer tools - the same list the Releases page shows. That is Microsoft's Business Central releases (kind 'first_party'), third-party apps ('third_party'), legacy C/AL TXT imports ('cal'), and the newest ready build of each solution's default-branch build pipeline ('solution'), which is where a customer's own extensions are: pass the customer or solution name as search to find them, and use the id, since builds of one solution on the same BC version share a label. Extensions shared by many customers have their builds listed as 'shared_extension'. Builds of other branches (test, feature branches) are not listed here; use list_solution_builds for those. Releases still importing or whose import failed are left out. Returns each release's id, label (e.g. 'BC 28.1'), kind, BC version, publisher, the release it was layered on, the solution and pipeline for a solution or shared extension build, and IsPrerelease - true for a Microsoft preview build of an upcoming version imported from the insider channel, which is replaced once that version ships; prefer a non-preview release for anything that has to match what customers run. Ordered Microsoft and other imported releases first, newest BC version first, then the solution builds by solution name; returns the first 50 unless you raise limit, and Truncated and Note say what was left out, so pass search or kind rather than paging. For an older build of a solution, use list_solution_builds and pass its releaseId.")]
     public async Task<ReleaseListResult> ListReleasesAsync(
-        [Description("Optional case-insensitive substring of the release label, publisher, BC version, solution name or pipeline name: a customer's name finds their solution's build, 'Continia' that vendor's apps, '28.5' one version. Null lists every release up to limit.")] string? search = null,
-        [Description("Optional kind: 'first_party' (Microsoft), 'third_party', 'cal' or 'solution'. Null lists every kind.")] string? kind = null,
+        [Description("Optional case-insensitive substring of the release label, publisher, BC version, solution name, pipeline name or repository name: a customer's name finds their solution's build, 'Continia' that vendor's apps, '28.5' one version. Null lists every release up to limit.")] string? search = null,
+        [Description("Optional kind: 'first_party' (Microsoft), 'third_party', 'cal', 'solution' or 'shared_extension'. Null lists every kind.")] string? kind = null,
         [Description("How many to return. Default 50, at least 1, at most 100.")] int limit = DefaultReleaseListLimit,
         CancellationToken ct = default)
     {
@@ -114,7 +117,7 @@ public sealed class ObjectExplorerTools
 
     /// <summary>
     /// The Releases page's search: a substring of label, publisher, BC version,
-    /// solution or pipeline name. Matched on the service row rather than the
+    /// solution, pipeline or repository name. Matched on the service row rather than the
     /// summary, because an older manual import still carries the customer name
     /// it was filed under, and the page finds it by that name too.
     /// </summary>
@@ -123,7 +126,7 @@ public sealed class ObjectExplorerTools
         if (string.IsNullOrWhiteSpace(search)) return true;
         var q = search.Trim();
         return Has(r.Label, q) || Has(r.Publisher, q) || Has(r.BcVersion, q)
-            || Has(r.ProjectName, q) || Has(r.PipelineName, q);
+            || Has(r.ProjectName, q) || Has(r.PipelineName, q) || Has(r.Build?.RepositoryName, q);
 
         static bool Has(string? value, string needle) =>
             !string.IsNullOrEmpty(value) && value.Contains(needle, StringComparison.OrdinalIgnoreCase);
@@ -690,7 +693,7 @@ public sealed record ReleaseSummary(
 {
     internal static ReleaseSummary From(ReleaseListItem r) => new(
         r.Id, r.Label,
-        r.Kind == "project" ? "solution" : r.Kind,
+        r.Kind != "project" ? r.Kind : r.Build?.IsSharedExtension == true ? "shared_extension" : "solution",
         r.BcVersion, r.Publisher, r.ParentLabel,
         SolutionName: r.Kind == "project" ? r.ProjectName : null,
         PipelineName: r.PipelineName,
