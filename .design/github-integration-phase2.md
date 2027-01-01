@@ -1307,14 +1307,25 @@ Business Central, the way Dependabot does it, instead of remembering to press th
   person generated, and in an organisation whose members get no access by default they
   may not see it yet. That path is internal to the service, so no page or agent can
   name a URL to skip the check with.
-- **`DependencyDriftScheduler` runs once a night at 05:00 UTC**, after the environment
-  refresh. For every organisation it first reads the workspace files of every repository
+- **`DependencyDriftScheduler` runs once a day, at a time each organisation picks.**
+  Administration -> Repositories has "When repositories are checked", a time of day in the
+  organisation's display time zone (`organization_settings.repository_check_time`), so the
+  builds the pull requests start can have the night (an evening time is the usual pick).
+  An organisation that never chose runs at 05:00 UTC, after the environment refresh; the
+  page shows that as today's local equivalent and saves nothing until it is changed. A
+  chosen time may come before that day's environment refresh, in which case the version
+  pull requests follow the environment as the last refresh left it. The pass starts on the
+  first five-minute poll at or after the time and may start up to an hour late (a restart);
+  an evening time keeps that hour past midnight, and each organisation runs once per local
+  date. For every organisation it first reads the workspace files of every repository
   again (below), so a workspace files pull request merged during the day stops showing as
   open; then, for every organisation with an imported first-party release, it rescans (so a
   customer moved to a new version during the day is measured against it, and the
   Solutions panel stays current with nobody pressing Check again), then for each solution
-  with the setting on, opens the pull requests of its repositories that are behind, in a
-  scope signed in as that person. Opt out with `DISABLE_DEPENDENCY_DRIFT_SCHEDULER=1`.
+  with either automatic setting on, opens the pull requests of its repositories that are
+  behind, in a scope signed in as that person: the update pull requests first, then the
+  workspace files ones (below), sharing one pace. Opt out with
+  `DISABLE_DEPENDENCY_DRIFT_SCHEDULER=1`.
 - **Only its own environment counts (#1177).** A repository two solutions share is measured
   once, against one of their environments. The automatic run of a solution acts only on
   findings measured against one of that solution's own environments, so a customer still
@@ -1477,6 +1488,28 @@ organisation has them now. `RepositoryFilesService` owns it.
   the workbench merges its own pull request it deletes the branch, so the next one starts on
   the plain name again. It
   writes only the files that differ.
+- **Opened on their own, per solution.** The solution's "Automatic pull requests" section
+  (on its Repositories tab, beside the update pull requests of #1104) has a second box,
+  "Open a pull request when a repository's workspace files are out of date"
+  (`oe_projects.auto_workspace_files_pull_requests`, off by default). Per solution rather
+  than per organisation because the pull request is written with a person's account, and a
+  solution is where that person and the pause already live: both kinds share
+  `auto_update_pull_requests_by_user_id` and `auto_update_pull_requests_blocked`, so
+  whoever last turned either on (or added a repository while either is on) is the person
+  for both, Resume takes over both, and turning one off keeps the person for the other.
+  The nightly pass, after its workspace files check, writes the same pull request as the
+  button for each of the solution's GitHub repositories the check found missing or
+  different files in, paced and stopped by a rate limit like the update pull requests.
+- **Each proposal is offered once per repository.** Every workspace files pull request the
+  workbench opens or adds to, by hand or not, is recorded in `github_workspace_files_offers`
+  with a fingerprint of what it proposed: each path the check found missing or different,
+  with the content the organisation wants there (and the settings file of a template
+  change). What the repository has is left out, so an unrelated edit to one of its files
+  does not make a closed proposal new. The automatic run skips a fingerprint that has a
+  row, open or closed, so a pull request somebody closed stays closed until the
+  organisation changes those files; the button is unaffected. An open pull request that
+  already carries everything is recorded when the run finds it, so later nights stop
+  reading the repository for it.
 - **Changing a repository's template** ("Change template" in the row's menu, #1913) goes
   through the same pull request: it rewrites only the `template = "..."` line of the
   `[workspace]` table in `workspace.aldt.toml` (comments and unknown keys survive) and

@@ -141,6 +141,7 @@ internal sealed class OrganizationSettingsConfiguration : IEntityTypeConfigurati
             .HasConversion(rulesetConverter);
         // IANA zone id (issue #942). 64 is well above the longest id in the tz
         // database ("America/Argentina/ComodRivadavia", 32).
+        entity.Property(e => e.RepositoryCheckTime).HasColumnName("repository_check_time");
         entity.Property(e => e.DisplayTimeZoneId).HasColumnName("display_time_zone_id").HasMaxLength(64);
         // Default delivery windows for newly discovered environments (issue #962).
         entity.Property(e => e.DefaultDeliveryWindowProductionStart).HasColumnName("default_delivery_window_production_start");

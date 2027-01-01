@@ -218,6 +218,9 @@ public class AppDbContext : DbContext
     // automatic run never offers a closed one again (#1104).
     public DbSet<GitHubUpdatePullRequest> GitHubUpdatePullRequests => Set<GitHubUpdatePullRequest>();
     public DbSet<GitHubWorkbenchBranchHead> GitHubWorkbenchBranchHeads => Set<GitHubWorkbenchBranchHead>();
+    // Every set of workspace file changes the workbench proposed, so the automatic run
+    // never offers one a team closed again.
+    public DbSet<GitHubWorkspaceFilesOffer> GitHubWorkspaceFilesOffers => Set<GitHubWorkspaceFilesOffer>();
     // Object Explorer (.app ingest) — see .design/object-explorer.md.
     public DbSet<OeRelease> OeReleases => Set<OeRelease>();
     // Vendor Releases a pipeline build resolved symbols from (#901).
@@ -370,6 +373,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<GitHubRepositoryFileCheck>(modelBuilder);
         ScopeToOrganization<GitHubUpdatePullRequest>(modelBuilder);
         ScopeToOrganization<GitHubWorkbenchBranchHead>(modelBuilder);
+        ScopeToOrganization<GitHubWorkspaceFilesOffer>(modelBuilder);
         ScopeToOrganization<OeRelease>(modelBuilder);
         ScopeToOrganization<OeReleaseDependency>(modelBuilder);
         ScopeToOrganization<OeModule>(modelBuilder);

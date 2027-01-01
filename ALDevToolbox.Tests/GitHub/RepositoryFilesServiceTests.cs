@@ -423,6 +423,141 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         (head.Branch, head.PullRequestNumber, head.Trusted).Should().Be((RepositoryFilesService.Branch, 31, true));
     }
 
+    // ── Automatic pull requests ──────────────────────────────────────────
+
+    [Fact]
+    public async Task The_automatic_run_opens_the_pull_request_once_and_does_not_offer_it_again_after_it_is_closed()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var expected = await ExpectedAsync();
+        var api = WritableApi(expected, except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+
+        var first = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        first.Should().Be(new AutomaticUpdatePullRequests(1, null));
+        api.Calls.Count(c => c.StartsWith("POST") && c.EndsWith("/pulls")).Should().Be(1);
+        await using (var read = _db.NewContext())
+        {
+            var offer = await read.GitHubWorkspaceFilesOffers.AsNoTracking().SingleAsync();
+            (offer.Repository, offer.PullRequestNumber, offer.IsAutomatic).Should().Be((Repo, 31, true));
+        }
+
+        // GitHub now has no pull request open (somebody closed it) and the repository is
+        // still behind: the same changes are not proposed again, and nothing is written.
+        var calls = api.Calls.Count;
+        var again = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        again.Should().Be(new AutomaticUpdatePullRequests(0, null));
+        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST"));
+    }
+
+    [Fact]
+    public async Task A_change_to_the_organisations_files_is_offered_again_after_a_closed_pull_request()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+        await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        await using (var edit = _db.NewContext())
+        {
+            await edit.GitHubRepositoryStandardFiles.ExecuteUpdateAsync(s => s.SetProperty(f => f.Content, "name: Build\non: [push, pull_request]\n"));
+        }
+        var calls = api.Calls.Count;
+        var result = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        result.Opened.Should().Be(1);
+        api.Calls.Skip(calls).Count(c => c.StartsWith("POST") && c.EndsWith("/pulls")).Should().Be(1);
+        (await _db.NewContext().GitHubWorkspaceFilesOffers.CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Changes_a_person_already_proposed_by_hand_are_not_proposed_again_by_the_automatic_run()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+        await service.OpenPullRequestAsync(Repo);
+        (await _db.NewContext().GitHubWorkspaceFilesOffers.SingleAsync()).IsAutomatic.Should().BeFalse();
+
+        var calls = api.Calls.Count;
+        var result = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        result.Should().Be(new AutomaticUpdatePullRequests(0, null));
+        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST"));
+    }
+
+    [Fact]
+    public async Task The_automatic_run_leaves_a_solution_with_the_setting_off_or_a_repository_with_nothing_to_update_alone()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: false);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+        var calls = api.Calls.Count;
+
+        (await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync())).Should().Be(new AutomaticUpdatePullRequests(0, null));
+
+        await ctx.OeProjects.ExecuteUpdateAsync(s => s.SetProperty(p => p.AutoWorkspaceFilesPullRequests, true));
+        await ctx.GitHubRepositoryFileChecks.ExecuteUpdateAsync(s => s
+            .SetProperty(c => c.MissingPaths, new List<string>())
+            .SetProperty(c => c.ChangedPaths, new List<string>()));
+        (await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync())).Should().Be(new AutomaticUpdatePullRequests(0, null));
+        api.Calls.Skip(calls).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task The_automatic_run_paces_its_writes()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        // A clock that does not move, so every write after the first has to wait.
+        var (service, ctx, drift) = NewServiceWithDrift(api, new ALDevToolbox.Tests.Auth.FakeTimeProvider(DateTimeOffset.UtcNow));
+        await using var _ = ctx;
+        var pauses = new List<TimeSpan>();
+        drift.PauseAsync = (wait, _) => { pauses.Add(wait); return Task.CompletedTask; };
+        await service.CheckRepositoryAsync(Repo);
+
+        await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        // Blob, tree, commit, branch and pull request: the first waits for nobody.
+        pauses.Should().HaveCount(4).And.AllSatisfy(w => w.Should().Be(TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public async Task The_automatic_run_stops_at_a_rate_limit_and_says_so()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath)
+            .On(HttpMethod.Post, $"/repos/{Repo}/git/blobs", HttpStatusCode.Forbidden,
+                "{\"message\":\"You have exceeded a secondary rate limit.\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+
+        var result = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        result.Should().Be(new AutomaticUpdatePullRequests(0, null, RateLimited: true));
+        (await _db.NewContext().GitHubWorkspaceFilesOffers.AnyAsync()).Should().BeFalse();
+    }
+
+    private async Task<int> ProjectIdAsync() =>
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync()).Id;
+
     [Fact]
     public async Task A_branch_left_without_an_open_pull_request_is_stepped_past_not_reset()
     {
@@ -817,14 +952,23 @@ public sealed class RepositoryFilesServiceTests : IDisposable
 
     private (RepositoryFilesService Service, AppDbContext Context) NewService(FakeGitHubApi api)
     {
+        var (service, ctx, drift) = NewServiceWithDrift(api);
+        drift.PauseAsync = (_, _) => Task.CompletedTask;
+        return (service, ctx);
+    }
+
+    private (RepositoryFilesService Service, AppDbContext Context, DependencyDriftService Drift) NewServiceWithDrift(
+        FakeGitHubApi api, TimeProvider? driftClock = null)
+    {
         var ctx = _db.NewContext();
         var client = _db.NewGitHubAppClient(ctx, api);
         var access = _db.NewGitHubAccessService(ctx, client);
+        var drift = _db.NewDependencyDriftService(ctx, client, access, clock: driftClock);
         var service = new RepositoryFilesService(
             ctx,
             client,
             _db.NewGitHubConnectionService(ctx, access),
-            _db.NewDependencyDriftService(ctx, client, access),
+            drift,
             new WorkspaceConfigService(ctx),
             _db.NewGenerationService(ctx),
             _db.OrgContext,
@@ -834,7 +978,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         {
             ScanGate = _gate,
         };
-        return (service, ctx);
+        return (service, ctx, drift);
     }
 
     /// <summary>What the organisation expects in <see cref="Repo"/>, worked out the way a check does.</summary>
@@ -927,7 +1071,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         return System.Text.Json.Nodes.JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject();
     }
 
-    private async Task SeedSolutionAsync(ProjectVisibility visibility = ProjectVisibility.Public)
+    private async Task SeedSolutionAsync(ProjectVisibility visibility = ProjectVisibility.Public, bool autoWorkspaceFiles = false)
     {
         await using var ctx = _db.NewContext();
         var now = DateTime.UtcNow;
@@ -937,6 +1081,8 @@ public sealed class RepositoryFilesServiceTests : IDisposable
             Name = "CRONUS A/S payments",
             DefaultArtifactCountry = "dk",
             Visibility = visibility,
+            AutoWorkspaceFilesPullRequests = autoWorkspaceFiles,
+            AutoUpdatePullRequestsByUserId = autoWorkspaceFiles ? UserId : null,
             CreatedByUserId = visibility == ProjectVisibility.Private ? null : UserId,
             CreatedAt = now,
             UpdatedAt = now,

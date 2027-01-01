@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -24,8 +25,10 @@ public sealed record RepositoryTemplateChoice(string Key, string Name);
 /// <summary>What creating or updating a workspace files pull request did.</summary>
 /// <param name="Refusal">Why nothing was opened, in words for the person who asked. Null when one was.</param>
 /// <param name="IsUpToDate">True when there was nothing to change.</param>
+/// <param name="IsRateLimited">True when GitHub refused because it is rate limiting the account.</param>
 public sealed record WorkspaceFilesPullRequest(
-    GitHubPullRequest? PullRequest, bool IsNewPullRequest, int FileCount, string? Refusal, bool IsUpToDate = false);
+    GitHubPullRequest? PullRequest, bool IsNewPullRequest, int FileCount, string? Refusal, bool IsUpToDate = false,
+    bool IsRateLimited = false);
 
 /// <summary>
 /// Keeps the files the workbench manages in step across an organisation's repositories
@@ -302,6 +305,92 @@ public sealed class RepositoryFilesService
         WriteAsync(repository, "update the workspace files of", (token, repo) => OpenAsync(token, repo, savedSettings: null, ct), ct);
 
     /// <summary>
+    /// Opens or adds to the workspace files pull request on each of the solution's GitHub
+    /// repositories whose last check found files to update, signed in as the person the
+    /// solution's automatic pull requests are opened as - the nightly pass of
+    /// <see cref="DependencyDriftScheduler"/>, when the solution has
+    /// <see cref="Domain.Entities.ObjectExplorer.OeProject.AutoWorkspaceFilesPullRequests"/> on.
+    ///
+    /// <para>A set of changes the workbench already proposed to a repository
+    /// (<see cref="GitHubWorkspaceFilesOffer"/>) is not proposed again, so a pull request
+    /// somebody closed stays closed until the organisation's files change. Writes keep
+    /// the pace <paramref name="pace"/> carries, and the run stops at the first sign that
+    /// GitHub is rate limiting the person's account.</para>
+    /// </summary>
+    public async Task<AutomaticUpdatePullRequests> OpenAutomaticPullRequestsAsync(
+        int projectId, GitHubWritePace? pace = null, CancellationToken ct = default)
+    {
+        RequireOrganizationId();
+        var userId = RequireUserId();
+        var project = await _db.OeProjects.AsNoTracking()
+            .Where(p => p.Id == projectId && p.DeletedAt == null)
+            .Select(p => new
+            {
+                p.Id,
+                p.CreatedByUserId,
+                p.AutoWorkspaceFilesPullRequests,
+                Urls = p.Repositories.Where(r => r.Provider == RepositoryProvider.GitHub).Select(r => r.Url).ToList(),
+            })
+            .FirstOrDefaultAsync(ct);
+        if (project is null || !project.AutoWorkspaceFilesPullRequests) return new AutomaticUpdatePullRequests(0, null);
+        if (!await _drift.CanManageProjectAsync(project.Id, project.CreatedByUserId, ct))
+        {
+            return new AutomaticUpdatePullRequests(0, DependencyDriftService.AutomaticNoAccessMessage);
+        }
+
+        var keys = project.Urls
+            .Select(u => DependencyDriftService.ToFullName(u)?.ToLowerInvariant())
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        var due = (await _db.GitHubRepositoryFileChecks.AsNoTracking()
+                .Where(c => keys.Contains(c.Repository))
+                .Select(c => new { c.Repository, c.MissingPaths, c.ChangedPaths })
+                .ToListAsync(ct))
+            .Where(c => c.MissingPaths.Count + c.ChangedPaths.Count > 0)
+            .Select(c => c.Repository)
+            .OrderBy(r => r, StringComparer.Ordinal)
+            .ToList();
+        if (due.Count == 0) return new AutomaticUpdatePullRequests(0, null);
+
+        var (token, readiness) = await _drift.ResolveWriteTokenAsync(userId, ct);
+        if (token is null) return new AutomaticUpdatePullRequests(0, DependencyDriftService.AutomaticReadinessRefusal(readiness));
+
+        _drift.UsePace(pace ?? new GitHubWritePace());
+        var opened = 0;
+        string? blocked = null;
+        var rateLimited = false;
+        foreach (var repository in due)
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = await WriteAsync(repository, "automatically update the workspace files of",
+                (writeToken, repo) => OpenAsync(writeToken, repo, savedSettings: null, ct, automatic: true), ct);
+            if (result.PullRequest is not null)
+            {
+                if (result.IsNewPullRequest) opened++;
+            }
+            else if (result.IsRateLimited)
+            {
+                rateLimited = true;
+                _logger.LogWarning(
+                    "GitHub is rate limiting user {UserId}, so the automatic workspace files pull requests of solution {ProjectId} stopped at {RepoFullName}.",
+                    userId, projectId, repository);
+                break;
+            }
+            else if (!result.IsUpToDate)
+            {
+                // One repository's trouble does not stop the others; the first one is
+                // what the solution shows, and the next night tries again.
+                blocked ??= $"{repository} — {result.Refusal}";
+            }
+        }
+
+        _logger.LogInformation(
+            "Automatic workspace files pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories with files to update, {OpenedCount} pull requests opened.",
+            projectId, userId, due.Count, opened);
+        return new AutomaticUpdatePullRequests(opened, blocked, rateLimited);
+    }
+
+    /// <summary>
     /// The template <paramref name="repository"/>'s saved settings name on its default
     /// branch, or null when it has none the workbench can read (no settings file, or one
     /// made for a single extension). A refusal says why it could not be read at all.
@@ -408,7 +497,8 @@ public sealed class RepositoryFilesService
         {
             _logger.LogWarning(ex, "GitHub rate limited the workspace files pull request on {RepoFullName}.", fullName);
             return new WorkspaceFilesPullRequest(null, false, 0,
-                "GitHub is limiting how fast your account can make changes just now. Wait a few minutes, then try again.");
+                "GitHub is limiting how fast your account can make changes just now. Wait a few minutes, then try again.",
+                IsRateLimited: true);
         }
         catch (PlanValidationException ex)
         {
@@ -833,8 +923,12 @@ public sealed class RepositoryFilesService
     /// <paramref name="savedSettings"/>, the settings file is written too and the files
     /// expected are the ones those settings ask for (a template change).
     /// </summary>
+    /// <param name="automatic">
+    /// True for the nightly run: a set of changes already proposed to this repository is
+    /// left alone, and every write waits out the run's pace.
+    /// </param>
     private async Task<WorkspaceFilesPullRequest> OpenAsync(
-        string token, GitHubRepositorySummary repo, string? savedSettings, CancellationToken ct)
+        string token, GitHubRepositorySummary repo, string? savedSettings, CancellationToken ct, bool automatic = false)
     {
         var (branch, open) = await ChooseBranchAsync(token, repo, ct);
         var parent = open is not null
@@ -851,6 +945,21 @@ public sealed class RepositoryFilesService
             savedSettings = (await _github.GetFileAsync(token, repo.Owner, repo.Name, WorkspaceConfigService.FileName, parent, ct))?.Text;
         }
 
+        var expected = await ExpectedFilesAsync(token, repo, savedSettings, ct);
+        var fingerprint = await FingerprintAsync(repo.FullName, expected, settingsChanged ? savedSettings : null, ct);
+        if (automatic && await IsOfferedAsync(repo.FullName, fingerprint, ct))
+        {
+            // Already proposed: open and waiting for review, or closed, which is the
+            // team's answer until the organisation's files change.
+            return new WorkspaceFilesPullRequest(open, false, 0, null, IsUpToDate: true);
+        }
+
+        // Only the nightly run keeps a pace; a person pressing the button is waiting.
+        async Task PaceAsync()
+        {
+            if (automatic) await _drift.PaceWriteAsync(ct);
+        }
+
         var blobs = new List<(string Path, string BlobSha)>();
         var written = new List<string>();
         if (settingsChanged && savedSettings is not null)
@@ -863,7 +972,7 @@ public sealed class RepositoryFilesService
                 written.Add(WorkspaceConfigService.FileName);
             }
         }
-        foreach (var file in await ExpectedFilesAsync(token, repo, savedSettings, ct))
+        foreach (var file in expected)
         {
             ct.ThrowIfCancellationRequested();
             var current = await _github.GetFileAsync(token, repo.Owner, repo.Name, file.Path, parent, ct);
@@ -871,27 +980,35 @@ public sealed class RepositoryFilesService
                 ? file.IsWorkspaceSettings ? null : file.Content
                 : Updated(file, current.Text);
             if (content is null) continue;
+            await PaceAsync();
             blobs.Add((file.Path, await _github.CreateBlobAsync(token, repo.Owner, repo.Name, Encoding.UTF8.GetBytes(content), ct)));
             written.Add(file.Path);
         }
 
         if (blobs.Count == 0)
         {
+            // The open pull request already carries all of it: remember that, so the
+            // nightly run stops reading the repository for it.
+            if (open is not null) await RecordOfferAsync(repo.FullName, fingerprint, open.Number, automatic, ct);
             return new WorkspaceFilesPullRequest(open, false, 0,
                 open is null ? "Every workspace file here already matches. Check again to refresh what the list shows." : null,
                 IsUpToDate: true);
         }
 
         var baseTree = await _github.GetCommitTreeShaAsync(token, repo.Owner, repo.Name, parent, ct);
+        await PaceAsync();
         var tree = await GuardWorkflowsAsync(() => _github.CreateTreeAsync(token, repo.Owner, repo.Name, baseTree, blobs, ct), written);
+        await PaceAsync();
         var commit = await _github.CreateCommitAsync(token, repo.Owner, repo.Name, PullRequestTitle, tree, parent, ct: ct);
 
         if (open is null)
         {
+            await PaceAsync();
             if (!await GuardWorkflowsAsync(() => _github.CreateBranchAsync(token, repo.Owner, repo.Name, branch, commit, ct), written))
             {
                 throw Refuse($"Branch {branch} appeared on '{repo.FullName}' while this was being prepared. Try again and the workbench will pick the next name.");
             }
+            await PaceAsync();
             var created = await _github.CreatePullRequestAsync(
                 token, repo.Owner, repo.Name,
                 title: PullRequestTitle,
@@ -903,9 +1020,11 @@ public sealed class RepositoryFilesService
             await WorkbenchPullRequestMergeService.RecordPushAsync(
                 _db, RequireOrganizationId(), repo.FullName, branch, created.Number, parent, commit,
                 fromDefaultBranch: true, _clock.GetUtcNow().UtcDateTime, ct);
+            await RecordOfferAsync(repo.FullName, fingerprint, created.Number, automatic, ct);
             return new WorkspaceFilesPullRequest(created, true, written.Count, null);
         }
 
+        await PaceAsync();
         if (!await GuardWorkflowsAsync(() => _github.UpdateBranchAsync(token, repo.Owner, repo.Name, branch, commit, ct), written))
         {
             throw Refuse($"Branch {branch} on '{repo.FullName}' moved on while this was being prepared, so nothing was committed. Try again.");
@@ -913,7 +1032,80 @@ public sealed class RepositoryFilesService
         await WorkbenchPullRequestMergeService.RecordPushAsync(
             _db, RequireOrganizationId(), repo.FullName, branch, open.Number, parent, commit,
             fromDefaultBranch: false, _clock.GetUtcNow().UtcDateTime, ct);
+        await RecordOfferAsync(repo.FullName, fingerprint, open.Number, automatic, ct);
         return new WorkspaceFilesPullRequest(open, false, written.Count, null);
+    }
+
+    /// <summary>
+    /// What a proposal to <paramref name="fullName"/> amounts to, as a
+    /// <see cref="GitHubWorkspaceFilesOffer.Fingerprint"/>: each path the last check found
+    /// missing or different with the content the organisation wants there (every expected
+    /// file when there is no check to go by), plus <paramref name="savedSettings"/> for a
+    /// template change. What the repository has is left out, so an unrelated edit to one
+    /// of its files does not make a closed proposal new again.
+    /// </summary>
+    internal async Task<string> FingerprintAsync(
+        string fullName, IReadOnlyList<ExpectedRepositoryFile> expected, string? savedSettings, CancellationToken ct)
+    {
+        var key = fullName.ToLowerInvariant();
+        var check = await _db.GitHubRepositoryFileChecks.AsNoTracking()
+            .Where(c => c.Repository == key)
+            .Select(c => new { c.MissingPaths, c.ChangedPaths })
+            .FirstOrDefaultAsync(ct);
+        var paths = check is null
+            ? null
+            : check.MissingPaths.Concat(check.ChangedPaths).ToHashSet(StringComparer.Ordinal);
+        if (paths is { Count: 0 }) paths = null;
+
+        var text = new StringBuilder();
+        foreach (var file in expected
+                     .Where(f => paths is null || paths.Contains(f.Path))
+                     .OrderBy(f => f.Path, StringComparer.Ordinal))
+        {
+            text.Append(file.Path).Append('\0').Append(Normalise(file.Content)).Append('\0');
+        }
+        if (savedSettings is not null)
+        {
+            text.Append(WorkspaceConfigService.FileName).Append('\0').Append(Normalise(savedSettings)).Append('\0');
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    private Task<bool> IsOfferedAsync(string fullName, string fingerprint, CancellationToken ct)
+    {
+        var key = fullName.ToLowerInvariant();
+        return _db.GitHubWorkspaceFilesOffers.AsNoTracking()
+            .AnyAsync(o => o.Repository == key && o.Fingerprint == fingerprint, ct);
+    }
+
+    /// <summary>
+    /// Remembers that <paramref name="fingerprint"/> went into pull request
+    /// <paramref name="number"/>. The first record of a proposal is kept: offering it again
+    /// is the same offer, and a record written by someone else at the same moment wins.
+    /// </summary>
+    private async Task RecordOfferAsync(string fullName, string fingerprint, int number, bool automatic, CancellationToken ct)
+    {
+        var orgId = RequireOrganizationId();
+        var key = fullName.ToLowerInvariant();
+        if (await IsOfferedAsync(key, fingerprint, ct)) return;
+        var offer = new GitHubWorkspaceFilesOffer
+        {
+            OrganizationId = orgId,
+            Repository = key,
+            Fingerprint = fingerprint,
+            PullRequestNumber = number,
+            IsAutomatic = automatic,
+            OfferedAt = _clock.GetUtcNow().UtcDateTime,
+        };
+        _db.GitHubWorkspaceFilesOffers.Add(offer);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            _db.Entry(offer).State = EntityState.Detached;
+        }
     }
 
     /// <summary>

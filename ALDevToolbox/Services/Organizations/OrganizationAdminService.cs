@@ -550,6 +550,50 @@ public sealed class OrganizationAdminService
     }
 
     /// <summary>
+    /// The time of day the nightly repository pass runs for this organisation, in its
+    /// display time zone (<see cref="OrganizationSettings.RepositoryCheckTime"/>). Null when
+    /// it never chose, which runs at the original 05:00 UTC.
+    /// </summary>
+    public async Task<TimeOnly?> GetRepositoryCheckTimeAsync(CancellationToken ct = default)
+    {
+        var orgId = RequireOrganizationId();
+        return await _db.OrganizationSettings.AsNoTracking()
+            .Where(s => s.OrganizationId == orgId)
+            .Select(s => s.RepositoryCheckTime)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    /// <summary>
+    /// Sets the time of day, in the organisation's display time zone, the nightly
+    /// repository pass runs: the workspace files check, the Business Central version
+    /// rescan and the automatic pull requests. Seconds are dropped; null goes back to
+    /// 05:00 UTC. Takes effect at the scheduler's next poll. Audited through the
+    /// interceptor like the other settings columns. See
+    /// <c>.design/github-integration-phase2.md</c>.
+    /// </summary>
+    public async Task SetRepositoryCheckTimeAsync(TimeOnly? time, CancellationToken ct = default)
+    {
+        var orgId = RequireOrganizationId();
+        if (time is { } t) time = new TimeOnly(t.Hour, t.Minute);
+
+        var row = await _db.OrganizationSettings.FirstOrDefaultAsync(s => s.OrganizationId == orgId, ct);
+        if (row is null)
+        {
+            row = new OrganizationSettings { OrganizationId = orgId };
+            _db.OrganizationSettings.Add(row);
+        }
+        else if (row.RepositoryCheckTime == time)
+        {
+            return;
+        }
+        row.RepositoryCheckTime = time;
+        row.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+        _config.InvalidateCache(orgId);
+        _logger.LogInformation("Org {OrgId} set repository_check_time = {Time}.", orgId, time);
+    }
+
+    /// <summary>
     /// Where this organisation's "Can schedule upgrades" grant counts
     /// (<see cref="OrganizationSettings.UpgradePermissionScope"/>). An org with no
     /// settings row reads as the default, <see cref="UpgradePermissionScope.AssignedTeams"/>.

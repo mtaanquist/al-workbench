@@ -248,7 +248,17 @@ public class OeProject
     public bool AutoUpdatePullRequests { get; set; }
 
     /// <summary>
-    /// Who turned <see cref="AutoUpdatePullRequests"/> on. The pull requests are opened
+    /// Whether the nightly pass also opens the "Update workspace files" pull request on
+    /// each of this solution's GitHub repositories whose workspace files check found
+    /// something to update. Off by default. Shares the person and the pause of
+    /// <see cref="AutoUpdatePullRequests"/>: <see cref="AutoUpdatePullRequestsByUserId"/>
+    /// is whoever last turned either on.
+    /// </summary>
+    public bool AutoWorkspaceFilesPullRequests { get; set; }
+
+    /// <summary>
+    /// Who turned <see cref="AutoUpdatePullRequests"/> or
+    /// <see cref="AutoWorkspaceFilesPullRequests"/> on. The pull requests are opened
     /// with their GitHub account, the way building on push runs as
     /// <see cref="OePipeline.BuildOnPushByUserId"/>. Null once that user is deleted,
     /// which pauses it.
