@@ -10,6 +10,7 @@
 @inject OrganizationAdminService OrgAdmin
 @inject DisplayTimeZone DisplayZone
 @inject PullRequestBuildPolicyService PullRequestBuilds
+@inject PullRequestRuleService PullRequestRules
 @inject ILogger<AdminAdministrationRepositories> Log
 @using ALDevToolbox.Services
 @using ALDevToolbox.Services.GitHub
@@ -273,6 +274,50 @@
                         </div>
                     </SettingRow>
 
+                    @* Checks run on every pull request before it is built; a failed one
+                       fails the check on GitHub. Saved with the page's Save changes. *@
+                    <SettingRow Name="Pull request checks"
+                                Hint="A pull request that fails a check is not built, and its AL Workbench / Build check on GitHub fails with the reason. Make that check required in your GitHub rules to stop it being merged.">
+                        <div class="u-stack">
+                            @if (_rules.Count == 0)
+                            {
+                                <span class="u-muted">No checks yet.</span>
+                            }
+                            @foreach (var rule in _rules)
+                            {
+                                <div class="u-row">
+                                    <Icon Name="git-pull-request" Width="14" Height="14" />
+                                    <span>
+                                        Block pull requests into <strong>@rule.BaseBranch</strong>
+                                        that contain commits from <strong>@rule.OtherBranch</strong>
+                                    </span>
+                                    <button type="button" class="btn btn--sm" @onclick="() => _rules.Remove(rule)"
+                                            disabled="@_saving" aria-label="@($"Remove the check on {rule.BaseBranch}")" title="Remove">
+                                        <Icon Name="trash-2" Width="14" Height="14" />
+                                    </button>
+                                </div>
+                            }
+                            <div class="u-row" style="flex-wrap:wrap">
+                                <span>Block pull requests into</span>
+                                <input id="pr-rule-base" type="text" class="input input--sm" style="max-width:140px"
+                                       aria-label="Branch the pull request goes into" placeholder="e.g. main"
+                                       @bind="_newRuleBase" disabled="@_saving" />
+                                <span>that contain commits from</span>
+                                <input id="pr-rule-other" type="text" class="input input--sm" style="max-width:140px"
+                                       aria-label="Branch whose commits are blocked" placeholder="e.g. test"
+                                       @bind="_newRuleOther" disabled="@_saving" />
+                                <button type="button" class="btn btn--sm" @onclick="() => AddRule()" disabled="@_saving">
+                                    <Icon Name="plus" Width="14" Height="14" />
+                                    <span>Add check</span>
+                                </button>
+                            </div>
+                            @if (_errors.TryGetValue(PullRequestRuleService.RulesField, out var ruleError))
+                            {
+                                <FieldError Message="@ruleError" />
+                            }
+                        </div>
+                    </SettingRow>
+
                     @* When the daily repository pass runs for this organisation: the
                        workspace files check, the version rescan and the automatic pull
                        requests. Saved with the page's Save changes. *@
@@ -438,6 +483,9 @@
     private PullRequestBuildBranches _prBuildBranches;
     private string _prBuildBranchList = string.Empty;
     private Dictionary<string, string> _errors = new();
+    private List<PullRequestRuleInput> _rules = new();
+    private string _newRuleBase = string.Empty;
+    private string _newRuleOther = string.Empty;
 
     private static readonly (PullRequestBuildBranches Value, string Label)[] PullRequestBuildChoices =
     [
@@ -509,6 +557,26 @@
         var builds = await PullRequestBuilds.GetSettingsAsync();
         _prBuildBranches = builds.Branches;
         _prBuildBranchList = string.Join(", ", builds.ListedBranches);
+        _rules = await PullRequestRules.ListAsync();
+    }
+
+    /// <summary>
+    /// Adds the check typed in the last row to the list, to be saved with the page. True
+    /// when the row was empty or added; false, with the reason beside the row, when not.
+    /// </summary>
+    private bool AddRule()
+    {
+        _errors.Remove(PullRequestRuleService.RulesField);
+        if (_newRuleBase.Trim().Length == 0 && _newRuleOther.Trim().Length == 0) return true;
+        var rule = new PullRequestRuleInput(Domain.ValueObjects.PullRequestRuleKind.NoCommitsFromBranch, _newRuleBase.Trim(), _newRuleOther.Trim());
+        if (PullRequestRuleService.ValidateRule(rule) is { } error)
+        {
+            _errors[PullRequestRuleService.RulesField] = error;
+            return false;
+        }
+        if (!_rules.Contains(rule)) _rules.Add(rule);
+        _newRuleBase = _newRuleOther = string.Empty;
+        return true;
     }
 
     private async Task SaveAsync()
@@ -526,11 +594,17 @@
                     ["RepositoryCheckTime"] = "Enter the time of day repositories should be checked, such as 20:00.",
                 });
             }
+            // A check typed but not added is what the admin meant to keep.
+            if (_github is { IsConnected: true } && !AddRule())
+            {
+                throw new PlanValidationException(new Dictionary<string, string>(_errors));
+            }
             // First, so a branch list that does not validate saves nothing at all.
             if (_github is { IsConnected: true })
             {
                 await PullRequestBuilds.SaveSettingsAsync(new PullRequestBuildSettings(
                     _prBuildBranches, PullRequestBuildPolicyService.ParseBranchList(_prBuildBranchList)));
+                await PullRequestRules.SaveAsync(_rules);
             }
             var providers = new List<RepositoryProvider>();
             if (_allowGitHub) providers.Add(RepositoryProvider.GitHub);
@@ -555,6 +629,11 @@
                     ? "Saved - but your GitHub organisation is not connected yet. Choose Connect a GitHub organisation above to finish setting it up."
                     : "Saved - but your GitHub organisation is not connected yet. Connect your own GitHub account above first; we will bring you back here.")
                 : "Saved. Your team can now add repositories from the hosts you ticked.";
+        }
+        catch (PlanValidationException ex) when (ex.Errors.ContainsKey(PullRequestRuleService.RulesField))
+        {
+            _errors = new(ex.Errors);
+            _errMessage = "Check the pull request checks, then save again.";
         }
         catch (PlanValidationException ex) when (ex.Errors.ContainsKey(PullRequestBuildPolicyService.BranchListField))
         {

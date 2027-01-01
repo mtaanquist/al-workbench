@@ -540,18 +540,31 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
     private sealed record NotBuilt(string Conclusion, string Title, string Summary);
 
     /// <summary>
-    /// Why <paramref name="job"/> is not built, or null when it is. The organisation
+    /// Why <paramref name="job"/> is not built, or null when it is. It may fail one of the
+    /// organisation's checks (<see cref="PullRequestRuleService"/>); the organisation
     /// may build only pull requests into some branches; and one that changes nothing a
     /// build compiles (<see cref="ExtensionChangeDetector"/>) would only compile the same
-    /// apps as its base branch again. The branch is asked first: it costs no call to GitHub.
+    /// apps as its base branch again. The branch is asked before the files.
     /// </summary>
     private async Task<NotBuilt?> NotBuiltBecauseAsync(GitHubPullRequestJob job, AsyncServiceScope scope, CancellationToken ct)
     {
         var policy = await scope.ServiceProvider.GetRequiredService<PullRequestBuildPolicyService>()
             .GetSettingsAsync(ct).ConfigureAwait(false);
-        var baseRef = policy.Branches == Domain.ValueObjects.PullRequestBuildBranches.All
+        var ruleService = scope.ServiceProvider.GetRequiredService<PullRequestRuleService>();
+        var rules = await ruleService.ListAsync(ct).ConfigureAwait(false);
+        var baseRef = policy.Branches == Domain.ValueObjects.PullRequestBuildBranches.All && rules.Count == 0
             ? job.BaseRef
             : await CurrentBaseAsync(job, scope, ct).ConfigureAwait(false);
+
+        // The organisation's checks come first, and apply whether or not the pull
+        // request would be built: a failed one is what keeps it from being merged.
+        if (rules.Any(r => string.Equals(r.BaseBranch, baseRef, StringComparison.Ordinal))
+            && await ruleService.FindViolationAsync(
+                job.InstallationId, job.RepositoryFullName, baseRef, job.HeadSha, job.HeadRef, ct).ConfigureAwait(false) is { } violation)
+        {
+            return new NotBuilt(GitHubCheckConclusion.Failure, violation.Title, violation.Summary);
+        }
+
         if (!policy.Builds(baseRef, job.DefaultBranch))
         {
             var which = policy.Branches == Domain.ValueObjects.PullRequestBuildBranches.DefaultBranch

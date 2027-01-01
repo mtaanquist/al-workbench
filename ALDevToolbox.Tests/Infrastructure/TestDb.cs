@@ -916,6 +916,7 @@ public sealed class TestDb : IDisposable
         services.TryAddSingleton<ALDevToolbox.Services.GitHub.DeferredRepositoryRechecks>();
         services.AddScoped<ALDevToolbox.Services.GitHub.WorkbenchPullRequestMergeService>();
         services.AddScoped<ALDevToolbox.Services.GitHub.PullRequestBuildPolicyService>();
+        services.AddScoped<ALDevToolbox.Services.GitHub.PullRequestRuleService>();
         services.AddScoped<ALDevToolbox.Services.GitHub.ExtensionChangeDetector>();
         // A push refreshes the modules copied from the pushed branch (#1415).
         services.TryAddSingleton(TimeProvider.System);
