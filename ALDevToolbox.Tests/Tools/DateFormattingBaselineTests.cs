@@ -8,7 +8,7 @@ namespace ALDevToolbox.Tests.Tools;
 ///
 /// <para>Times are stored in UTC. The organisation picks a display zone, and
 /// <c>Components/Shared/Timestamp.razor</c> is the one place that converts into it
-/// and puts the UTC instant in the hover title. A page that formats a
+/// and puts the exact instant in the hover title. A page that formats a
 /// <see cref="DateTime"/> itself shows UTC with no label, which is the bug the
 /// issue is about.</para>
 ///
@@ -119,7 +119,7 @@ public sealed class DateFormattingBaselineTests
             if (hits.Count <= allowed) continue;
             var where = string.Join("; ", hits.Select(h => $"line {h.Line}: {h.What}"));
             problems.Add(allowed == 0
-                ? $"{path} formats a time itself ({hits.Count}x: {where}). Render it with <Timestamp Value=\"...\" /> instead, so it shows in the organisation's zone with the UTC instant on hover."
+                ? $"{path} formats a time itself ({hits.Count}x: {where}). Render it with <Timestamp Value=\"...\" /> instead, so it shows in the organisation's zone."
                 : $"{path}: baseline {allowed}, found {hits.Count} ({where}). Render the new one with <Timestamp Value=\"...\" /> instead of formatting it in the page.");
         }
         foreach (var (path, (permittedCount, _)) in Permitted.OrderBy(kv => kv.Key, StringComparer.Ordinal))

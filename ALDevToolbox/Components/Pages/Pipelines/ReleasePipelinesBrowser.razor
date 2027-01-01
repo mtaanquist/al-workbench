@@ -28,7 +28,7 @@
     Built to .design/handoff/PageReleasePipelines.dc.html / ReleasePipelinesBody.dc.html,
     with the adaptations in .design/handoff/briefs/2026-09-release-pipelines-review.md:
     no "on every new build" (deployments never start on their own), relative times with
-    the exact UTC time on hover, Production in the danger tone. The header sort buttons
+    the exact time on hover, Production in the danger tone. The header sort buttons
     are left out; the order is fixed by urgency (shipping now, needs attention,
     scheduled, the rest, then name); a deployment prepared from a new build and waiting for
     someone to approve it (#934) counts as needing attention, and the page opens with a
@@ -40,7 +40,7 @@
 <PageTitle>Deployment pipelines · AL Workbench</PageTitle>
 
 <ListPage Title="Deployment pipelines"
-          Subtitle="Every deployment pipeline in your organisation, and what each one deployed last. Times are relative; hover one for the exact time in UTC."
+          Subtitle="Every deployment pipeline in your organisation, and what each one deployed last. Times are relative; hover one for the exact time."
           IsLoading="@(_rows is null)" IsEmpty="@(_rows is { Count: 0 })" HasNoMatches="@(_rows is { Count: > 0 } && Visible.Count == 0)"
           FiltersWhileLoading="true" ShowActions="@(_rows is null || _rows.Count > 0 || _projectOptions.Count == 0)"
           Trail='@([new("Home", "/"), new("Deployment pipelines")])'>

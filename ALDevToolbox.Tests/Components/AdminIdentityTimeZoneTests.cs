@@ -87,7 +87,7 @@ public sealed class AdminIdentityTimeZoneTests : IDisposable
             var select = cut.Find("#org-time-zone");
             select.GetAttribute("value").Should().Be(string.Empty);
             select.QuerySelector("option")!.TextContent.Should().Be("UTC (default)");
-            cut.Markup.Should().Contain("Times in AL Workbench are shown in this zone. Hover a time for the UTC instant.");
+            cut.Markup.Should().Contain("Times in AL Workbench are shown in this zone.");
             select.QuerySelectorAll("option").Select(o => o.GetAttribute("value"))
                 .Should().Contain("Europe/Copenhagen");
         });

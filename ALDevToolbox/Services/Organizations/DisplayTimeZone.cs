@@ -123,6 +123,13 @@ public sealed class DisplayTimeZone
     }
 
     /// <summary>
+    /// The exact instant in UTC, labelled so ("2027-01-01 08:30:00 UTC"), for text that
+    /// leaves the app for a reader in another zone, such as a support ticket.
+    /// </summary>
+    public static string UtcLabel(DateTime utc) =>
+        AsUtc(utc).ToString(TooltipFormat, CultureInfo.InvariantCulture) + " UTC";
+
+    /// <summary>
     /// Normalises a stored or rendered <see cref="DateTime"/> to
     /// <see cref="DateTimeKind.Utc"/>. Unspecified is read as UTC, not as local.
     /// </summary>

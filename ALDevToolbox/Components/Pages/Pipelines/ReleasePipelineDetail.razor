@@ -2424,7 +2424,7 @@
     {
         var when = d.FinishedAt ?? d.StartedAt ?? d.CreatedAt;
         // In UTC on purpose: this is pasted into a ticket for someone in another zone.
-        return $"Deployment {d.Number} of \"{_rp?.Name}\" into \"{d.EnvironmentName}\", failed {Zone.Tooltip(when)}\n{raw}";
+        return $"Deployment {d.Number} of \"{_rp?.Name}\" into \"{d.EnvironmentName}\", failed {ALDevToolbox.Services.Organizations.DisplayTimeZone.UtcLabel(when)}\n{raw}";
     }
 
     internal sealed record LogLine(string Time, string Message, bool Error);
@@ -2459,7 +2459,7 @@
     // ── Time ──────────────────────────────────────────────────────────────────
 
     // Instants on this page are shown in the organisation's display zone (#942), with the
-    // exact UTC instant as the hover title (Exact). "Today 02:00" has no Timestamp format,
+    // exact instant in that zone as the hover title (Exact). "Today 02:00" has no Timestamp format,
     // so these go through the same zone service the component uses. The two things that
     // stay in the solution's own zone are the delivery window (a time of day agreed with
     // the customer) and the reschedule picker, which says so beside it.
