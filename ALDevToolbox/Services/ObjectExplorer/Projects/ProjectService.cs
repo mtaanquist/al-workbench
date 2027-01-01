@@ -1493,7 +1493,7 @@ public sealed class ProjectService
     /// What a version set by hand must look like: <c>major.minor</c>, optionally with
     /// build and revision. Mirrored on the input's <c>pattern</c>.
     /// </summary>
-    public const string VersionOverridePattern = @"\d{1,3}\.\d{1,3}(\.\d{1,9}){0,2}";
+    public const string VersionOverridePattern = @"[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,9}){0,2}";
 
     private static readonly System.Text.RegularExpressions.Regex VersionOverrideRegex =
         new($"^{VersionOverridePattern}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);

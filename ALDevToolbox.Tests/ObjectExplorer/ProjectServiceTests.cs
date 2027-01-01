@@ -196,7 +196,7 @@ public sealed class ProjectServiceTests : IDisposable
         // A save that does not mention it leaves it alone; blank clears it.
         await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S"));
         (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).BcVersionOverride.Should().Be("25.3");
-        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { BcVersionOverride = "" });
+        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { BcVersionOverride = "  " });
         (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).BcVersionOverride.Should().BeNull();
     }
 
@@ -205,6 +205,7 @@ public sealed class ProjectServiceTests : IDisposable
     [InlineData("25")]
     [InlineData("25.3.1.2.5")]
     [InlineData("25.x")]
+    [InlineData("\u0662\u0665.3")]
     public async Task A_business_central_version_set_by_hand_must_be_numbers(string typed)
     {
         await using var ctx = _db.NewContext();

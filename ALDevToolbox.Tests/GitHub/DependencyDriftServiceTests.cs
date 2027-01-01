@@ -774,6 +774,7 @@ public sealed class DependencyDriftServiceTests : IDisposable
         result.Should().Be(new AutomaticUpdatePullRequests(1, null));
         var body = api.Bodies.Single(b => b.Call.StartsWith("POST") && b.Call.EndsWith("/pulls")).Body;
         body.Should().Contain("Measured against Business Central 28.2, the version set on the solution in AL Workbench.");
+        (await service.GetSummaryAsync()).TargetVersion.Should().BeNull("a finding measured against a solution is not one from before environments");
     }
 
     [Fact]

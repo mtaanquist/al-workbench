@@ -203,7 +203,7 @@
 @* Automatic update pull requests (#1104). Only an existing solution with a GitHub
    repository can have them: the pull requests go to GitHub, as the person who
    turned this on. *@
-@if (LoadedProject is not null && (Edit.AutoUpdatePullRequests || LoadedProject.BcVersionOverride is not null || Edit.Repos.Any(r => r.Provider == RepositoryProvider.GitHub && !r.IsBlank())))
+@if (LoadedProject is not null && (Edit.AutoUpdatePullRequests || (LoadedProject.IsOnPremises && LoadedProject.BcVersionOverride is not null) || Edit.Repos.Any(r => r.Provider == RepositoryProvider.GitHub && !r.IsBlank())))
 {
     <div class="form-sec__head">
         <h2 class="card__title">Business Central version updates</h2>

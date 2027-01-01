@@ -492,7 +492,6 @@ public sealed class OnPremisesEnvironmentService
         }
     }
 
-    /// <summary><c>production</c> is Production; <c>test</c> and <c>development</c> are Sandbox.</summary>
     /// <summary>Microsoft's Application app: the version an app.json's <c>application</c> names.</summary>
     internal static readonly Guid ApplicationAppId = Guid.Parse("c1335042-3002-4257-bf8a-75c898ccb1b8");
 
@@ -518,6 +517,7 @@ public sealed class OnPremisesEnvironmentService
         if (version is not null) row.Version = Cut(version, 50);
     }
 
+    /// <summary><c>production</c> is Production; <c>test</c> and <c>development</c> are Sandbox.</summary>
     internal static string TypeFor(string? policyEnvironment) =>
         string.Equals(policyEnvironment, "production", StringComparison.OrdinalIgnoreCase) ? "Production" : "Sandbox";
 

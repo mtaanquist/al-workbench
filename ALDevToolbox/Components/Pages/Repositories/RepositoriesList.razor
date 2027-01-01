@@ -1078,7 +1078,7 @@
             // first and on their own: whatever happens to the app.json comparison after.
             var filesOutcome = await scope.ServiceProvider.GetRequiredService<RepositoryFilesService>().CheckRepositoryAsync(row.FullName!);
             var outcome = await drift.CheckRepositoryAsync(row.FullName!);
-            if ((CheckOutcomeText(outcome) ?? CheckOutcomeText(filesOutcome)) is { } text)
+            if ((CheckOutcomeText(outcome, row.SolutionOnPremises) ?? CheckOutcomeText(filesOutcome, row.SolutionOnPremises)) is { } text)
             {
                 _results[row.RepositoryId] = new RowResult(text, null, IsProblem: true);
             }
@@ -1101,10 +1101,12 @@
     }
 
     /// <summary>What to say under a row when its check did not read it. Null when it did.</summary>
-    private static string? CheckOutcomeText(RepositoryCheckOutcome outcome) => outcome switch
+    private static string? CheckOutcomeText(RepositoryCheckOutcome outcome, bool onPremises) => outcome switch
     {
         RepositoryCheckOutcome.Checked => null,
-        RepositoryCheckOutcome.NoEnvironment => "app.json not compared: the solution has no Business Central environment yet.",
+        RepositoryCheckOutcome.NoEnvironment => onPremises
+            ? "app.json not compared: set the customer's Business Central version on the solution's Repositories tab, or link a service tier."
+            : "app.json not compared: the solution has no Business Central environment yet.",
         RepositoryCheckOutcome.NoRelease => "app.json not compared: no Business Central release has been imported into the Object Explorer yet.",
         RepositoryCheckOutcome.NotConnected => "Not read: the organisation has not connected GitHub.",
         RepositoryCheckOutcome.NotReadable => "Not read: AL Workbench cannot open this repository on GitHub.",
