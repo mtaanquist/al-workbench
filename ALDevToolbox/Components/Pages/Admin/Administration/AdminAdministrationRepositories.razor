@@ -296,8 +296,9 @@
                                                 <span>@rule.Describe()</span>
                                             </label>
                                             <button type="button" class="btn btn--sm" @onclick="() => _rules.Remove(rule)"
-                                                    disabled="@_saving" aria-label="@($"Remove: {rule.Describe()}")" title="Remove">
+                                                    disabled="@_saving" aria-label="@($"Remove: {rule.Describe()}")">
                                                 <Icon Name="trash-2" Width="14" Height="14" />
+                                                <span>Remove</span>
                                             </button>
                                         </div>
                                     }
