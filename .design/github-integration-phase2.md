@@ -1415,6 +1415,17 @@ than `/solutions/repositories`, which `/solutions/{slug}` would have claimed.
   (`DependencyDriftService.YardstickEnvironmentsAsync`: first production by name, else
   first sandbox), shown as `major.minor`. "No environment" when there is none, with no
   warning, since such a solution is not checked.
+- **An on-premises solution can set the version by hand.** "Business Central version" in
+  the Business Central version updates card on its Repositories tab
+  (`oe_projects.bc_version_override`, numbers only, e.g. `25.3`). When set it is the
+  yardstick and wins over a linked service tier, because not every customer lets us
+  install the gateway and some older tiers report their minor version badly. It is
+  ignored while the solution is in Microsoft's cloud, whose environments report their
+  own. The list shows it as "Set by hand"; an on-premises solution with neither shows "No
+  version", linking to that tab. A finding measured against it has no environment, so
+  every finding now also names the solution it was measured for
+  (`github_repository_drift.project_id`), which is what the automatic run reads, and the
+  pull request says the version was set on the solution.
 - **app.json** is the oldest `application` the repository's manifests ask for. A scan now
   stores it for every repository it reads, behind or not, in `github_repository_checks`
   (one row per repository, replaced like the findings). A warning icon marks a repository

@@ -137,6 +137,16 @@ public class OeProject
     /// <summary>What they run, as people say it ("BC 25.3", "NAV 2018 CU12"). For reading, never compared.</summary>
     public string? BcVersion { get; set; }
 
+    /// <summary>
+    /// The Business Central version an on-premises solution's repositories are measured
+    /// against, set by hand as <c>major.minor</c> (or longer). Wins over what a linked
+    /// service tier reports, because some tiers report their version badly, and stands in
+    /// for one where the customer has no gateway. Ignored while the solution is in
+    /// Microsoft's cloud, whose environments always report theirs. See
+    /// <c>.design/github-integration-phase2.md</c>.
+    /// </summary>
+    public string? BcVersionOverride { get; set; }
+
     public ProjectLicenseType? LicenseType { get; set; }
 
     public ProjectUserExperience? UserExperience { get; set; }

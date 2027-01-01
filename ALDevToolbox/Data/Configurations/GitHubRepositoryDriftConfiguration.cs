@@ -43,6 +43,16 @@ internal sealed class GitHubRepositoryDriftConfiguration : IEntityTypeConfigurat
         entity.HasIndex(e => e.EnvironmentId)
             .HasDatabaseName("ix_github_repository_drift_environment_id");
 
+        // A finding measured against a solution's version set by hand names the solution
+        // instead, and goes with it. Indexed for the cascade and the automatic run's read.
+        entity.Property(e => e.ProjectId).HasColumnName("project_id");
+        entity.HasOne(e => e.Project)
+            .WithMany()
+            .HasForeignKey(e => e.ProjectId)
+            .OnDelete(DeleteBehavior.Cascade);
+        entity.HasIndex(e => e.ProjectId)
+            .HasDatabaseName("ix_github_repository_drift_project_id");
+
         // One finding per value per manifest per organisation, so a rescan
         // replaces what it found rather than piling a second copy beside it.
         entity.HasIndex(e => new { e.OrganizationId, e.Repository, e.Path, e.Field })

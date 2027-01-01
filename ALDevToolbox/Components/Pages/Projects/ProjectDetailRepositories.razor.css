@@ -42,3 +42,13 @@
 /* Where the buttons will be once a new or changed row is saved, lined up
    with the inputs beside it. */
 .pd-repo-links__pending { display: block; padding-top: var(--space-1); }
+
+/* The version set by hand on an on-premises solution, above the automatic pull
+   requests it drives: a short value, so a short input, ruled off like the picker. */
+.pd-bc-version {
+    padding-bottom: var(--space-4);
+    margin-bottom: var(--space-4);
+    border-bottom: 1px solid var(--border);
+}
+
+.pd-bc-version__input { max-width: 12rem; }

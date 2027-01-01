@@ -715,7 +715,11 @@ everywhere.
   maps to `Production`, `test` and `development` to `Sandbox`. On-premises copy shows the policy's
   own word, "Test" or "Development".
   `Version`, `Status` and `WebClientLoginUrl` are written from the inventory, so pages that read
-  them need no branching.
+  them need no branching. `Version` is the tenant's application version (the Application app,
+  else Base Application) when its apps are known, not the server's: a tier reports its platform
+  build, whose minor lags the application's (update 25.3 runs on platform 25.2), and Business
+  Central online reports the application version. A tenant with neither app (Business Central
+  14) keeps the server's version.
 - **Unlinking does not delete the row.** A deployment pipeline's foreign key to the environment is
   `Restrict`, so an unlinked row is stamped `MissingSince` (shown as "no longer linked") and its
   `OeEnvironmentApp` rows are removed. Pipelines that point at it show it as gone and refuse to

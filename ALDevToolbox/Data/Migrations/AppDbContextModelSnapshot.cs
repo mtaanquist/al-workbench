@@ -18,7 +18,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20270523000000_AddRepositoryCounts";
+    public override string LastMigrationId => "20270525000000_AddBcVersionOverride";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1499,6 +1499,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(500)")
                     .HasColumnName("path");
 
+                b.Property<int?>("ProjectId")
+                    .HasColumnType("integer")
+                    .HasColumnName("project_id");
+
                 b.Property<string>("Proposed")
                     .IsRequired()
                     .HasMaxLength(100)
@@ -1519,6 +1523,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("EnvironmentId")
                     .HasDatabaseName("ix_github_repository_drift_environment_id");
+
+                b.HasIndex("ProjectId")
+                    .HasDatabaseName("ix_github_repository_drift_project_id");
 
                 b.HasIndex("ReleaseId");
 
@@ -3690,6 +3697,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(50)
                     .HasColumnType("character varying(50)")
                     .HasColumnName("bc_version");
+
+                b.Property<string>("BcVersionOverride")
+                    .HasMaxLength(20)
+                    .HasColumnType("character varying(20)")
+                    .HasColumnName("bc_version_override");
 
                 b.Property<string>("ClientUrl")
                     .HasMaxLength(500)
@@ -9267,6 +9279,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
 
+                b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProject", "Project")
+                    .WithMany()
+                    .HasForeignKey("ProjectId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
                 b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeRelease", "Release")
                     .WithMany()
                     .HasForeignKey("ReleaseId")
@@ -9276,6 +9293,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Environment");
 
                 b.Navigation("Organization");
+
+                b.Navigation("Project");
 
                 b.Navigation("Release");
             });

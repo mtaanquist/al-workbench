@@ -702,6 +702,81 @@ public sealed class DependencyDriftServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task An_on_premises_solution_with_no_environment_is_measured_against_the_version_set_by_hand()
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA, withProduction: false);
+        await SetVersionByHandAsync(projectId, "28.1");
+        var releaseId = await SeedReleaseAsync(bcVersion: "29.0.55190.0");
+        var (service, ctx) = NewService(ScannableApi(RepoA));
+        await using var _ = ctx;
+
+        await service.ScanForReleaseAsync(releaseId);
+
+        await using var read = _db.NewContext();
+        var application = await read.GitHubRepositoryDrift.AsNoTracking().SingleAsync(r => r.Field == "application");
+        application.Proposed.Should().Be("28.1.0.0");
+        application.EnvironmentId.Should().BeNull();
+        application.ProjectId.Should().Be(projectId);
+        (await service.YardstickEnvironmentsAsync([projectId]))[projectId].SetByHand.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_version_set_by_hand_wins_over_a_linked_service_tier()
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA, withProduction: false);
+        await SeedEnvironmentAsync(projectId, "Production", "28.0.45123.0");
+        await SetVersionByHandAsync(projectId, "28.2.45123.0");
+        var releaseId = await SeedReleaseAsync();
+        var (service, ctx) = NewService(ScannableApi(RepoA));
+        await using var _ = ctx;
+
+        await service.ScanForReleaseAsync(releaseId);
+
+        await using var read = _db.NewContext();
+        var application = await read.GitHubRepositoryDrift.AsNoTracking().SingleAsync(r => r.Field == "application");
+        application.Proposed.Should().Be("28.2.0.0", "some tiers report their minor version badly, so a person's word wins");
+        application.EnvironmentId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_version_set_by_hand_is_ignored_once_the_solution_is_in_microsofts_cloud()
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA, withProduction: false);
+        var production = await SeedEnvironmentAsync(projectId, "Production", "28.0.45123.0");
+        await SetVersionByHandAsync(projectId, "28.2", hosting: null);
+        var (service, ctx) = NewService(BaseApi());
+        await using var _ = ctx;
+
+        var yardstick = (await service.YardstickEnvironmentsAsync([projectId]))[projectId];
+
+        yardstick.Id.Should().Be(production);
+        yardstick.Version.Should().Be("28.0.45123.0");
+    }
+
+    [Fact]
+    public async Task The_automatic_run_acts_on_findings_measured_against_the_version_set_by_hand()
+    {
+        await ReadyAsync();
+        await SeedCatalogueAsync("28.2.0.0");
+        var projectId = await SeedSolutionAsync(RepoA, withProduction: false);
+        await SetVersionByHandAsync(projectId, "28.2");
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), environmentId: null, projectId: projectId);
+        var api = WritableApi(RepoA);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(1, null));
+        var body = api.Bodies.Single(b => b.Call.StartsWith("POST") && b.Call.EndsWith("/pulls")).Body;
+        body.Should().Contain("Measured against Business Central 28.2, the version set on the solution in AL Workbench.");
+    }
+
+    [Fact]
     public async Task The_summary_says_a_repository_was_measured_against_production()
     {
         await ReadyAsync();
@@ -1767,7 +1842,7 @@ public sealed class DependencyDriftServiceTests : IDisposable
     /// <paramref name="environmentId"/> - the environment the automatic run checks is the
     /// solution's own. Null is a finding from before environments were the yardstick.
     /// </summary>
-    private async Task SeedDriftAsync(string fullName, int releaseId, int? environmentId = null)
+    private async Task SeedDriftAsync(string fullName, int releaseId, int? environmentId = null, int? projectId = null)
     {
         await using var ctx = _db.NewContext();
         var now = DateTime.UtcNow;
@@ -1788,10 +1863,20 @@ public sealed class DependencyDriftServiceTests : IDisposable
                 Proposed = proposed,
                 ReleaseId = releaseId,
                 EnvironmentId = environmentId,
+                ProjectId = projectId,
                 DetectedAt = now,
             });
         }
         await ctx.SaveChangesAsync();
+    }
+
+    /// <summary>Sets a solution's version by hand, on-premises unless told otherwise.</summary>
+    private async Task SetVersionByHandAsync(int projectId, string version, ProjectHostingType? hosting = ProjectHostingType.OurCloud)
+    {
+        await using var ctx = _db.NewContext();
+        await ctx.OeProjects.Where(p => p.Id == projectId).ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.BcVersionOverride, version)
+            .SetProperty(p => p.HostingType, hosting));
     }
 
     private async Task EnableAutoUpdatesAsync(int projectId, int userId = UserId)

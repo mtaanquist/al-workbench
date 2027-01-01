@@ -59,6 +59,16 @@ public class GitHubRepositoryDrift
     public int? EnvironmentId { get; set; }
     public ObjectExplorer.OeProjectEnvironment? Environment { get; set; }
 
+    /// <summary>
+    /// The solution whose Business Central version <see cref="Proposed"/> was measured
+    /// against. Set on every finding recorded since the version could be set by hand on
+    /// an on-premises solution, where there may be no environment to name; null on older
+    /// findings, which name their environment instead. Deleting the solution takes its
+    /// findings with it.
+    /// </summary>
+    public int? ProjectId { get; set; }
+    public ObjectExplorer.OeProject? Project { get; set; }
+
     /// <summary>When the scan that recorded it ran (UTC).</summary>
     public DateTime DetectedAt { get; set; }
 }

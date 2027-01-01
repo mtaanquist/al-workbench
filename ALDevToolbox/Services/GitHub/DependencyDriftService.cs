@@ -89,10 +89,22 @@ public sealed record DependencyDriftPullRequest(
     bool IsUpToDate = false,
     bool IsRateLimited = false);
 
-/// <summary>The environment a solution's repositories are measured against.</summary>
-/// <param name="Type"><c>Production</c> or <c>Sandbox</c>.</param>
-/// <param name="Version">Its full Business Central version, as Business Central reported it.</param>
-public sealed record YardstickEnvironment(int Id, string Name, string Type, string Version);
+/// <summary>
+/// What a solution's repositories are measured against: one of its environments, or the
+/// version set by hand on an on-premises solution.
+/// </summary>
+/// <param name="Id">The environment's id; null when the version was set by hand.</param>
+/// <param name="Name">The environment's name; empty when the version was set by hand.</param>
+/// <param name="Type"><c>Production</c> or <c>Sandbox</c>; empty when the version was set by hand.</param>
+/// <param name="Version">Its full Business Central version, as Business Central reported it or as typed.</param>
+public sealed record YardstickEnvironment(int? Id, string Name, string Type, string Version)
+{
+    /// <summary>True when the version was set by hand on the solution rather than read from an environment.</summary>
+    public bool SetByHand => Id is null;
+
+    /// <summary>The version set by hand on an on-premises solution, as a yardstick.</summary>
+    public static YardstickEnvironment ByHand(string version) => new(null, string.Empty, string.Empty, version);
+}
 
 /// <summary>What a row's "Check again" on the Repositories list came to (issue #1719).</summary>
 public enum RepositoryCheckOutcome
@@ -368,7 +380,7 @@ public sealed class DependencyDriftService
 
             try
             {
-                var target = new DriftTarget(environment.Version, PlatformFor(environment.Version), environment.Id);
+                var target = new DriftTarget(environment.Version, PlatformFor(environment.Version), environment.ProjectId, environment.EnvironmentId);
                 var scanned = await ScanRepositoryAsync(orgId, token, repo, release, target, catalogue, ct);
                 findings.AddRange(scanned.Findings);
                 checks.Add(scanned.Check);
@@ -416,10 +428,10 @@ public sealed class DependencyDriftService
     /// What one repository is measured against: the application and platform versions,
     /// and the environment they came from.
     /// </summary>
-    private sealed record DriftTarget(string Application, string? Platform, int EnvironmentId);
+    private sealed record DriftTarget(string Application, string? Platform, int ProjectId, int? EnvironmentId);
 
-    /// <summary>An environment a repository is measured against.</summary>
-    private sealed record EnvironmentTarget(int Id, string Version);
+    /// <summary>What a repository is measured against: a solution's environment, or its version set by hand (no environment).</summary>
+    private sealed record EnvironmentTarget(int ProjectId, int? EnvironmentId, string Version);
 
     /// <summary>
     /// The environment each tracked GitHub repository is measured against, keyed by
@@ -445,7 +457,7 @@ public sealed class DependencyDriftService
 
         var projectIds = tracking.Select(t => t.ProjectId).Distinct().ToList();
         var perProject = (await YardstickEnvironmentsAsync(projectIds, ct))
-            .ToDictionary(kv => kv.Key, kv => new EnvironmentTarget(kv.Value.Id, kv.Value.Version));
+            .ToDictionary(kv => kv.Key, kv => new EnvironmentTarget(kv.Key, kv.Value.Id, kv.Value.Version));
 
         var result = new Dictionary<string, EnvironmentTarget>(StringComparer.OrdinalIgnoreCase);
         // A solution with automatic update pull requests on goes first: the automatic run
@@ -460,12 +472,12 @@ public sealed class DependencyDriftService
     }
 
     /// <summary>
-    /// The environment each solution's repositories are measured against, keyed by
-    /// solution id: its first production environment by name that is not deleted and
-    /// has a version, else its first such sandbox. A solution missing from the result
-    /// has none, and its repositories are not checked (issue #1081). The Repositories
-    /// list shows the same environment, so the two cannot disagree about what a
-    /// customer runs.
+    /// What each solution's repositories are measured against, keyed by solution id: on
+    /// an on-premises solution the version set by hand, when there is one; otherwise its
+    /// first production environment by name that is not deleted and has a version, else
+    /// its first such sandbox. A solution missing from the result has none, and its
+    /// repositories are not checked (issue #1081). The Repositories list shows the same
+    /// answer, so the two cannot disagree about what a customer runs.
     /// </summary>
     public async Task<IReadOnlyDictionary<int, YardstickEnvironment>> YardstickEnvironmentsAsync(
         IReadOnlyCollection<int> projectIds, CancellationToken ct = default)
@@ -477,7 +489,7 @@ public sealed class DependencyDriftService
             .Select(e => new { e.Id, e.ProjectId, e.Name, e.Type, e.Version })
             .ToListAsync(ct);
 
-        return environments
+        var result = environments
             .Where(e => IsKnownVersion(e.Version) && BcEnvironmentTypes.Normalize(e.Type) is not null)
             .GroupBy(e => e.ProjectId)
             .ToDictionary(
@@ -486,6 +498,23 @@ public sealed class DependencyDriftService
                     .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.Id)
                     .Select(e => new YardstickEnvironment(e.Id, e.Name, EnvironmentTypeLabel(e.Type), e.Version!.Trim()))
                     .First());
+
+        // Set by hand wins on an on-premises solution, over a linked service tier too:
+        // some tiers report their minor version badly, and a customer without a gateway
+        // has nothing else. A solution moved back to Microsoft's cloud ignores what it
+        // kept, since its environments report theirs.
+        var typed = await _db.OeProjects.AsNoTracking()
+            .Where(p => projectIds.Contains(p.Id) && p.BcVersionOverride != null)
+            .Select(p => new { p.Id, p.HostingType, p.BcVersionOverride })
+            .ToListAsync(ct);
+        foreach (var project in typed)
+        {
+            if (OeProject.IsOnPremisesHosting(project.HostingType) && IsKnownVersion(project.BcVersionOverride))
+            {
+                result[project.Id] = YardstickEnvironment.ByHand(project.BcVersionOverride!.Trim());
+            }
+        }
+        return result;
     }
 
     /// <summary>A version with at least a numeric major and minor - anything less says nothing a manifest can be behind.</summary>
@@ -572,6 +601,7 @@ public sealed class DependencyDriftService
                     Proposed = Trim(change.Proposed, 100),
                     ReleaseId = release.Id,
                     EnvironmentId = target.EnvironmentId,
+                    ProjectId = target.ProjectId,
                     DetectedAt = now,
                 });
             }
@@ -912,7 +942,7 @@ public sealed class DependencyDriftService
             .Where(w => !string.IsNullOrWhiteSpace(w.DepId) && !string.IsNullOrWhiteSpace(w.DepVersionDefault))
             .GroupBy(w => AppJsonValueEditor.NormaliseId(w.DepId))
             .ToDictionary(g => g.Key, g => g.First());
-        var target = new DriftTarget(environment.Version, PlatformFor(environment.Version), environment.Id);
+        var target = new DriftTarget(environment.Version, PlatformFor(environment.Version), environment.ProjectId, environment.EnvironmentId);
         var scanned = await ScanRepositoryAsync(orgId, token, repo, release, target, catalogue, ct);
 
         await ForgetClosedPullRequestsAsync(token, fullName, ct);
@@ -1012,7 +1042,7 @@ public sealed class DependencyDriftService
             .ToDictionary(g => g.Key, g => g.First().DepName);
 
         var target = rows
-            .Where(r => r.Field == ApplicationField && r.EnvironmentId == null)
+            .Where(r => r.Field == ApplicationField && r.EnvironmentId == null && r.ProjectId == null)
             .Select(r => BcArtifactIndex.ToMajorMinor(r.Proposed))
             .OrderByDescending(v => v, BcVersionComparer.Instance)
             .FirstOrDefault();
@@ -1234,8 +1264,9 @@ public sealed class DependencyDriftService
         // environments count (see above).
         var behind = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var stored in await _db.GitHubRepositoryDrift.AsNoTracking()
-                     .Where(d => d.EnvironmentId != null
-                                 && _db.OeProjectEnvironments.Any(e => e.Id == d.EnvironmentId && e.ProjectId == project.Id))
+                     .Where(d => d.ProjectId == project.Id
+                                 || (d.EnvironmentId != null
+                                     && _db.OeProjectEnvironments.Any(e => e.Id == d.EnvironmentId && e.ProjectId == project.Id)))
                      .Select(d => d.Repository).Distinct().ToListAsync(ct))
         {
             behind.TryAdd(stored, stored);
@@ -1420,9 +1451,11 @@ public sealed class DependencyDriftService
         IReadOnlyList<GitHubRepositoryDrift> rows, OeRelease? release, CancellationToken ct)
     {
         var environmentId = rows.Select(r => r.EnvironmentId).FirstOrDefault(id => id != null);
+        var projectId = rows.Select(r => r.ProjectId).FirstOrDefault(id => id != null);
         return BcArtifactIndex.ToMajorMinor(
             rows.Where(r => r.Field == ApplicationField).Select(r => r.Proposed).FirstOrDefault()
             ?? (environmentId is { } measuredId ? await EnvironmentVersionAsync(measuredId, ct) : null)
+            ?? (environmentId is null && projectId is { } typedFor ? await VersionSetByHandAsync(typedFor, ct) : null)
             ?? release?.BcVersion
             ?? "0.0");
     }
@@ -1550,6 +1583,8 @@ public sealed class DependencyDriftService
         var environment = environmentId is { } envId
             ? await EnvironmentForBodyAsync(envId, ct)
             : null;
+        // No environment but a solution: measured against the version set by hand on it.
+        var setByHand = environmentId is null && rows.Any(r => r.ProjectId != null);
         var version = await TargetVersionAsync(rows, release, ct);
 
         var target = await ChooseBranchAsync(token, repo, version, ct);
@@ -1626,7 +1661,7 @@ public sealed class DependencyDriftService
             title: $"Target Business Central {version}",
             head: target.Branch,
             baseBranch: repo.DefaultBranch,
-            body: await BuildBodyAsync(version, edited, release, environment, ct),
+            body: await BuildBodyAsync(version, edited, release, environment, setByHand, ct),
             ct);
 
         await RecordPullRequestAsync(
@@ -1820,6 +1855,12 @@ public sealed class DependencyDriftService
         return row is null ? null : (BcEnvironmentTypes.IsProduction(row.Type), row.Visible ? row.Name : null);
     }
 
+    /// <summary>The version set by hand on an on-premises solution, when it still has one worth comparing with.</summary>
+    private async Task<string?> VersionSetByHandAsync(int projectId, CancellationToken ct) =>
+        (await YardstickEnvironmentsAsync([projectId], ct)).TryGetValue(projectId, out var yardstick) && yardstick.SetByHand
+            ? yardstick.Version
+            : null;
+
     /// <summary>An environment's version, when it still has one worth comparing with.</summary>
     private async Task<string?> EnvironmentVersionAsync(int environmentId, CancellationToken ct)
     {
@@ -1840,6 +1881,7 @@ public sealed class DependencyDriftService
         IReadOnlyList<(string Path, IReadOnlyList<GitHubRepositoryDrift> Changes)> edited,
         OeRelease? release,
         (bool IsProduction, string? Name)? environment,
+        bool setByHand,
         CancellationToken ct)
     {
         var names = (await _catalog.GetAllAsync(ct))
@@ -1867,6 +1909,10 @@ public sealed class DependencyDriftService
             lines.Add(measured.Name is not null
                 ? $"Measured against the {kind} {measured.Name}, which was on Business Central {version} when checked."
                 : $"Measured against the solution's {kind}, which was on Business Central {version} when checked.");
+        }
+        else if (setByHand)
+        {
+            lines.Add($"Measured against Business Central {version}, the version set on the solution in AL Workbench.");
         }
 
         // The compare link is only worth giving when it lands on the version this pull

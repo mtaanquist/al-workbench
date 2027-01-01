@@ -341,12 +341,19 @@
                             {
                                 <span class="cell-stack">
                                     <span class="cell-stack__main">@version</span>
-                                    <span class="cell-stack__sub">@row.Environment!.Name</span>
+                                    <span class="cell-stack__sub">@(row.Environment!.SetByHand ? "Set by hand" : row.Environment.Name)</span>
                                 </span>
                             }
                             else
                             {
-                                <a class="u-muted" href="@($"{row.SolutionHref}/bc")">No environment</a>
+                                @if (row.SolutionOnPremises)
+                                {
+                                    <a class="u-muted" href="@($"{row.SolutionHref}/repositories")">No version</a>
+                                }
+                                else
+                                {
+                                    <a class="u-muted" href="@($"{row.SolutionHref}/bc")">No environment</a>
+                                }
                             }
                         </td>
                         <td class="u-num">
@@ -824,7 +831,7 @@
         }
         else if (row.AppJsonApplication is null && !row.HasAppJsonUpdate)
         {
-            <span class="u-muted">@(row.Environment is null ? "Needs an environment" : "Not checked yet")</span>
+            <span class="u-muted">@(row.Environment is not null ? "Not checked yet" : row.SolutionOnPremises ? "Needs a version" : "Needs an environment")</span>
         }
         else
         {

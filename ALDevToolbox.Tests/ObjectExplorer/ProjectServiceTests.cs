@@ -185,6 +185,49 @@ public sealed class ProjectServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task An_on_premises_solution_saves_its_business_central_version_set_by_hand()
+    {
+        await using var ctx = _db.NewContext();
+        var id = await Svc(ctx).CreateProjectAsync(NewInput("CRONUS A/S") with { HostingType = ProjectHostingType.OurCloud });
+
+        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { BcVersionOverride = " 25.3 " });
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).BcVersionOverride.Should().Be("25.3");
+
+        // A save that does not mention it leaves it alone; blank clears it.
+        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S"));
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).BcVersionOverride.Should().Be("25.3");
+        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { BcVersionOverride = "" });
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).BcVersionOverride.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("BC 25.3")]
+    [InlineData("25")]
+    [InlineData("25.3.1.2.5")]
+    [InlineData("25.x")]
+    public async Task A_business_central_version_set_by_hand_must_be_numbers(string typed)
+    {
+        await using var ctx = _db.NewContext();
+        var id = await Svc(ctx).CreateProjectAsync(NewInput("CRONUS A/S") with { HostingType = ProjectHostingType.OurCloud });
+
+        var act = () => Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { BcVersionOverride = typed });
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Should().ContainKey("BcVersionOverride");
+    }
+
+    [Fact]
+    public async Task A_solution_in_microsofts_cloud_cannot_set_its_business_central_version_by_hand()
+    {
+        await using var ctx = _db.NewContext();
+        var id = await Svc(ctx).CreateProjectAsync(NewInput("CRONUS A/S"));
+
+        var act = () => Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { BcVersionOverride = "25.3" });
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors["BcVersionOverride"]
+            .Should().Contain("Business Central online reports its own");
+    }
+
+    [Fact]
     public async Task Resuming_automatic_update_pull_requests_takes_them_over_and_clears_the_hold_up()
     {
         await using var ctx = _db.NewContext();

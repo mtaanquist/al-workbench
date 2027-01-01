@@ -440,7 +440,14 @@ public sealed class OnPremisesEnvironmentService
     internal static void SyncApps(AppDbContext db, OeProjectEnvironment row, GatewayInstanceTenant tenant,
         List<OeEnvironmentApp> existing, DateTime now)
     {
-        if (tenant.AppsReadAt is null) return;
+        // Apply has just written the server's version, which is the platform build
+        // (25.2 under application 25.3), so the application version is put back from the
+        // apps last known whenever this report carries none.
+        if (tenant.AppsReadAt is null)
+        {
+            PreferApplicationVersion(row, existing.Select(e => (e.AppId, (string?)e.Version)));
+            return;
+        }
         var installed = new Dictionary<Guid, GatewayInstanceApp>();
         foreach (var app in tenant.Apps.Where(a => a.MissingSince is null && a.IsInstalled != false))
         {
@@ -455,7 +462,12 @@ public sealed class OnPremisesEnvironmentService
             }
             installed[appId] = app;
         }
-        if (installed.Count == 0) return;
+        if (installed.Count == 0)
+        {
+            PreferApplicationVersion(row, existing.Select(e => (e.AppId, (string?)e.Version)));
+            return;
+        }
+        PreferApplicationVersion(row, installed.Select(kv => (kv.Key, (string?)kv.Value.Version)));
 
         var fetchedAt = tenant.AppsReadAt ?? now;
         foreach (var gone in existing.Where(e => !installed.ContainsKey(e.AppId)))
@@ -481,6 +493,31 @@ public sealed class OnPremisesEnvironmentService
     }
 
     /// <summary><c>production</c> is Production; <c>test</c> and <c>development</c> are Sandbox.</summary>
+    /// <summary>Microsoft's Application app: the version an app.json's <c>application</c> names.</summary>
+    internal static readonly Guid ApplicationAppId = Guid.Parse("c1335042-3002-4257-bf8a-75c898ccb1b8");
+
+    /// <summary>Microsoft's Base Application, on the same version as the Application app, for a tenant that has one but not the other.</summary>
+    internal static readonly Guid BaseApplicationAppId = Guid.Parse("437dbf0e-84ff-417a-965d-ed2bb9650972");
+
+    /// <summary>
+    /// Writes the tenant's application version onto a linked row in place of the server's.
+    /// A service tier reports its platform build, whose minor lags the application's
+    /// (update 25.3 runs on platform 25.2), while a Business Central online environment
+    /// reports the application version and everything that reads <c>Version</c> compares
+    /// it as one - the Repositories list and its update pull requests above all. A tenant
+    /// with neither app installed (Business Central 14, whose base is C/AL) keeps the
+    /// server's version.
+    /// </summary>
+    internal static void PreferApplicationVersion(OeProjectEnvironment row, IEnumerable<(Guid AppId, string? Version)> apps)
+    {
+        var versions = apps
+            .Where(a => !string.IsNullOrWhiteSpace(a.Version))
+            .GroupBy(a => a.AppId)
+            .ToDictionary(g => g.Key, g => g.First().Version!.Trim());
+        var version = versions.GetValueOrDefault(ApplicationAppId) ?? versions.GetValueOrDefault(BaseApplicationAppId);
+        if (version is not null) row.Version = Cut(version, 50);
+    }
+
     internal static string TypeFor(string? policyEnvironment) =>
         string.Equals(policyEnvironment, "production", StringComparison.OrdinalIgnoreCase) ? "Production" : "Sandbox";
 
