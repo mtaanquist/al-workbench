@@ -84,6 +84,9 @@ public sealed class RepositoriesListTests : IDisposable
             typeof(ILogger<>),
             typeof(NullLogger<>));
         _ctx.Services.AddSingleton<ILogger<RepositoriesList>>(new WarningLog(_pageWarnings));
+        // The page's timers run ten times faster, so the live-update tests wait
+        // half a second per tick rather than five.
+        _ctx.Services.AddSingleton<TimeProvider>(new FastTimers(10));
 
         using var seed = _db.NewContext();
         seed.Users.Add(new User
@@ -253,6 +256,58 @@ public sealed class RepositoriesListTests : IDisposable
         var notChecked = cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("warehouse-ext"));
         notChecked.QuerySelectorAll(".u-sr-only").Select(s => s.TextContent).Should().Contain("Not checked");
         cut.Markup.Should().NotContain("Not counted yet");
+    }
+
+    [Fact]
+    public async Task A_pull_request_closed_while_the_page_is_open_drops_off_its_row_without_a_reload()
+    {
+        // Someone working down the list merges pull requests on GitHub; the webhook
+        // moves the count in the database, and the page follows it by itself.
+        await ReadyAsync();
+        await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId, Repository = RepoA, CheckedAt = DateTime.UtcNow,
+                OpenPullRequestCount = 2, BranchCount = 3,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+        PullRequestTitle(cut).Should().Be("2 open pull requests");
+
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.GitHubRepositoryFileChecks.Where(c => c.Repository == RepoA)
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.OpenPullRequestCount, 1));
+        }
+
+        cut.WaitForAssertion(() => PullRequestTitle(cut).Should().Be("1 open pull request"), WaitTimeout);
+    }
+
+    private static string? PullRequestTitle(IRenderedComponent<RepositoriesList> cut) =>
+        cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
+            .QuerySelector("a.repos__count")?.GetAttribute("title");
+
+    /// <summary>
+    /// The system clock with every timer shortened by a factor, so a page's five-second
+    /// poll ticks within a test's patience. Only what <see cref="PeriodicTimer"/> uses.
+    /// </summary>
+    private sealed class FastTimers : TimeProvider
+    {
+        private readonly int _factor;
+
+        public FastTimers(int factor) => _factor = factor;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            System.CreateTimer(callback, state, Shorten(dueTime), Shorten(period));
+
+        private TimeSpan Shorten(TimeSpan span) =>
+            span == Timeout.InfiniteTimeSpan || span <= TimeSpan.Zero ? span : span / _factor;
     }
 
     [Fact]
