@@ -1,4 +1,5 @@
 using ALDevToolbox.Domain.ValueObjects;
+using ALDevToolbox.Services;
 using ALDevToolbox.Services.ObjectExplorer;
 using ALDevToolbox.Services.ObjectExplorer.Bc;
 
@@ -89,6 +90,7 @@ public sealed class UpdateWatch : IDisposable
     private readonly string _restartHint;
     private readonly SemaphoreSlim? _gate;
     private readonly IServiceScopeFactory? _scopes;
+    private readonly AmbientOrganizationScope.OrganizationIdentity? _identity;
 
     private readonly Dictionary<int, Watched> _watched = new();
     private readonly Dictionary<int, Ending> _ended = new();
@@ -120,6 +122,10 @@ public sealed class UpdateWatch : IDisposable
     /// tick lands (the fleet page): each re-read then runs on a DI scope of its own instead
     /// of through <paramref name="connection"/>, as the pipeline pages' polls do (#679).
     /// </param>
+    /// <param name="identity">
+    /// Who opened the host page (<see cref="AmbientOrganizationScope.Capture"/>), put back
+    /// for the ticks, which can outlive the connection the page was opened on.
+    /// </param>
     public UpdateWatch(
         ProjectConnectionService connection,
         ILogger log,
@@ -130,8 +136,10 @@ public sealed class UpdateWatch : IDisposable
         Func<bool, Task> afterTick,
         string restartHint = "Refresh to start again.",
         SemaphoreSlim? gate = null,
-        IServiceScopeFactory? scopes = null)
+        IServiceScopeFactory? scopes = null,
+        AmbientOrganizationScope.OrganizationIdentity? identity = null)
     {
+        _identity = identity;
         _restartHint = restartHint;
         _gate = gate;
         _scopes = scopes;
@@ -293,7 +301,10 @@ public sealed class UpdateWatch : IDisposable
         var period = _watched.Count > PerTick ? EveryWhenMany : Every;
         if (_timer is null)
         {
-            _timer = new System.Threading.Timer(_ => _ = OnTimerAsync(), null, period, period);
+            using (AmbientOrganizationScope.EnterIfAny(_identity))
+            {
+                _timer = new System.Threading.Timer(_ => _ = OnTimerAsync(), null, period, period);
+            }
         }
         else if (period != _period)
         {

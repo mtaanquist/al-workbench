@@ -12,6 +12,7 @@
 @inject ILogger<UpgradesPage> Log
 @inject ALDevToolbox.Services.Organizations.DisplayTimeZone Zone
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject TimeProvider Clock
 @using ALDevToolbox.Components.Shared
 @using static ALDevToolbox.Components.Shared.FleetRowState
@@ -1112,8 +1113,14 @@
         // "Refresh restarts it": a watch that gave up may join again on the reload.
         _watch.ForgetStopped();
         _pollUntilUtc = Clock.GetUtcNow().UtcDateTime.Add(PollFor);
-        _poll = Clock.CreateTimer(_ => _ = _calls.Track(PollTickAsync()), null, PollEvery, PollEvery);
+        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        {
+            _poll = Clock.CreateTimer(_ => _ = _calls.Track(PollTickAsync()), null, PollEvery, PollEvery);
+        }
     }
+
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
 
     private void StopPolling()
     {
@@ -1204,7 +1211,8 @@
             },
             // The page's clicks read on the circuit's context without a gate, so a tick
             // landing while one is awaiting must not use it too.
-            scopes: ScopeFactory);
+            scopes: ScopeFactory,
+            identity: AmbientOrganizationScope.Capture(OrgContext));
     }
 
     /// <summary>The environments being watched. For tests, which drive the tick by hand.</summary>

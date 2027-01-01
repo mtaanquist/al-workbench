@@ -8,6 +8,7 @@
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ProjectBuildImporter Builds
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.BuildProgressService Progress
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject ILogger<PipelinesBrowser> Log
 @inject NavigationManager Nav
 @using ALDevToolbox.Services.ObjectExplorer.Delivery
@@ -582,8 +583,14 @@
         }
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(WantedInterval);
-        _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
+        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        {
+            _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
+        }
     }
+
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
 
     private async Task PollLoopAsync(PeriodicTimer timer, CancellationToken token)
     {

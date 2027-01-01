@@ -63,6 +63,27 @@ public static class AmbientOrganizationScope
     }
 
     /// <summary>
+    /// The signed-in user's identity, captured while a page's request is live, for the
+    /// page's own timers to put back with <see cref="EnterIfAny"/>. Null when nobody is
+    /// signed in. A timer's continuations keep the execution context of the connection
+    /// that started them, and once that connection has gone (the browser reconnected its
+    /// circuit on a new one) <c>HttpContext</c> reads as null there, so every read in a
+    /// scope of the tick's own found no organisation. Only ever the page's own user, so
+    /// it never widens what the page may read.
+    /// </summary>
+    public static OrganizationIdentity? Capture(IOrganizationContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.CurrentOrganizationId is { } orgId
+            ? new OrganizationIdentity(orgId, context.CurrentUserId, context.IsSiteAdmin, context.IsSystemOrganization)
+            : null;
+    }
+
+    /// <summary><see cref="Enter"/> when there is an identity to put back; nothing otherwise.</summary>
+    public static IDisposable? EnterIfAny(OrganizationIdentity? identity) =>
+        identity is null ? null : Enter(identity);
+
+    /// <summary>
     /// Installs <paramref name="identity"/> for the lifetime of the returned
     /// scope. Dispose (via <c>using</c>) to clear it; nested scopes restore the
     /// previous value so a worker loop can't leak one job's org into the next.

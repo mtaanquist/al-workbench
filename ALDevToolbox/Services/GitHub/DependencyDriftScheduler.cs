@@ -45,8 +45,13 @@ public sealed class DependencyDriftScheduler : PolledScheduler
     private readonly TimeProvider _clock;
     private readonly ILogger<DependencyDriftScheduler> _logger;
 
-    /// <summary>The local date of each organisation's last pass, so one runs once a day.</summary>
-    private readonly Dictionary<int, DateOnly> _lastRunDates = new();
+    /// <summary>
+    /// When each organisation's last pass started (UTC), so one runs once per window. An
+    /// instant rather than a date: a time moved later the same day, after that day's pass
+    /// ran (on the old time, or on the default one before any time was picked), must still
+    /// run at the new time.
+    /// </summary>
+    private readonly Dictionary<int, DateTime> _lastRunsUtc = new();
 
     public DependencyDriftScheduler(
         IServiceProvider services,
@@ -73,11 +78,12 @@ public sealed class DependencyDriftScheduler : PolledScheduler
     /// <summary>
     /// The organisation-local date whose pass is due at <paramref name="nowUtc"/>, or null
     /// when none is: due from <paramref name="runTime"/> in <paramref name="zone"/> for
-    /// <see cref="Window"/>, once per date. Yesterday's time counts too, so a time late in
-    /// the evening keeps its whole window past midnight. A null time is
+    /// <see cref="Window"/>, unless a pass has started since that time
+    /// (<paramref name="lastRunUtc"/>). Yesterday's time counts too, so a time late in the
+    /// evening keeps its whole window past midnight. A null time is
     /// <see cref="DefaultHourUtc"/> in UTC.
     /// </summary>
-    internal static DateOnly? DueRunDate(DateTime nowUtc, TimeOnly? runTime, TimeZoneInfo zone, DateOnly? lastRunDate)
+    internal static DateOnly? DueRunDate(DateTime nowUtc, TimeOnly? runTime, TimeZoneInfo zone, DateTime? lastRunUtc)
     {
         if (runTime is null)
         {
@@ -86,10 +92,14 @@ public sealed class DependencyDriftScheduler : PolledScheduler
         }
         var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), zone);
         var today = DateOnly.FromDateTime(local);
+        // Compared in local time, as the start is: a start the clocks skip has no UTC instant.
+        DateTime? lastLocal = lastRunUtc is { } last
+            ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(last, DateTimeKind.Utc), zone)
+            : null;
         foreach (var date in new[] { today, today.AddDays(-1) })
         {
             var start = date.ToDateTime(runTime.Value);
-            if (local >= start && local < start + Window && lastRunDate != date) return date;
+            if (local >= start && local < start + Window && (lastLocal is null || lastLocal < start)) return date;
         }
         return null;
     }
@@ -107,11 +117,11 @@ public sealed class DependencyDriftScheduler : PolledScheduler
                 // Read per organisation: the passes before this one may have taken a while.
                 var nowUtc = _clock.GetUtcNow().UtcDateTime;
                 var (runTime, zone) = await ReadRunTimeAsync(orgId, isSystem, ct).ConfigureAwait(false);
-                var last = _lastRunDates.TryGetValue(orgId, out var d) ? d : (DateOnly?)null;
-                if (DueRunDate(nowUtc, runTime, zone, last) is not { } date) continue;
+                var last = _lastRunsUtc.TryGetValue(orgId, out var d) ? d : (DateTime?)null;
+                if (DueRunDate(nowUtc, runTime, zone, last) is null) continue;
                 // Marked before the pass, so a pass that throws is not started again on
                 // every poll for the rest of the window; the next day tries again.
-                _lastRunDates[orgId] = date;
+                _lastRunsUtc[orgId] = nowUtc;
                 opened += await SweepOrganizationAsync(orgId, isSystem, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

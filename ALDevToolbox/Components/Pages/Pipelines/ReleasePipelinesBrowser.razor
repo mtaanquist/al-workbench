@@ -5,6 +5,7 @@
 @inject ALDevToolbox.Services.ObjectExplorer.Delivery.ReleasePipelineService Releases
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ProjectService Projects
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject ILogger<ReleasePipelinesBrowser> Log
 @inject ALDevToolbox.Services.Organizations.DisplayTimeZone Zone
 @using ALDevToolbox.Services.ObjectExplorer.Delivery
@@ -1092,6 +1093,9 @@
     internal const string LiveUpdatesStopped =
         "Live updates stopped, so this list may be out of date. Reload the page to see the latest.";
 
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
+
     private void EnsurePolling()
     {
         // A load that comes back after the page has gone must not start a timer.
@@ -1099,7 +1103,10 @@
         if (_rows is null || !_rows.Any(r => r.LiveDelivery is not null)) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
+        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        {
+            _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
+        }
     }
 
     private async Task PollLoopAsync(PeriodicTimer timer, CancellationToken token)

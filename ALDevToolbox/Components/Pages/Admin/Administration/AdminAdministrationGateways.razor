@@ -11,6 +11,7 @@
 @inject PublicOrigin Origin
 @inject NavigationManager Nav
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject TimeProvider Clock
 @inject ILogger<AdminAdministrationGateways> Log
 
@@ -470,8 +471,14 @@
         _keysWhenIssued = (_gateways ?? []).ToDictionary(g => g.Id, g => g.KeyRegisteredAt);
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        _ = WatchAsync(_poll, _issued!.ExpiresAt, _issuedForId, _pollCts.Token);
+        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        {
+            _ = WatchAsync(_poll, _issued!.ExpiresAt, _issuedForId, _pollCts.Token);
+        }
     }
+
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
 
     private async Task WatchAsync(PeriodicTimer timer, DateTime expiresAt, int? rotatingId, CancellationToken token)
     {

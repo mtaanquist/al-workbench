@@ -7,6 +7,7 @@
 @using ALWorkbench.Gateway.Contracts
 @inject GatewayInventoryService Inventory
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject TimeProvider Clock
 @inject ILogger<AdminAdministrationGatewayDetail> Log
 
@@ -328,6 +329,9 @@
         }
     }
 
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
+
     /// <summary>
     /// While a refresh is on its way, re-reads the page every few seconds so the new
     /// readings appear without a reload. Stops when the refresh is done or after a few
@@ -338,7 +342,10 @@
         StopPolling();
         var cts = new CancellationTokenSource(PollFor);
         _pollCts = cts;
-        _ = PollAsync(cts.Token);
+        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        {
+            _ = PollAsync(cts.Token);
+        }
     }
 
     private async Task PollAsync(CancellationToken token)
