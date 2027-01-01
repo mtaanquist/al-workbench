@@ -369,10 +369,19 @@ public sealed class RepositoriesListTests : IDisposable
 
         var cut = _ctx.Render<RepositoriesList>();
         WaitForGitHubActions(cut);
-        cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
-            .QuerySelector("td.data-table__col-check input")!.Change(true);
+        // Ticked until the bulk bar shows: a live refresh of the list can redraw the row
+        // between finding its box and ticking it.
+        cut.WaitForAssertion(() =>
+        {
+            if (cut.FindAll(".bulk-bar").Count == 0)
+            {
+                cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
+                    .QuerySelector("td.data-table__col-check input")!.Change(true);
+            }
+            cut.Find(".bulk-bar button:contains('Automatic pull requests')");
+        }, WaitTimeout);
         // Not awaited: the click's handler waits for the dialog's answer.
-        var click = cut.Find("button:contains('Automatic pull requests')").ClickAsync(new());
+        var click = cut.Find(".bulk-bar button:contains('Automatic pull requests')").ClickAsync(new());
         cut.WaitForAssertion(() => cut.Find("#repo-auto-files"), WaitTimeout);
         cut.Find("#repo-auto-files").Change("on");
         cut.FindAll(".confirm-dialog__actions .btn").First(b => b.TextContent.Trim() == "Save").Click();
