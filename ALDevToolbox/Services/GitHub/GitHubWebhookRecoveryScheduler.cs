@@ -495,15 +495,22 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
         return new StretchRead(pages, cursor, reachedBack, Failed: false);
     }
 
-    /// <summary>The pull-request actions the endpoint builds on.</summary>
+    /// <summary>
+    /// The pull-request actions the endpoint builds on. <c>edited</c> because a pull
+    /// request moved onto another base branch is routed again (#1953): a lost one could
+    /// leave a "Not built" check, which passes a required check, on a pull request now
+    /// going into a branch that is built. The log does not say which edits moved the
+    /// base, so any refused edit is resent; one that only changed the title is answered
+    /// 204 again, and refusals are rare.
+    /// </summary>
     private static readonly HashSet<string> PullRequestBuildActions =
-        new(StringComparer.OrdinalIgnoreCase) { "opened", "synchronize", "reopened" };
+        new(StringComparer.OrdinalIgnoreCase) { "opened", "synchronize", "reopened", "edited" };
 
     /// <summary>
     /// The deliveries the endpoint acts on: every push, the pull-request actions it
     /// builds, and <c>closed</c> (a merge is recorded, and a workbench pull request
-    /// merged or closed is followed up, #1942). A label, an edit or a review
-    /// request is answered 204, so resending one would spend a call on nothing.
+    /// merged or closed is followed up, #1942). A label or a review request is
+    /// answered 204, so resending one would spend a call on nothing.
     /// </summary>
     private static bool IsResentEvent(GitHubHookDelivery delivery) =>
         string.Equals(delivery.Event, "push", StringComparison.OrdinalIgnoreCase)

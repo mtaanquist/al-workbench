@@ -49,7 +49,9 @@ public sealed record GitHubPullRequestJob(
     string AuthorLogin = "",
     bool IsMemberFork = false,
     DateTimeOffset? UpdatedAt = null,
-    bool IsOpened = false)
+    bool IsOpened = false,
+    string DefaultBranch = "",
+    bool IsRetarget = false)
     : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId)
 {
     /// <summary>
@@ -81,10 +83,10 @@ public sealed record GitHubPushCommit(
 /// <param name="DefaultBranch">The repository's default branch as GitHub reported it on this delivery; empty when absent.</param>
 /// <param name="Commits">The last ten of the push's <c>commits[]</c>, oldest first.</param>
 /// <param name="CommitCount">How many commits the payload listed (GitHub caps the list at twenty).</param>
-/// <param name="DocumentationOnly">
-/// True when the payload listed every file the push touched and each one is
-/// documentation or housekeeping (<see cref="ALDevToolbox.Services.ObjectExplorer.Projects.DocumentationPaths"/>),
-/// so building it would compile the same apps again. False whenever the payload cannot say.
+/// <param name="ChangedPaths">
+/// Every path the push's commits added, changed or removed, or null when the payload
+/// could not vouch for all of them (or listed too many to keep). What
+/// <see cref="ExtensionChangeDetector"/> judges a build on push by.
 /// </param>
 public sealed record GitHubPushJob(
     long InstallationId,
@@ -101,8 +103,17 @@ public sealed record GitHubPushJob(
     DateTime PushedAt,
     int CommitCount,
     IReadOnlyList<GitHubPushCommit> Commits,
-    bool DocumentationOnly)
-    : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId);
+    IReadOnlyList<string>? ChangedPaths)
+    : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId)
+{
+    /// <summary>
+    /// True when the payload listed every file the push touched and each one is
+    /// documentation or housekeeping (<see cref="ALDevToolbox.Services.ObjectExplorer.Projects.DocumentationPaths"/>),
+    /// which is answered without asking GitHub anything. False whenever the payload cannot say.
+    /// </summary>
+    public bool DocumentationOnly =>
+        ChangedPaths is not null && ALDevToolbox.Services.ObjectExplorer.Projects.DocumentationPaths.AreAllDocumentation(ChangedPaths);
+}
 
 /// <summary>
 /// A pull request that merged: <c>pull_request</c> with action <c>closed</c> and
@@ -363,6 +374,16 @@ public sealed class GitHubWebhookQueue : JobQueue<GitHubWebhookJob>
             if (_running.TryGetValue(key, out var set) && set.Remove(cts) && set.Count == 0) _running.Remove(key);
         }
         if (headSha is null) return;
+        Settle(key, headSha);
+    }
+
+    /// <summary>
+    /// The newest-head half of <see cref="EndBuild"/>, for a pull request whose head was
+    /// answered without a build: forgets the record when <paramref name="headSha"/>
+    /// is still the newest head, and drops dated records past their age.
+    /// </summary>
+    public void Settle(string key, string headSha)
+    {
         if (_latestSha.TryGetValue(key, out var latest)
             && latest.UpdatedAt is null
             && string.Equals(latest.Sha, headSha, StringComparison.OrdinalIgnoreCase))

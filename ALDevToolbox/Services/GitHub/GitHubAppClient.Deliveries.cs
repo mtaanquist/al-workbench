@@ -30,7 +30,7 @@ public sealed record GitHubHookDelivery(
 public sealed record GitHubHookPullRequestDelivery(long InstallationId, string RepositoryFullName, int Number, string HeadSha);
 
 /// <summary>A pull request as it stands now: whether it is open, and the commit its head points at.</summary>
-public sealed record GitHubPullRequestHead(bool IsOpen, string HeadSha);
+public sealed record GitHubPullRequestHead(bool IsOpen, string HeadSha, string BaseRef = "");
 
 /// <summary>One page of the App's delivery log, newest first, with the cursor for the next (older) page.</summary>
 public sealed record GitHubHookDeliveryPage(IReadOnlyList<GitHubHookDelivery> Deliveries, string? NextCursor);
@@ -168,9 +168,13 @@ public sealed partial class GitHubAppClient
         var state = root.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
         var headSha = root.TryGetProperty("head", out var head) && head.TryGetProperty("sha", out var sha)
                       && sha.ValueKind == JsonValueKind.String ? sha.GetString() : null;
+        var baseRef = root.TryGetProperty("base", out var @base) && @base.ValueKind == JsonValueKind.Object
+                      && @base.TryGetProperty("ref", out var reference) && reference.ValueKind == JsonValueKind.String
+            ? reference.GetString() ?? string.Empty
+            : string.Empty;
         return headSha is null
             ? null
-            : new GitHubPullRequestHead(string.Equals(state, "open", StringComparison.OrdinalIgnoreCase), headSha);
+            : new GitHubPullRequestHead(string.Equals(state, "open", StringComparison.OrdinalIgnoreCase), headSha, baseRef);
     }
 
     private static GitHubHookDelivery? ReadDelivery(JsonElement item)

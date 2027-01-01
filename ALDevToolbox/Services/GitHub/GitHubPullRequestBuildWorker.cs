@@ -1,4 +1,5 @@
 using ALDevToolbox.Data;
+using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.ObjectExplorer.Import;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
@@ -345,7 +346,10 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         GitHubPushJob push, AmbientOrganizationScope.OrganizationIdentity identity, AsyncServiceScope orgScope, CancellationToken ct)
     {
         var pushBuilds = orgScope.ServiceProvider.GetRequiredService<PushBuildService>();
-        foreach (var due in await pushBuilds.ListDueAsync(push, ct).ConfigureAwait(false))
+        var changes = orgScope.ServiceProvider.GetRequiredService<ExtensionChangeDetector>();
+        var dueBuilds = await pushBuilds.ListDueAsync(push, ct, c => changes.PushChangesExtensionsAsync(
+            push.InstallationId, push.RepositoryFullName, push.HeadSha, push.ChangedPaths, c)).ConfigureAwait(false);
+        foreach (var due in dueBuilds)
         {
             var (settled, blocked) = (true, due.Blocked);
             if (due.UserId is { } userId)
@@ -459,9 +463,37 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         }
 
         var checks = scope.ServiceProvider.GetRequiredService<GitHubCheckRunService>();
+        var toBuild = matches;
+        if (await NotBuiltBecauseAsync(job, scope, ct).ConfigureAwait(false) is { } notBuilt)
+        {
+            toBuild = await ReportNotBuiltAsync(job, matches, notBuilt, checks, ct).ConfigureAwait(false);
+            if (toBuild.Count == 0) return;
+        }
+        else if (job.IsRetarget)
+        {
+            // A build compiles the head, not a merge with the base, so moving the pull
+            // request changes nothing a build of this commit already answered. Only a
+            // solution with no such build (or a failed one) is built.
+            var built = await db.OeProjectBuilds.AsNoTracking()
+                .Where(b => b.Trigger == ProjectBuildTrigger.PullRequest
+                            && b.PullRequestNumber == job.PullRequestNumber
+                            && b.HeadSha == job.HeadSha
+                            && b.Status != ProjectBuildStatus.Failed)
+                .Select(b => b.ProjectId)
+                .Distinct()
+                .ToListAsync(ct).ConfigureAwait(false);
+            toBuild = matches.Where(m => !built.Contains(m.ProjectId)).ToList();
+            if (toBuild.Count == 0)
+            {
+                _logger.LogInformation("Did not build {Job} again: it moved onto {BaseRef}, and this commit is already built.", Describe(job), job.BaseRef);
+                _queue.Settle(job.Key, job.HeadSha);
+                return;
+            }
+        }
+
         var importer = scope.ServiceProvider.GetRequiredService<ProjectBuildImporter>();
 
-        foreach (var match in matches)
+        foreach (var match in toBuild)
         {
             var primary = match.ProjectId == matches[0].ProjectId;
             long? checkRunId = null;
@@ -502,6 +534,104 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
                 }
             }
         }
+    }
+
+    /// <summary>Why a pull request is answered without a build: the check's conclusion, title and summary.</summary>
+    private sealed record NotBuilt(string Conclusion, string Title, string Summary);
+
+    /// <summary>
+    /// Why <paramref name="job"/> is not built, or null when it is. The organisation
+    /// may build only pull requests into some branches; and one that changes nothing a
+    /// build compiles (<see cref="ExtensionChangeDetector"/>) would only compile the same
+    /// apps as its base branch again. The branch is asked first: it costs no call to GitHub.
+    /// </summary>
+    private async Task<NotBuilt?> NotBuiltBecauseAsync(GitHubPullRequestJob job, AsyncServiceScope scope, CancellationToken ct)
+    {
+        var policy = await scope.ServiceProvider.GetRequiredService<PullRequestBuildPolicyService>()
+            .GetSettingsAsync(ct).ConfigureAwait(false);
+        var baseRef = policy.Branches == Domain.ValueObjects.PullRequestBuildBranches.All
+            ? job.BaseRef
+            : await CurrentBaseAsync(job, scope, ct).ConfigureAwait(false);
+        if (!policy.Builds(baseRef, job.DefaultBranch))
+        {
+            var which = policy.Branches == Domain.ValueObjects.PullRequestBuildBranches.DefaultBranch
+                ? $"into the default branch ({job.DefaultBranch})"
+                : $"into {string.Join(", ", policy.ListedBranches)}";
+            return new NotBuilt(
+                GitHubCheckConclusion.Neutral,
+                $"Not built: pull requests into {baseRef} are not built",
+                $"Your organisation builds only pull requests {which}. An admin can change this in AL Workbench, "
+                + "under Administration \u2192 Repositories.");
+        }
+
+        var changes = scope.ServiceProvider.GetRequiredService<ExtensionChangeDetector>();
+        if (!await changes.PullRequestChangesExtensionsAsync(
+                job.InstallationId, job.RepositoryFullName, job.PullRequestNumber, job.HeadSha, ct).ConfigureAwait(false))
+        {
+            return new NotBuilt(
+                GitHubCheckConclusion.Success,
+                "No extension changes",
+                "This pull request changes nothing inside an extension, only files such as workspace settings, "
+                + "workflows or documentation. The extensions are the same as on the branch it goes into, so it was not built.");
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The branch the pull request goes into now, read from GitHub: a delivery that waited
+    /// in the queue, or was resent, may carry a base it has since been moved off. The
+    /// delivery's own base when GitHub cannot say.
+    /// </summary>
+    private async Task<string> CurrentBaseAsync(GitHubPullRequestJob job, AsyncServiceScope scope, CancellationToken ct)
+    {
+        if (job.RepositoryFullName.Split('/') is not [var owner, var repo]) return job.BaseRef;
+        try
+        {
+            var github = scope.ServiceProvider.GetRequiredService<GitHubAppClient>();
+            var token = await github.GetInstallationTokenAsync(job.InstallationId, ct).ConfigureAwait(false);
+            var now = await github.GetPullRequestHeadAsync(token, owner, repo, job.PullRequestNumber, ct).ConfigureAwait(false);
+            return now is { BaseRef.Length: > 0 } ? now.BaseRef : job.BaseRef;
+        }
+        catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException)
+        {
+            _logger.LogWarning(ex, "Could not read the current base branch of {Job}; using the one the delivery named.", Describe(job));
+            return job.BaseRef;
+        }
+    }
+
+    /// <summary>
+    /// Completes a check run per solution for a pull request that is not built and frees
+    /// its place in the queue's head bookkeeping. Returns the solutions to build after
+    /// all: where a "no extension changes" pass could not be reported, the build is what
+    /// gives the pull request its check. A workbench pull request answered with a pass
+    /// is merged by <see cref="WorkbenchPullRequestMergeScheduler"/>, not here, so the
+    /// repository's own workflows have time to register their checks first.
+    /// </summary>
+    private async Task<List<(int RepositoryId, int ProjectId, string ProjectName)>> ReportNotBuiltAsync(
+        GitHubPullRequestJob job,
+        IReadOnlyList<(int RepositoryId, int ProjectId, string ProjectName)> matches,
+        NotBuilt notBuilt,
+        GitHubCheckRunService checks,
+        CancellationToken ct)
+    {
+        _logger.LogInformation("Did not build {Job}: {Reason}", Describe(job), notBuilt.Title);
+        var unreported = new List<(int RepositoryId, int ProjectId, string ProjectName)>();
+        foreach (var match in matches)
+        {
+            var reported = await checks.ReportNotBuiltAsync(
+                job.InstallationId, job.RepositoryFullName, match.ProjectName, job.HeadSha, match.ProjectId,
+                primary: match.ProjectId == matches[0].ProjectId,
+                notBuilt.Conclusion, notBuilt.Title, notBuilt.Summary, ct).ConfigureAwait(false);
+            if (!reported) unreported.Add(match);
+        }
+        if (notBuilt.Conclusion == GitHubCheckConclusion.Success && unreported.Count > 0)
+        {
+            _logger.LogWarning("Building {Job} after all for {Count} solution(s): the check saying it needs no build could not be reported.",
+                Describe(job), unreported.Count);
+            return unreported;
+        }
+        _queue.Settle(job.Key, job.HeadSha);
+        return [];
     }
 
     /// <summary>

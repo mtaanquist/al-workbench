@@ -130,6 +130,50 @@ public sealed class GitHubCheckRunService
     }
 
     /// <summary>
+    /// Opens a check run for <paramref name="solutionName"/> on <paramref name="headSha"/>
+    /// and completes it at once, for a pull request the workbench decided not to build:
+    /// <c>success</c> when nothing it changes is compiled, <c>neutral</c> when the
+    /// organisation does not build pull requests into its branch. Either way the check is
+    /// there and finished, so a ruleset that requires it does not wait forever. Best-effort
+    /// like the rest of this service; returns whether GitHub took both calls.
+    /// </summary>
+    public async Task<bool> ReportNotBuiltAsync(
+        long installationId,
+        string repositoryFullName,
+        string solutionName,
+        string headSha,
+        int projectId,
+        bool primary,
+        string conclusion,
+        string title,
+        string summary,
+        CancellationToken ct = default)
+    {
+        var checkRunId = await OpenAsync(installationId, repositoryFullName, solutionName, headSha, projectId, primary, ct);
+        if (checkRunId is not long id) return false;
+        var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        try
+        {
+            var token = await _github.GetInstallationTokenAsync(installationId, ct);
+            await _github.UpdateCheckRunAsync(
+                token, parts[0], parts[1], id,
+                status: "completed",
+                conclusion: conclusion,
+                title: title,
+                summary: summary,
+                ct: ct);
+            return true;
+        }
+        catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException)
+        {
+            _logger.LogWarning(ex,
+                "Could not complete check run {CheckRunId} on {Repository} for a pull request that was not built.",
+                id, repositoryFullName);
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Completes an open check run as <c>neutral</c> when the build behind it never
     /// started, or never finished because the workbench restarted under it (#1121),
     /// so the pull request is not left with a tick spinning forever.

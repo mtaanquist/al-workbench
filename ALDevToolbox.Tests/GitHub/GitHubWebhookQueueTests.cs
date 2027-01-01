@@ -40,6 +40,22 @@ public sealed class GitHubWebhookQueueTests
         Job("abc", number: 7).Key.Should().NotBe(Job("abc", number: 8).Key);
 
     [Fact]
+    public void Settling_a_head_answered_without_a_build_forgets_it_but_not_a_newer_one()
+    {
+        var queue = new GitHubWebhookQueue();
+        var job = Job("aaa");
+
+        queue.Announce(job.Key, "aaa");
+        queue.Announce(job.Key, "bbb");
+        queue.Settle(job.Key, "aaa");
+        queue.TrackedHeadCount.Should().Be(1, "the newer head owns the record");
+        queue.IsLatest(job.Key, "aaa").Should().BeFalse();
+
+        queue.Settle(job.Key, "bbb");
+        queue.TrackedHeadCount.Should().Be(0);
+    }
+
+    [Fact]
     public void Finishing_the_latest_head_forgets_it_so_the_map_does_not_grow_forever()
     {
         // Every pull request the workbench ever built would otherwise leave an
