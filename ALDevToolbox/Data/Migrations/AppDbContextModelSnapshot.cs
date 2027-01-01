@@ -18,7 +18,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20270526000000_AddBcVersionOverride";
+    public override string LastMigrationId => "20270527000000_AddPullRequestRules";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -6705,6 +6705,54 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("personal_access_tokens");
             });
 
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.PullRequestRule", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer")
+                    .HasColumnName("id");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("BaseBranch")
+                    .HasMaxLength(255)
+                    .HasColumnType("character varying(255)")
+                    .HasColumnName("base_branch");
+
+                b.Property<DateTime>("CreatedAt")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("created_at");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("boolean")
+                    .HasColumnName("enabled");
+
+                b.Property<string>("Kind")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)")
+                    .HasColumnName("kind");
+
+                b.Property<int>("OrganizationId")
+                    .HasColumnType("integer")
+                    .HasColumnName("organization_id");
+
+                b.Property<string>("OtherBranch")
+                    .HasMaxLength(255)
+                    .HasColumnType("character varying(255)")
+                    .HasColumnName("other_branch");
+
+                b.HasKey("Id");
+
+                var index = b.HasIndex("OrganizationId", "Kind", "BaseBranch", "OtherBranch")
+                    .IsUnique()
+                    .HasDatabaseName("ux_pull_request_rules_org_kind_branches");
+
+                NpgsqlIndexBuilderExtensions.AreNullsDistinct(index, false);
+
+                b.ToTable("pull_request_rules");
+            });
+
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.Recipe", b =>
             {
                 var id = b.Property<int>("Id")
@@ -10870,6 +10918,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Organization");
 
                 b.Navigation("User");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.PullRequestRule", b =>
+            {
+                b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                    .WithMany()
+                    .HasForeignKey("OrganizationId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Organization");
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.Recipe", b =>

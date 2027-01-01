@@ -605,18 +605,36 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
     private sealed record NotBuilt(string Conclusion, string Title, string Summary);
 
     /// <summary>
-    /// Why <paramref name="job"/> is not built, or null when it is. The organisation
+    /// Why <paramref name="job"/> is not built, or null when it is. It may fail one of the
+    /// organisation's checks (<see cref="PullRequestRuleService"/>); the organisation
     /// may build only pull requests into some branches; and one that changes nothing a
     /// build compiles (<see cref="ExtensionChangeDetector"/>) would only compile the same
-    /// apps as its base branch again. The branch is asked first: it costs no call to GitHub.
+    /// apps as its base branch again. The branch is asked before the files.
     /// </summary>
     private async Task<NotBuilt?> NotBuiltBecauseAsync(GitHubPullRequestJob job, AsyncServiceScope scope, CancellationToken ct)
     {
         var policy = await scope.ServiceProvider.GetRequiredService<PullRequestBuildPolicyService>()
             .GetSettingsAsync(ct).ConfigureAwait(false);
-        var baseRef = policy.Branches == Domain.ValueObjects.PullRequestBuildBranches.All
+        var ruleService = scope.ServiceProvider.GetRequiredService<PullRequestRuleService>();
+        var rules = (await ruleService.ListAsync(ct).ConfigureAwait(false))
+            .Where(r => r.Enabled && Domain.ValueObjects.PullRequestRuleKinds.RunsBeforeBuild(r.Kind))
+            .ToList();
+        var baseRef = policy.Branches == Domain.ValueObjects.PullRequestBuildBranches.All && rules.Count == 0
             ? job.BaseRef
             : await CurrentBaseAsync(job, scope, ct).ConfigureAwait(false);
+
+        // The organisation's before-build checks come first, and apply whether or not
+        // the pull request would be built: a failed one is what keeps it from being
+        // merged. The after-build ones are read as the build's check is completed.
+        if (rules.Count > 0
+            && await ruleService.FindViolationAsync(
+                rules, job.InstallationId, job.RepositoryFullName, baseRef,
+                await DefaultBranchForRulesAsync(job, rules, scope, ct).ConfigureAwait(false),
+                job.HeadSha, job.HeadRef, ct).ConfigureAwait(false) is { } violation)
+        {
+            return new NotBuilt(GitHubCheckConclusion.Failure, violation.Title, violation.Summary);
+        }
+
         if (!policy.Builds(baseRef, job.DefaultBranch))
         {
             var which = policy.Branches == Domain.ValueObjects.PullRequestBuildBranches.DefaultBranch
@@ -640,6 +658,29 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
                 + "workflows or documentation. The extensions are the same as on the branch it goes into, so it was not built.");
         }
         return null;
+    }
+
+    /// <summary>
+    /// The repository's default branch, for rules that name it rather than a branch: the
+    /// delivery's, or GitHub's when the delivery did not say. Empty when neither can, and
+    /// then those rules do not apply.
+    /// </summary>
+    private async Task<string> DefaultBranchForRulesAsync(
+        GitHubPullRequestJob job, IReadOnlyList<PullRequestRuleInput> rules, AsyncServiceScope scope, CancellationToken ct)
+    {
+        if (job.DefaultBranch.Length > 0 || rules.All(r => r.BaseBranch is not null)) return job.DefaultBranch;
+        if (job.RepositoryFullName.Split('/') is not [var owner, var repo]) return string.Empty;
+        try
+        {
+            var github = scope.ServiceProvider.GetRequiredService<GitHubAppClient>();
+            var token = await github.GetInstallationTokenAsync(job.InstallationId, ct).ConfigureAwait(false);
+            return (await github.GetMergeMethodsAsync(token, owner, repo, ct).ConfigureAwait(false)).DefaultBranch;
+        }
+        catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException)
+        {
+            _logger.LogWarning(ex, "Could not read the default branch of {Job}; checks on the default branch are skipped.", Describe(job));
+            return string.Empty;
+        }
     }
 
     /// <summary>

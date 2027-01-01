@@ -1488,6 +1488,68 @@ dozens of repositories, or pull requests into `test` nobody needs a check on.
   another choice is saved. If the list leaves out the default branch, the workbench's own
   pull requests get a neutral check and are not auto-merged.
 
+### Pull request checks (#1961)
+
+Named user: an organisation admin whose developers sometimes branch off `test` by mistake,
+then squash-merge that branch into `main` and take everything waiting on `test` with it.
+GitHub has no rule for "this branch was cut from test", so the workbench checks it and
+fails its own `AL Workbench / Build` check, which a ruleset can require.
+
+- **Rules are rows** (`pull_request_rules`: kind, base branch, other branch, enabled), edited
+  on Administration -> Repositories, "Pull request checks", and saved with the page. Each
+  can be switched off without being removed. The kind (`PullRequestRuleKind`, stored by name)
+  is what leaves room for more checks; there are three:
+  - `NoCommitsFromBranch`, before the build: "Block pull requests into `main` that contain
+    commits from `test`" (below).
+  - `NoCompilerWarnings`, after the build: a build with no errors but compiler warnings in
+    the repository under review fails, "N compiler warnings", with the warnings annotated as
+    before. Every warning in the repository counts, not only those in changed files, so a
+    repository has to be clean before the rule is turned on. Pull requests only; other
+    builds are unchanged.
+  - `NotNewerThanProduction`, after the build: the Business Central version the build
+    compiled against (`oe_project_builds.bc_version`, Major.Minor) must not be newer than the
+    one the solution is measured against on the Repositories list (production, else a
+    sandbox, else the version set by hand on an on-premises solution), so what merges can be
+    installed there. A solution with none passes. Build versions are raised by the pipelines
+    and object IDs by the compiler, so neither is a rule (Mads, 2027-01-01).
+
+  After-build rules run as the build's check is completed (`GitHubCheckRunService.CompleteAsync`),
+  only on a pull request build that passed, so they never apply to a pull request the
+  branch policy or "no extension changes" leaves unbuilt; they read the pull request's current base from
+  GitHub, and a failed one turns the conclusion to `failure`, which the workbench's own
+  auto-merge also reads. The base is either a named branch or each repository's default branch (a
+  null `base_branch`, the choice offered first), read from the delivery or, when it does not
+  say, from GitHub. Every repository a solution tracks gets the organisation's rules; a
+  repository without one of the named branches passes.
+- **Before anything else.** The before-build rules run first in the routing, before the branch policy and
+  the file list, on the base read from GitHub as it is now, and whether or not the pull
+  request would be built. A failed rule completes each solution's check as `failure`, titled
+  "Contains commits from test", lists the offending commits (ten, newest first) and the git
+  commands to rebuild the branch from the base, and queues no build. Pushing to the branch
+  or retargeting it runs the check again. A new commit on `test` after the pull request was
+  opened is not noticed until the next push.
+- **What "commits from test" means** (`PullRequestRuleService`). The commits on the head
+  that the base lacks (`compare/main...head`), intersected with the first-parent line of
+  `test` back to where it meets `main` (both branches resolved to commits first, then compared,
+  so a push in between cannot move either side while the pages are read). That
+  line is `test`'s own history: direct commits, pushes, and the merge commits that brought
+  work in (including the `refresh-test` merges of `main`), so a branch cut from `test`, or
+  one with `test` merged into it, always carries at least one. A feature branch that was
+  itself merged into `test` with a merge commit sits off that line, so the usual "merge the
+  feature into test, then into main" flow passes. Two cases cannot be told apart and fail:
+  a feature branch fast-forwarded into `test`, and a deliberate `test` -> `main` pull
+  request; an organisation that promotes `test` wholesale should not add this rule.
+- **Errs towards passing.** Each comparison reads at most 1,000 commits, from the newest
+  end: squash merges mean `test`'s own commits never reach `main`, so `main...test` only
+  grows, and GitHub lists it oldest first. A branch cut from `test` carries `test`'s tip at
+  that time, which is among the newest; one cut from further back than that is missed. A comparison GitHub
+  refuses or cannot answer passes the rule and is logged: the rule guards against a
+  mistake, and a GitHub outage must not stop every build. The rules need no GitHub
+  permission beyond the contents read the app already has.
+- **The same check without the workbench.** A standalone GitHub Actions workflow doing the
+  same intersection with `git rev-list --first-parent` was handed over alongside; it is not
+  seeded as a repository standard, since the workbench check covers tracked repositories.
+
 ### The Repositories list (#1719)
 
 Named user: a lead developer keeping the customers' repositories current, who wants to see

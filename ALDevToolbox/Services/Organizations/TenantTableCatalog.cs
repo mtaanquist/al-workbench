@@ -56,6 +56,9 @@ internal static class TenantTableCatalog
         "organization_files",
         "github_repository_standard_files",
         "organization_email_domains",
+        // The checks run on pull requests before they are built. Admin-entered
+        // settings; its only parent is organizations.
+        "pull_request_rules",
         "runtime_template_included_files",
         "teams",
         "team_members",
