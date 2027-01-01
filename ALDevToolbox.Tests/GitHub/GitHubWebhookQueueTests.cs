@@ -211,6 +211,70 @@ public sealed class GitHubWebhookQueueTests
     }
 
     [Fact]
+    public void Asking_for_a_build_again_stops_the_build_running_for_the_same_commit()
+    {
+        // Being asked again is how a person says the running build is stuck, so unlike
+        // a second delivery for the same head it does stop it.
+        var queue = new GitHubWebhookQueue();
+        var job = Job("aaa");
+        queue.TryEnqueuePullRequest(job).Should().BeTrue();
+        queue.Reader.TryRead(out _);
+        using var running = new CancellationTokenSource();
+        queue.BeginBuild(job.Key, running);
+
+        queue.TryEnqueueRebuild(job).Should().BeTrue();
+
+        running.IsCancellationRequested.Should().BeTrue();
+        queue.Reader.TryRead(out var queued).Should().BeTrue();
+        queued.Should().Be(job);
+        queue.IsLatest(job.Key, "aaa").Should().BeTrue("the commit asked for again is still the newest head");
+    }
+
+    [Fact]
+    public void A_build_asked_for_again_that_finds_the_queue_full_stops_nothing()
+    {
+        var queue = new GitHubWebhookQueue();
+        for (var i = 0; i < GitHubWebhookQueue.Capacity; i++) queue.TryEnqueue(Job("fill", number: 1000 + i));
+        var job = Job("aaa");
+        using var running = new CancellationTokenSource();
+        queue.BeginBuild(job.Key, running);
+
+        queue.TryEnqueueRebuild(job).Should().BeFalse();
+
+        running.IsCancellationRequested.Should().BeFalse("nothing replaces the running build");
+    }
+
+    [Fact]
+    public void Stopping_one_release_leaves_the_other_build_of_the_pull_request_running()
+    {
+        // Two solutions build the same pull request; only the stuck one is stopped.
+        var queue = new GitHubWebhookQueue();
+        var job = Job("aaa");
+        using var stuck = new CancellationTokenSource();
+        using var healthy = new CancellationTokenSource();
+        queue.BeginBuild(job.Key, stuck, releaseId: 1);
+        queue.BeginBuild(job.Key, healthy, releaseId: 2);
+
+        queue.CancelBuild(1).Should().BeTrue();
+
+        stuck.IsCancellationRequested.Should().BeTrue();
+        healthy.IsCancellationRequested.Should().BeFalse();
+    }
+
+    [Fact]
+    public void A_release_whose_build_ended_is_not_stopped()
+    {
+        var queue = new GitHubWebhookQueue();
+        var job = Job("aaa");
+        using var build = new CancellationTokenSource();
+        queue.BeginBuild(job.Key, build, releaseId: 1);
+        queue.EndBuild(job.Key, build, "aaa", releaseId: 1);
+
+        queue.CancelBuild(1).Should().BeFalse();
+        build.IsCancellationRequested.Should().BeFalse();
+    }
+
+    [Fact]
     public void An_unknown_key_is_treated_as_current()
     {
         // A restart drops the bookkeeping. Refusing to build a job we have no

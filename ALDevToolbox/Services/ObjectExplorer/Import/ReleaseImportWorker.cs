@@ -240,7 +240,7 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
         // Linked, not replacing: shutdown still cancels the build, and so now does
         // a newer head for the same pull request.
         using var superseded = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        webhookQueue.BeginBuild(key, superseded);
+        webhookQueue.BeginBuild(key, superseded, job.ReleaseId);
         var buildCt = superseded.Token;
         try
         {
@@ -258,6 +258,13 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 // Nothing is said on GitHub: the newer job owns its own check run,
                 // and this stale head's run is completed by whichever build the
                 // reviewer is actually waiting on.
+                return;
+            }
+
+            // Asked for again while it waited (a Re-run on GitHub, or "Build again"), or
+            // closed as stuck: the newer build or the sweep owns the check run now.
+            if (await StepAsideAsync(job, source, buildService, importer, checks, whenStopped: false).ConfigureAwait(false))
+            {
                 return;
             }
 
@@ -307,6 +314,14 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                     await buildService.MarkBuildReadyAsync(job.ReleaseId, outcome.BcVersion, ct).ConfigureAwait(false);
                     await buildService.RecordLicenceCheckAsync(job.ReleaseId, ct).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException) when (superseded.IsCancellationRequested && !ct.IsCancellationRequested
+                                                       && webhookQueue.IsLatest(key, source.HeadSha))
+            {
+                // Stopped with its commit still the newest: somebody asked for the pull
+                // request to be built again, or the build ran far past its time.
+                await StepAsideAsync(job, source, buildService, importer, checks, whenStopped: true).ConfigureAwait(false);
+                return;
             }
             catch (OperationCanceledException) when (superseded.IsCancellationRequested && !ct.IsCancellationRequested)
             {
@@ -358,8 +373,51 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
         }
         finally
         {
-            webhookQueue.EndBuild(key, superseded, source.HeadSha);
+            webhookQueue.EndBuild(key, superseded, source.HeadSha, job.ReleaseId);
         }
+    }
+
+    /// <summary>What a pull-request build replaced by a newer build of the same commit says, on the build and on its check run.</summary>
+    internal const string ReplacedMessage = "Replaced by a new build of the same commit, which somebody asked for.";
+
+    /// <summary>
+    /// Ends a pull-request build that should not run on, or answers false when it
+    /// should. One that something else already closed (the restart clean-up, or the
+    /// sweep that stops builds running far past their time) is left as that left it,
+    /// check run included. One a newer build of the same commit replaced is failed as
+    /// replaced and its check run closed as neutral, so it does not spin beside the new
+    /// one. <paramref name="whenStopped"/> says the build's run was stopped, in which
+    /// case it is ended as replaced even when the newer build has no row yet.
+    /// </summary>
+    private async Task<bool> StepAsideAsync(
+        ReleaseImportJob job,
+        ReleaseImportSource.PullRequestBuild source,
+        ProjectBuildService buildService,
+        ReleaseImportService importer,
+        GitHub.GitHubCheckRunService checks,
+        bool whenStopped)
+    {
+        // Not cancellable: whatever stopped the build, its row and check must still be settled.
+        var standing = await buildService.GetPullRequestBuildStandingAsync(job.ReleaseId, CancellationToken.None).ConfigureAwait(false);
+        if (standing is null) return false;
+        if (standing.Closed)
+        {
+            _logger.LogInformation(
+                "Pull-request build for release {ReleaseId} was closed while it waited or ran; not building it.", job.ReleaseId);
+            return true;
+        }
+        if (!standing.Replaced && !whenStopped) return false;
+
+        _logger.LogInformation("Pull-request build for release {ReleaseId} was replaced by a new build of the same commit.", job.ReleaseId);
+        await importer.MarkFailedAsync(job.ReleaseId, ReplacedMessage, CancellationToken.None).ConfigureAwait(false);
+        await buildService.MarkBuildFailedAsync(job.ReleaseId, ReplacedMessage, CancellationToken.None).ConfigureAwait(false);
+        if (standing.CheckRunId is long checkRunId)
+        {
+            await checks.AbandonAsync(
+                source.InstallationId, source.RepositoryFullName, checkRunId, ReplacedMessage, CancellationToken.None,
+                title: "Replaced by a new build").ConfigureAwait(false);
+        }
+        return true;
     }
 
     protected override async Task RunJobAsync(ReleaseImportJob job, CancellationToken ct)

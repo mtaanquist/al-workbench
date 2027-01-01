@@ -207,6 +207,103 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
             .Which.ForkAuthor.Should().BeNull("a branch of the repository is not anybody's fork");
     }
 
+    // --- Re-run on GitHub ----------------------------------------------------------
+
+    private const string RerunSha = "abc1234abc1234abc1234abc1234abc1234abc12";
+
+    private static GitHubRerunRequestJob RerunJob(long appId = 123456) => new(
+        ConnectedInstallation, "cronus-dk/customer-app", "https://github.com/cronus-dk/customer-app.git",
+        "delivery-rerun", appId, RerunSha, [7]);
+
+    /// <summary>Pull request 7 as GitHub's REST API answers it, with its head at <paramref name="headSha"/>.</summary>
+    private static string PullRequestJson(string headSha = RerunSha, string state = "open") => $$"""
+        {
+          "number": 7,
+          "state": "{{state}}",
+          "updated_at": "2026-10-07T09:00:00Z",
+          "user": { "login": "erik" },
+          "author_association": "MEMBER",
+          "head": { "sha": "{{headSha}}", "ref": "feature/vat", "repo": { "full_name": "cronus-dk/customer-app", "owner": { "login": "cronus-dk" } } },
+          "base": {
+            "ref": "main",
+            "repo": { "full_name": "cronus-dk/customer-app", "clone_url": "https://github.com/cronus-dk/customer-app.git", "default_branch": "main" }
+          }
+        }
+        """;
+
+    [Fact]
+    public async Task A_re_run_pressed_on_GitHub_builds_the_pull_request_again()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiAnswering(HttpStatusCode.NoContent)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/pulls/7", HttpStatusCode.OK, PullRequestJson());
+        var builds = new ProjectBuildQueue();
+        var queue = new GitHubWebhookQueue();
+        var key = NewJob().Key;
+        using var stuck = new CancellationTokenSource();
+        queue.Announce(key, RerunSha);
+        queue.BeginBuild(key, stuck);
+
+        await NewWorker(queue: queue, api: api, builds: builds).RunOneAsync(RerunJob(), CancellationToken.None);
+
+        stuck.IsCancellationRequested.Should().BeTrue("the build still running for this commit is the one that got stuck");
+        api.Calls.Should().Contain(c => c.EndsWith("/check-runs"), "the pull request gets a fresh check");
+        builds.Reader.TryRead(out var queued).Should().BeTrue();
+        queued!.Source.Should().BeOfType<ReleaseImportSource.PullRequestBuild>()
+            .Which.HeadSha.Should().Be(RerunSha);
+    }
+
+    [Fact]
+    public async Task A_re_run_on_a_commit_the_pull_request_has_moved_past_builds_nothing()
+    {
+        // The newer commit has its own check; building the old one would answer a question nobody is asking.
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiAnswering(HttpStatusCode.NoContent)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/pulls/7", HttpStatusCode.OK,
+                PullRequestJson(headSha: "def5678def5678def5678def5678def5678def56"));
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(api: api, builds: builds).RunOneAsync(RerunJob(), CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeFalse();
+        api.Calls.Should().NotContain(c => c.EndsWith("/check-runs"));
+    }
+
+    [Fact]
+    public async Task A_re_run_of_another_apps_check_is_ignored()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiAnswering(HttpStatusCode.NoContent)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/pulls/7", HttpStatusCode.OK, PullRequestJson());
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(api: api, builds: builds).RunOneAsync(RerunJob(appId: 999), CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeFalse();
+        api.Calls.Should().NotContain(c => c.Contains("/pulls/7"), "nothing is read for a check that is not ours");
+    }
+
+    [Fact]
+    public async Task A_re_run_on_a_closed_pull_request_builds_nothing()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiAnswering(HttpStatusCode.NoContent)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/pulls/7", HttpStatusCode.OK, PullRequestJson(state: "closed"));
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(api: api, builds: builds).RunOneAsync(RerunJob(), CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeFalse();
+    }
+
     // --- Pull requests that are not built --------------------------------------
 
     [Fact]
@@ -1236,6 +1333,8 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         IOrganizationContext? orgContext = null)
     {
         var services = new ServiceCollection();
+        var webhookQueue = queue ?? new GitHubWebhookQueue();
+        services.AddSingleton(webhookQueue);
         // Off-request by default, as in production: the worker asks each organisation
         // under its own ambient scope. The fixture's context is pinned to one org and
         // would answer for every org the walk visits (#1441).
@@ -1291,7 +1390,7 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
 
         var provider = services.BuildServiceProvider();
         return new GitHubPullRequestBuildWorker(
-            queue ?? new GitHubWebhookQueue(), provider,
+            webhookQueue, provider,
             maintenance ?? new MaintenanceModeState(),
             NullLogger<GitHubPullRequestBuildWorker>.Instance,
             new ALDevToolbox.Services.Workers.WorkerHeartbeatRegistry(TimeProvider.System));

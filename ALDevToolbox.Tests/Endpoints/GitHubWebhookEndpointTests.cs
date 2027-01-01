@@ -316,6 +316,80 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
         job.IsOpened.Should().BeFalse("moving a pull request does not open one");
     }
 
+    // --- Re-run on GitHub -------------------------------------------------------
+
+    private const string RerunSha = "2222222222222222222222222222222222222222";
+
+    private static string RerunPayload(string eventName = "check_run", string action = "rerequested", string pulls = "[{ \"number\": 7 }, { \"number\": 9 }]") => $$"""
+        {
+          "action": "{{action}}",
+          "{{eventName}}": {
+            "id": 555,
+            "name": "AL Workbench / Build",
+            "head_sha": "{{RerunSha}}",
+            "app": { "id": 123456, "slug": "al-workbench" },
+            "pull_requests": {{pulls}}
+          },
+          "installation": { "id": 42 },
+          "repository": {
+            "full_name": "cronus-dk/customer-app",
+            "clone_url": "https://github.com/cronus-dk/customer-app.git",
+            "default_branch": "main"
+          }
+        }
+        """;
+
+    [Theory]
+    [InlineData("check_run")]
+    [InlineData("check_suite")]
+    public async Task A_re_run_pressed_on_GitHub_is_queued_with_its_commit_and_pull_requests(string eventName)
+    {
+        await StoreSecretAsync();
+        using var client = _factory.CreateClient();
+
+        using var response = await client.SendAsync(Delivery(RerunPayload(eventName), Secret, eventName));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var queue = _factory.Services.GetRequiredService<GitHubWebhookQueue>();
+        queue.Reader.TryRead(out var read).Should().BeTrue();
+        var job = read.Should().BeOfType<GitHubRerunRequestJob>().Subject;
+        job.InstallationId.Should().Be(42);
+        job.RepositoryFullName.Should().Be("cronus-dk/customer-app");
+        job.AppId.Should().Be(123456, "the worker acts only on its own App's checks");
+        job.HeadSha.Should().Be(RerunSha);
+        job.PullRequestNumbers.Should().Equal(7, 9);
+    }
+
+    [Theory]
+    [InlineData("check_run", "created")]
+    [InlineData("check_run", "completed")]
+    [InlineData("check_suite", "completed")]
+    [InlineData("check_suite", "requested")]
+    public async Task A_check_event_that_is_not_a_re_run_is_answered_and_dropped(string eventName, string action)
+    {
+        // Subscribing to check events brings every app's runs on the repository, not only ours.
+        await StoreSecretAsync();
+        using var client = _factory.CreateClient();
+
+        using var response = await client.SendAsync(Delivery(RerunPayload(eventName, action), Secret, eventName));
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _factory.Services.GetRequiredService<GitHubWebhookQueue>().Reader.TryRead(out _).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_re_run_on_no_pull_request_is_answered_and_dropped()
+    {
+        // GitHub lists only pull requests whose branch is in the repository itself.
+        await StoreSecretAsync();
+        using var client = _factory.CreateClient();
+
+        using var response = await client.SendAsync(Delivery(RerunPayload(pulls: "[]"), Secret, "check_run"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _factory.Services.GetRequiredService<GitHubWebhookQueue>().Reader.TryRead(out _).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_pull_request_whose_title_was_edited_is_not_queued()
     {

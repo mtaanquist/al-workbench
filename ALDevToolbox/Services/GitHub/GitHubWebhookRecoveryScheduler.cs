@@ -27,6 +27,12 @@ namespace ALDevToolbox.Services.GitHub;
 /// request for good. The first pass after startup fails them and completes their
 /// check runs as neutral.</para>
 ///
+/// <para><strong>Pull-request builds stuck past their time are closed.</strong> Every
+/// pass fails a pull-request build building for longer than
+/// <see cref="StuckBuildingAfter"/> or waiting for longer than
+/// <see cref="StuckWaitingAfter"/>, completes its check run as neutral and stops its run,
+/// so a hang no longer holds a required check until somebody pushes again.</para>
+///
 /// <para>The delivery log belongs to the App, not to any organisation, so the resend
 /// half reads no tenant data at all. The orphan half walks <c>organizations</c> (no
 /// tenant filter) and works inside each organisation's
@@ -61,7 +67,25 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
 
     /// <summary>What the build and its check run say when a restart cut a pull-request build short.</summary>
     internal const string RestartedMessage =
-        "The workbench restarted before this build finished. Push to the pull request again to rebuild it.";
+        "The workbench restarted before this build finished. " + BuildAgainHint;
+
+    /// <summary>How long a pull-request build may run before it counts as stuck and is stopped.</summary>
+    internal static readonly TimeSpan StuckBuildingAfter = TimeSpan.FromHours(3);
+
+    /// <summary>How long a pull-request build may wait for a free build slot before it counts as lost and is given up.</summary>
+    internal static readonly TimeSpan StuckWaitingAfter = TimeSpan.FromHours(12);
+
+    /// <summary>What a pull-request build stopped for running past <see cref="StuckBuildingAfter"/> says.</summary>
+    internal const string StuckBuildingMessage =
+        "The build ran for more than 3 hours and was stopped. " + BuildAgainHint;
+
+    /// <summary>What a pull-request build given up for waiting past <see cref="StuckWaitingAfter"/> says.</summary>
+    internal const string StuckWaitingMessage =
+        "The build waited more than 12 hours to start and was given up. " + BuildAgainHint;
+
+    /// <summary>How to get a build closed by this scheduler going again, said on the build and on its check run.</summary>
+    private const string BuildAgainHint =
+        "To build it again, press Re-run on this check, or use Build a pull request again on the Repositories list in AL Workbench.";
 
     private readonly IServiceProvider _services;
     private readonly GitHubWebhookQueue _queue;
@@ -140,6 +164,7 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
             await CloseOrphanedPullRequestBuildsAsync(ct).ConfigureAwait(false);
             _orphansClosed = true;
         }
+        await CloseStuckPullRequestBuildsAsync(ct).ConfigureAwait(false);
         await RedeliverFailedAsync(ct).ConfigureAwait(false);
     }
 
@@ -574,7 +599,42 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
     /// and completes its check run as neutral. Returns how many builds were closed.
     /// Internal so a test can drive it without the poll loop.
     /// </summary>
-    internal async Task<int> CloseOrphanedPullRequestBuildsAsync(CancellationToken ct)
+    internal Task<int> CloseOrphanedPullRequestBuildsAsync(CancellationToken ct) =>
+        CloseInEveryOrganizationAsync(
+            b => b.StartedAt < _startedAt,
+            _ => (RestartedMessage, "The build was interrupted"),
+            "interrupted",
+            ct);
+
+    /// <summary>
+    /// Fails every pull-request build that has been building longer than
+    /// <see cref="StuckBuildingAfter"/> or waiting longer than
+    /// <see cref="StuckWaitingAfter"/>, completes its check run as neutral, and stops its
+    /// run if this process is running it. A hang used to leave the check spinning on the
+    /// pull request until somebody pushed again or the workbench restarted, and a
+    /// required check then blocked the merge. Returns how many builds were closed.
+    /// Internal so a test can drive it without the poll loop.
+    /// </summary>
+    internal Task<int> CloseStuckPullRequestBuildsAsync(CancellationToken ct)
+    {
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var buildingSince = now - StuckBuildingAfter;
+        var waitingSince = now - StuckWaitingAfter;
+        return CloseInEveryOrganizationAsync(
+            b => (b.Status == ProjectBuildStatus.Building && (b.BuildingStartedAt ?? b.StartedAt) < buildingSince)
+                 || (b.Status == ProjectBuildStatus.Queued && b.StartedAt < waitingSince),
+            b => b.Status == ProjectBuildStatus.Building
+                ? (StuckBuildingMessage, "The build took too long")
+                : (StuckWaitingMessage, "The build never started"),
+            "stuck",
+            ct);
+    }
+
+    private async Task<int> CloseInEveryOrganizationAsync(
+        System.Linq.Expressions.Expression<Func<OeProjectBuild, bool>> which,
+        Func<OeProjectBuild, (string Message, string Title)> say,
+        string what,
+        CancellationToken ct)
     {
         var orgs = await SweptOrganizations.ListAsync(_services, ct).ConfigureAwait(false);
 
@@ -587,7 +647,7 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
                 using var ambient = AmbientOrganizationScope.Enter(
                     AmbientOrganizationScope.OrganizationIdentity.ForOrganization(orgId, isSystem));
                 await using var scope = _services.CreateAsyncScope();
-                closed += await CloseOrphansInCurrentOrganizationAsync(scope.ServiceProvider, ct).ConfigureAwait(false);
+                closed += await CloseInCurrentOrganizationAsync(scope.ServiceProvider, which, say, what, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -595,44 +655,57 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Could not close interrupted pull-request builds for organisation {OrgId}.", orgId);
+                _logger.LogError(ex, "Could not close {What} pull-request builds for organisation {OrgId}.", what, orgId);
             }
         }
         return closed;
     }
 
-    private async Task<int> CloseOrphansInCurrentOrganizationAsync(IServiceProvider services, CancellationToken ct)
+    private async Task<int> CloseInCurrentOrganizationAsync(
+        IServiceProvider services,
+        System.Linq.Expressions.Expression<Func<OeProjectBuild, bool>> which,
+        Func<OeProjectBuild, (string Message, string Title)> say,
+        string what,
+        CancellationToken ct)
     {
         var db = services.GetRequiredService<AppDbContext>();
-        var orphans = await db.OeProjectBuilds
+        var builds = await db.OeProjectBuilds
             .Where(b => b.Trigger == ProjectBuildTrigger.PullRequest
-                        && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building)
-                        && b.StartedAt < _startedAt)
+                        && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
+            .Where(which)
             .ToListAsync(ct).ConfigureAwait(false);
-        if (orphans.Count == 0) return 0;
+        if (builds.Count == 0) return 0;
 
         var now = _clock.GetUtcNow().UtcDateTime;
-        foreach (var build in orphans)
+        var said = builds.ToDictionary(b => b.Id, say);
+        foreach (var build in builds)
         {
             build.Status = ProjectBuildStatus.Failed;
-            build.FailureMessage = RestartedMessage;
+            build.FailureMessage = said[build.Id].Message;
             build.FinishedAt = now;
         }
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         _logger.LogWarning(
-            "Closed {Count} pull-request build(s) a restart interrupted in organisation {OrgId}.",
-            orphans.Count, orphans[0].OrganizationId);
+            "Closed {Count} {What} pull-request build(s) in organisation {OrgId}.",
+            builds.Count, what, builds[0].OrganizationId);
 
-        var withRuns = orphans.Where(b => b.CheckRunId is not null).ToList();
-        if (withRuns.Count == 0) return orphans.Count;
+        // Closed first, stopped second: the run, once stopped, finds its build already
+        // closed and leaves the row and the check run as this left them.
+        foreach (var build in builds)
+        {
+            if (build.ReleaseId is int releaseId) _queue.CancelBuild(releaseId);
+        }
+
+        var withRuns = builds.Where(b => b.CheckRunId is not null).ToList();
+        if (withRuns.Count == 0) return builds.Count;
 
         var status = await services.GetRequiredService<GitHubConnectionService>().GetStatusAsync(ct).ConfigureAwait(false);
         if (status.InstallationId is not long installationId)
         {
             _logger.LogInformation(
                 "Left {Count} check run(s) open: organisation {OrgId} no longer has GitHub connected.",
-                withRuns.Count, orphans[0].OrganizationId);
-            return orphans.Count;
+                withRuns.Count, builds[0].OrganizationId);
+            return builds.Count;
         }
 
         var projectIds = withRuns.Select(b => b.ProjectId).Distinct().ToList();
@@ -653,13 +726,13 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
             if (DependencyDriftService.ToFullName(url) is not { } fullName)
             {
                 _logger.LogInformation(
-                    "Left the check run of interrupted build {BuildId} open: its repository is not known.", build.Id);
+                    "Left the check run of {What} build {BuildId} open: its repository is not known.", what, build.Id);
                 continue;
             }
-            await checks.AbandonAsync(
-                installationId, fullName, build.CheckRunId!.Value, RestartedMessage, ct,
-                title: "The build was interrupted").ConfigureAwait(false);
+            var (message, title) = said[build.Id];
+            await checks.AbandonAsync(installationId, fullName, build.CheckRunId!.Value, message, ct, title: title)
+                .ConfigureAwait(false);
         }
-        return orphans.Count;
+        return builds.Count;
     }
 }

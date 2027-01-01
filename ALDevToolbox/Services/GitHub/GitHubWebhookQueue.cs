@@ -5,10 +5,12 @@ namespace ALDevToolbox.Services.GitHub;
 
 /// <summary>
 /// One verified delivery the worker has to act on, as <c>POST /github/webhook</c>
-/// read it off GitHub's payload. Three kinds: a pull-request head to compile
+/// read it off GitHub's payload: a pull-request head to compile
 /// (<see cref="GitHubPullRequestJob"/>), a branch that moved
-/// (<see cref="GitHubPushJob"/>), and a pull request that merged
-/// (<see cref="GitHubMergedPullRequestJob"/>).
+/// (<see cref="GitHubPushJob"/>), a pull request that merged
+/// (<see cref="GitHubMergedPullRequestJob"/>) or closed
+/// (<see cref="GitHubClosedPullRequestJob"/>), and a check somebody asked to run
+/// again (<see cref="GitHubRerunRequestJob"/>).
 ///
 /// <para>Everything here is what GitHub said, not what the workbench believes: the
 /// endpoint never touches the database, so a delivery whose signature checked out
@@ -148,6 +150,26 @@ public sealed record GitHubClosedPullRequestJob(
     : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId);
 
 /// <summary>
+/// Somebody pressed Re-run on one of the workbench's own check runs on GitHub:
+/// <c>check_run</c> or <c>check_suite</c> with action <c>rerequested</c>. It carries
+/// the commit the check was about and the pull requests GitHub listed for it; the
+/// worker reads each pull request again and builds it when that commit is still its
+/// head. GitHub lists only pull requests whose branch is in the repository itself, so
+/// a Re-run on a member's fork asks for nothing; "Build again" on the Repositories
+/// list covers those. <see cref="AppId"/> is the App the check belongs to, which the
+/// worker compares with this deployment's own before acting.
+/// </summary>
+public sealed record GitHubRerunRequestJob(
+    long InstallationId,
+    string RepositoryFullName,
+    string CloneUrl,
+    string DeliveryId,
+    long AppId,
+    string HeadSha,
+    IReadOnlyList<int> PullRequestNumbers)
+    : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId);
+
+/// <summary>
 /// The hand-off from the webhook endpoint to
 /// <see cref="GitHubPullRequestBuildWorker"/>, plus the supersession bookkeeping
 /// that keeps a pull request to one build at a time. Push and merged-pull-request
@@ -181,6 +203,9 @@ public sealed class GitHubWebhookQueue : JobQueue<GitHubWebhookJob>
     // pull request side by side, and a newer head supersedes all of them (#1264).
     private readonly Lock _runningGate = new();
     private readonly Dictionary<string, HashSet<CancellationTokenSource>> _running = new(StringComparer.Ordinal);
+    // The same builds by release, so one that ran far past its time can be stopped on
+    // its own without touching the other solutions' builds of that pull request.
+    private readonly Dictionary<int, CancellationTokenSource> _byRelease = new();
     private readonly TimeProvider _clock;
 
     /// <summary>How many deliveries the queue holds before the endpoint refuses more.</summary>
@@ -256,6 +281,41 @@ public sealed class GitHubWebhookQueue : JobQueue<GitHubWebhookJob>
         }
         if (record.Moved) CancelRunning(job.Key);
         return true;
+    }
+
+    /// <summary>
+    /// Queues a pull-request <paramref name="job"/> somebody asked to build again, and
+    /// stops every build still running for that pull request, as one step. False, with
+    /// nothing changed, when the queue is full.
+    ///
+    /// <para>Unlike <see cref="TryEnqueuePullRequest"/>, the running builds are stopped
+    /// even when the head has not moved: being asked again is how a person says the one
+    /// running is stuck. A build of the same commit still waiting for a worker is left
+    /// here and steps aside when it starts, because a newer build of its commit exists.</para>
+    /// </summary>
+    public bool TryEnqueueRebuild(GitHubPullRequestJob job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        var record = Record(job.Key, job.HeadSha, job.UpdatedAt);
+        if (!TryWrite(job))
+        {
+            Restore(job.Key, record);
+            return false;
+        }
+        if (record.IsNewest) CancelRunning(job.Key);
+        return true;
+    }
+
+    /// <summary>
+    /// The same as <see cref="TryEnqueueRebuild"/> for a build the worker runs at once
+    /// rather than queues: records the head and stops the builds running for the pull
+    /// request. Returns whether <paramref name="headSha"/> is the newest head.
+    /// </summary>
+    public bool AnnounceRebuild(string key, string headSha, DateTimeOffset? updatedAt)
+    {
+        var record = Record(key, headSha, updatedAt);
+        if (record.IsNewest) CancelRunning(key);
+        return record.IsNewest;
     }
 
     /// <summary>
@@ -339,13 +399,32 @@ public sealed class GitHubWebhookQueue : JobQueue<GitHubWebhookJob>
     /// The caller disposes the source and calls <see cref="EndBuild"/> when the
     /// build ends.
     /// </summary>
-    public void BeginBuild(string key, CancellationTokenSource cts)
+    public void BeginBuild(string key, CancellationTokenSource cts, int? releaseId = null)
     {
         lock (_runningGate)
         {
             if (!_running.TryGetValue(key, out var set)) _running[key] = set = [];
             set.Add(cts);
+            if (releaseId is { } id) _byRelease[id] = cts;
         }
+    }
+
+    /// <summary>
+    /// Stops the one build of release <paramref name="releaseId"/> if it is running in
+    /// this process, leaving any other build of the same pull request alone. Answers
+    /// whether there was one to stop. Used when a build ran far past its time (see
+    /// <see cref="GitHubWebhookRecoveryScheduler"/>).
+    /// </summary>
+    public bool CancelBuild(int releaseId)
+    {
+        CancellationTokenSource? cts;
+        lock (_runningGate)
+        {
+            if (!_byRelease.TryGetValue(releaseId, out cts)) return false;
+        }
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { /* the build finished as we asked. */ }
+        return true;
     }
 
     private bool IsRunning(string key)
@@ -367,11 +446,12 @@ public sealed class GitHubWebhookQueue : JobQueue<GitHubWebhookJob>
     /// an older delivery resent after the newer build finished is still recognised
     /// as older (#1120); entries past that age are dropped here.</para>
     /// </summary>
-    public void EndBuild(string key, CancellationTokenSource cts, string? headSha = null)
+    public void EndBuild(string key, CancellationTokenSource cts, string? headSha = null, int? releaseId = null)
     {
         lock (_runningGate)
         {
             if (_running.TryGetValue(key, out var set) && set.Remove(cts) && set.Count == 0) _running.Remove(key);
+            if (releaseId is { } id && _byRelease.TryGetValue(id, out var registered) && registered == cts) _byRelease.Remove(id);
         }
         if (headSha is null) return;
         Settle(key, headSha);

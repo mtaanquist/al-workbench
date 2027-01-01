@@ -1430,6 +1430,31 @@ public sealed class ProjectBuildService
         await _db.SaveChangesAsync(ct);
     }
 
+    /// <summary>
+    /// Where pull-request build <paramref name="releaseId"/> stands before a worker runs
+    /// it, or after its run was stopped: whether something else already closed it (the
+    /// restart clean-up, or the sweep that stops builds running far past their time, see
+    /// <c>GitHubWebhookRecoveryScheduler</c>), and whether a newer build of the same
+    /// commit was asked for since (a Re-run on GitHub, or "Build again"). Null when
+    /// there is no such build.
+    /// </summary>
+    public async Task<PullRequestBuildStanding?> GetPullRequestBuildStandingAsync(int releaseId, CancellationToken ct = default)
+    {
+        var build = await _db.OeProjectBuilds.AsNoTracking()
+            .Where(b => b.ReleaseId == releaseId)
+            .Select(b => new { b.Id, b.ProjectId, b.Status, b.PullRequestNumber, b.HeadSha, b.CheckRunId })
+            .FirstOrDefaultAsync(ct);
+        if (build is null) return null;
+        var closed = build.Status is not (ProjectBuildStatus.Queued or ProjectBuildStatus.Building);
+        var replaced = !closed && await _db.OeProjectBuilds.AsNoTracking()
+            .AnyAsync(b => b.Id > build.Id
+                           && b.ProjectId == build.ProjectId
+                           && b.Trigger == ProjectBuildTrigger.PullRequest
+                           && b.PullRequestNumber == build.PullRequestNumber
+                           && b.HeadSha == build.HeadSha, ct);
+        return new PullRequestBuildStanding(closed, replaced, build.CheckRunId);
+    }
+
     // ── ProjectBuild provenance (repo commit set + changelog) ───────────────
 
     /// <summary>The newest N commits we record in the changelog before collapsing the tail into a summary note.</summary>
@@ -3568,3 +3593,8 @@ public sealed record ProjectBuildOutcome(
 
 /// <summary>One parsed changelog commit (short hash, author, committer date, subject).</summary>
 public sealed record ChangelogEntry(string ShortHash, string Author, DateTime? CommittedAt, string Subject, string? AuthorEmail = null);
+
+/// <summary>What <see cref="ProjectBuildService.GetPullRequestBuildStandingAsync"/> found.</summary>
+/// <param name="Closed">Something else already finished the build and answered its check run.</param>
+/// <param name="Replaced">A newer build of the same pull request and commit exists, which owns the pull request's check now.</param>
+public sealed record PullRequestBuildStanding(bool Closed, bool Replaced, long? CheckRunId);

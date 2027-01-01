@@ -43,6 +43,7 @@ public static class GitHubRegistration
         services.AddScoped<DependencyDriftService>();
         services.AddScoped<RepositoryListService>();
         services.AddScoped<RepositoryRenameService>();
+        services.AddScoped<PullRequestRebuildService>();
         services.AddScoped<RepositoryFilesService>();
         // The pull-request compile gate (#627): the check-run half is scoped
         // because it reads the build rows, the queue is a singleton because the

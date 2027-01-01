@@ -850,6 +850,45 @@ and it accepted work it should not have. What changed:
   in other repositories of this solution" without failing the run. Annotations are capped
   at 200 (four of GitHub's batches) and the summary says how many were left out.
 
+### Building a pull request again
+
+A pull-request build that hangs, or whose check run GitHub never took, used to leave the
+check spinning until somebody pushed again or the workbench restarted, and an
+organisation ruleset that requires `AL Workbench / Build` then blocked the merge. Three
+things now get it going again, all of them through the ordinary pull-request path:
+
+- **Re-run on GitHub.** The App receives `check_run` and `check_suite` with action
+  `rerequested` when somebody presses Re-run on one of its checks. The endpoint queues a
+  `GitHubRerunRequestJob` (the commit, the App id and the pull requests GitHub listed) and
+  answers every other check event with 204. The worker acts only on its own App's checks,
+  reads each pull request again (`GET /repos/{owner}/{repo}/pulls/{n}`, installation
+  token) and, when the commit the check was about is still its head, builds it at once.
+  A Re-run on an older commit builds nothing: the newest commit has its own check. GitHub
+  lists only pull requests whose branch is in the repository itself, so a Re-run on a
+  member's fork asks for nothing. **The App must subscribe to the "Check run" and "Check
+  suite" events** (App settings, Permissions and events); without them GitHub sends
+  nothing and Re-run stays a no-op.
+- **"Build a pull request again" on the Repositories list.** A row's menu lists the
+  repository's open pull requests (GitHub's first 50, newest first) with how each one's
+  newest build here went, and builds the one picked at its current head. Listing is for
+  anyone who can see the solution; building needs the same rights as a manual build.
+- **A stuck build is closed.** Every five minutes `GitHubWebhookRecoveryScheduler` fails a
+  pull-request build that has been building for more than three hours or waiting for
+  more than twelve, completes its check run as `neutral` saying how to build it again,
+  and stops the run if this process holds it. Three hours is well past a clone and a
+  compile at their own time-outs; twelve allows for a long queue of builds on a small
+  machine. Neither is a setting.
+
+A pull request read again goes through `GitHubPullRequestJobReader`, the reader the
+webhook delivery uses, so the fork and git-safety rules are the same, and then through
+the branch rule and "no extension changes" like any delivery. Asking again stops every
+build of that pull request still running even though the head has not moved (a second
+delivery for the same head does not). The stopped run, and a build of the same commit
+still waiting for a worker when it starts, find a newer build of their commit, are failed
+as replaced and close their own check runs as `neutral`, so nothing spins beside the new
+one. A run the stuck sweep closed finds its build already closed and leaves the row and
+the check as the sweep left them.
+
 ### Branch watching (#963)
 
 Named user: a consultant who merged two pull requests this morning and wants to know,
