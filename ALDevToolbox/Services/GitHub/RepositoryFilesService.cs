@@ -350,13 +350,21 @@ public sealed class RepositoryFilesService
             .Select(c => c.Repository)
             .OrderBy(r => r, StringComparer.Ordinal)
             .ToList();
-        if (due.Count == 0) return new AutomaticUpdatePullRequests(0, null);
+        if (due.Count == 0)
+        {
+            _logger.LogInformation(
+                "Automatic workspace files pull requests for solution {ProjectId}: none of its {RepoCount} GitHub repositories has files to update.",
+                projectId, keys.Count);
+            return new AutomaticUpdatePullRequests(0, null);
+        }
 
         var (token, readiness) = await _drift.ResolveWriteTokenAsync(userId, ct);
         if (token is null) return new AutomaticUpdatePullRequests(0, DependencyDriftService.AutomaticReadinessRefusal(readiness));
 
         _drift.UsePace(pace ?? new GitHubWritePace());
         var opened = 0;
+        var updated = 0;
+        var left = 0;
         string? blocked = null;
         var rateLimited = false;
         foreach (var repository in due)
@@ -367,6 +375,8 @@ public sealed class RepositoryFilesService
             if (result.PullRequest is not null)
             {
                 if (result.IsNewPullRequest) opened++;
+                else if (result.IsUpToDate) left++;
+                else updated++;
             }
             else if (result.IsRateLimited)
             {
@@ -382,11 +392,15 @@ public sealed class RepositoryFilesService
                 // what the solution shows, and the next night tries again.
                 blocked ??= $"{repository} — {result.Refusal}";
             }
+            else
+            {
+                left++;
+            }
         }
 
         _logger.LogInformation(
-            "Automatic workspace files pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories with files to update, {OpenedCount} pull requests opened.",
-            projectId, userId, due.Count, opened);
+            "Automatic workspace files pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories with files to update, {OpenedCount} pull requests opened, {UpdatedCount} open ones updated, {LeftCount} left alone because the same changes were already proposed (open or closed) or nothing was left to write.",
+            projectId, userId, due.Count, opened, updated, left);
         return new AutomaticUpdatePullRequests(opened, blocked, rateLimited);
     }
 

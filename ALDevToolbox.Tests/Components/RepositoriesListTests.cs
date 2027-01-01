@@ -47,6 +47,7 @@ public sealed class RepositoriesListTests : IDisposable
 
     private readonly TestDb _db = new();
     private readonly BunitContext _ctx = new();
+    private readonly BunitAuthorizationContext _auth;
 
     /// <summary>
     /// What the page logged. It swallows a failed load and a failed GitHub check
@@ -57,8 +58,8 @@ public sealed class RepositoriesListTests : IDisposable
 
     public RepositoriesListTests()
     {
-        var auth = _ctx.AddAuthorization();
-        auth.SetAuthorized("lead@cronus.example");
+        _auth = _ctx.AddAuthorization();
+        _auth.SetAuthorized("lead@cronus.example");
 
         _ctx.Services.AddSingleton<IOrganizationContext>(_db.OrgContext);
         _ctx.Services.AddDisplayTimeZone(_db);
@@ -335,6 +336,95 @@ public sealed class RepositoriesListTests : IDisposable
 
         cut.WaitForAssertion(() => PullRequestTitle(cut).Should().Be("1 open pull request"), WaitTimeout);
         _pageWarnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Only_editors_and_above_can_select_repositories_to_change_many_at_once()
+    {
+        // The bulk actions change solutions' settings and open pull requests across many
+        // repositories, so someone who only uses the generator does not get them.
+        await ReadyAsync();
+        await SeedAsync();
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+
+        var asUser = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(asUser);
+        asUser.FindAll("th.data-table__col-check").Should().BeEmpty();
+
+        _auth.SetRoles(HttpOrganizationContext.EditorRole);
+        var asEditor = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(asEditor);
+        asEditor.FindAll("th.data-table__col-check").Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Automatic_pull_requests_are_turned_on_for_the_selected_repositories_solutions()
+    {
+        // Repositories that came in through a migration have neither automatic box
+        // ticked; turning them on one solution tab at a time is the chore this saves.
+        await ReadyAsync();
+        await SeedAsync();
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+        _auth.SetRoles(HttpOrganizationContext.EditorRole);
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+        // Ticked until the bulk bar shows: a live refresh of the list can redraw the row
+        // between finding its box and ticking it.
+        cut.WaitForAssertion(() =>
+        {
+            if (cut.FindAll(".bulk-bar").Count == 0)
+            {
+                cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
+                    .QuerySelector("td.data-table__col-check input")!.Change(true);
+            }
+            cut.Find(".bulk-bar button:contains('Automatic pull requests')");
+        }, WaitTimeout);
+        // Not awaited: the click's handler waits for the dialog's answer.
+        var click = cut.Find(".bulk-bar button:contains('Automatic pull requests')").ClickAsync(new());
+        cut.WaitForAssertion(() => cut.Find("#repo-auto-files"), WaitTimeout);
+        cut.Find("#repo-auto-files").Change("on");
+        cut.FindAll(".confirm-dialog__actions .btn").First(b => b.TextContent.Trim() == "Save").Click();
+
+        await click;
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Automatic pull requests saved for this solution."), WaitTimeout);
+        await using var read = _db.NewContext();
+        var solutions = await read.OeProjects.AsNoTracking().OrderBy(p => p.Name).ToListAsync();
+        solutions.Single(p => p.Name == "CRONUS A/S payments").AutoWorkspaceFilesPullRequests.Should().BeTrue();
+        solutions.Single(p => p.Name == "CRONUS A/S payments").AutoUpdatePullRequestsByUserId.Should().Be(UserId);
+        solutions.Single(p => p.Name == "CRONUS A/S payments").AutoUpdatePullRequests.Should().BeFalse("left as it was");
+        solutions.Single(p => p.Name == "CRONUS A/S warehouse").AutoWorkspaceFilesPullRequests.Should().BeFalse("it was not selected");
+    }
+
+    [Fact]
+    public async Task Check_all_again_rests_for_a_while_after_a_check()
+    {
+        await ReadyAsync();
+        await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId, Repository = RepoA, CheckedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+        var button = cut.Find("button[data-page-refresh]");
+        button.HasAttribute("disabled").Should().BeTrue();
+        button.GetAttribute("title").Should().Contain("less than 10 minutes ago");
+
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.GitHubRepositoryFileChecks.ExecuteUpdateAsync(u => u.SetProperty(c => c.CheckedAt, DateTime.UtcNow.AddHours(-1)));
+            await ctx.GitHubRepositoryChecks.ExecuteUpdateAsync(u => u.SetProperty(c => c.CheckedAt, DateTime.UtcNow.AddHours(-1)));
+        }
+        var later = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(later);
+        later.Find("button[data-page-refresh]").HasAttribute("disabled").Should().BeFalse();
     }
 
     private static string? PullRequestTitle(IRenderedComponent<RepositoriesList> cut) =>

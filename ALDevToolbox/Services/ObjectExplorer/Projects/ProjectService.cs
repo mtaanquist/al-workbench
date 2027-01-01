@@ -332,29 +332,7 @@ public sealed class ProjectService
         project.DefaultArtifactCountry = country;
         if (input.BcVersionOverride is not null) project.BcVersionOverride = versionOverride;
         project.UpdatedAt = DateTime.UtcNow;
-        var toggled = false;
-        var turnedOn = false;
-        if (input.AutoUpdatePullRequests is { } auto && auto != project.AutoUpdatePullRequests)
-        {
-            project.AutoUpdatePullRequests = auto;
-            turnedOn |= auto;
-            toggled = true;
-        }
-        if (input.AutoWorkspaceFilesPullRequests is { } autoFiles && autoFiles != project.AutoWorkspaceFilesPullRequests)
-        {
-            project.AutoWorkspaceFilesPullRequests = autoFiles;
-            turnedOn |= autoFiles;
-            toggled = true;
-        }
-        if (toggled)
-        {
-            // Turning either on makes the saver the person both kinds of pull request
-            // are opened as, the same rule as building on push (#1104). Turning one off
-            // leaves the other with whoever it had; turning both off forgets them.
-            if (turnedOn) project.AutoUpdatePullRequestsByUserId = _orgContext.CurrentUserId;
-            else if (!HasAutomaticPullRequests(project)) project.AutoUpdatePullRequestsByUserId = null;
-            project.AutoUpdatePullRequestsBlocked = null;
-        }
+        var toggled = ApplyAutomaticPullRequests(project, input.AutoUpdatePullRequests, input.AutoWorkspaceFilesPullRequests);
 
         var gitHubBefore = GitHubRepositoryKeys(project);
         var allBefore = RepositoryKeys(project);
@@ -379,6 +357,69 @@ public sealed class ProjectService
         // The repo set may have changed — re-warm the discovery cache in the
         // background so the pipeline editor reflects it. Best-effort.
         if (project.Repositories.Count > 0) await WarmDiscoveryAsync(project.Id, ct);
+    }
+
+    /// <summary>
+    /// Turns one solution's automatic pull requests on or off, from the Repositories
+    /// list's bulk bar: <paramref name="updates"/> for Business Central update pull
+    /// requests, <paramref name="workspaceFiles"/> for workspace files ones, null leaving
+    /// that kind as it is. Returns true when anything changed. Turning one on needs a
+    /// connected GitHub account, since the pull requests are opened as the caller.
+    /// </summary>
+    /// <exception cref="PlanValidationException">The solution is gone, or turning one on without a GitHub account.</exception>
+    /// <exception cref="ProjectAccessDeniedException">The caller may not manage this solution.</exception>
+    public async Task<bool> SetAutomaticPullRequestsAsync(int projectId, bool? updates, bool? workspaceFiles, CancellationToken ct = default)
+    {
+        RequireOrganizationId();
+        var userId = _orgContext.CurrentUserId
+            ?? throw new InvalidOperationException("No user in scope; changing automatic pull requests needs a signed-in person.");
+        var project = await _db.OeProjects
+            .FirstOrDefaultAsync(c => c.Id == projectId && c.DeletedAt == null, ct)
+            ?? throw Validation("Name", "This solution no longer exists.");
+        await _access.EnsureCanManageAsync(project.Id, project.CreatedByUserId, ct);
+        var turningOn = (updates is true && !project.AutoUpdatePullRequests)
+                        || (workspaceFiles is true && !project.AutoWorkspaceFilesPullRequests);
+        if (turningOn && !await HasGitHubAccountAsync(userId, ct))
+        {
+            throw Validation("AutoUpdatePullRequests", DependencyDriftService.NotLinkedRefusal);
+        }
+        if (!ApplyAutomaticPullRequests(project, updates, workspaceFiles)) return false;
+
+        project.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+        _logger.LogInformation(
+            "User {UserId} set automatic pull requests for solution {ProjectId}: updates {Updates}, workspace files {WorkspaceFiles}.",
+            userId, projectId, project.AutoUpdatePullRequests, project.AutoWorkspaceFilesPullRequests);
+        return true;
+    }
+
+    /// <summary>
+    /// Applies the two automatic pull request settings, null leaving one as it is.
+    /// Turning either on makes the acting person the one both kinds are opened as, the
+    /// same rule as building on push (#1104); turning one off leaves the other with
+    /// whoever it had; turning both off forgets them. Returns true when anything changed.
+    /// </summary>
+    private bool ApplyAutomaticPullRequests(OeProject project, bool? updates, bool? workspaceFiles)
+    {
+        var toggled = false;
+        var turnedOn = false;
+        if (updates is { } auto && auto != project.AutoUpdatePullRequests)
+        {
+            project.AutoUpdatePullRequests = auto;
+            turnedOn |= auto;
+            toggled = true;
+        }
+        if (workspaceFiles is { } autoFiles && autoFiles != project.AutoWorkspaceFilesPullRequests)
+        {
+            project.AutoWorkspaceFilesPullRequests = autoFiles;
+            turnedOn |= autoFiles;
+            toggled = true;
+        }
+        if (!toggled) return false;
+        if (turnedOn) project.AutoUpdatePullRequestsByUserId = _orgContext.CurrentUserId;
+        else if (!HasAutomaticPullRequests(project)) project.AutoUpdatePullRequestsByUserId = null;
+        project.AutoUpdatePullRequestsBlocked = null;
+        return true;
     }
 
     /// <summary>

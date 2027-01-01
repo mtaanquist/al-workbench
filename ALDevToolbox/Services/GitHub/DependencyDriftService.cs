@@ -1287,7 +1287,13 @@ public sealed class DependencyDriftService
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (due.Count == 0) return new AutomaticUpdatePullRequests(0, null);
+        if (due.Count == 0)
+        {
+            _logger.LogInformation(
+                "Automatic update pull requests for solution {ProjectId}: none of its repositories is behind its environments.",
+                projectId);
+            return new AutomaticUpdatePullRequests(0, null);
+        }
 
         var (token, readiness) = await ResolveWriteTokenAsync(userId, ct);
         if (token is null) return new AutomaticUpdatePullRequests(0, AutomaticReadinessRefusal(readiness));
