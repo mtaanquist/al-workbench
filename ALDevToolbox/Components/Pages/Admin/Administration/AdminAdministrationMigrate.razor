@@ -6,6 +6,7 @@
 @inject TemplateService Templates
 @inject NavigationManager Nav
 @inject ILogger<AdminAdministrationMigrate> Log
+@inject IOrganizationContext OrgContext
 @using ALDevToolbox.Components.Shared
 @using ALDevToolbox.Domain.Entities
 @using ALDevToolbox.Domain.ValueObjects
@@ -509,6 +510,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         _hasToken = await Migration.HasAzureDevOpsTokenAsync();
         _templates = (await Templates.GetTemplatesAsync(includeDeprecated: false))
             .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
@@ -860,8 +862,14 @@
         if (_poll is not null) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        _ = PollLoopAsync(_poll, _pollCts.Token);
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
+        {
+            _ = PollLoopAsync(_poll, _pollCts.Token);
+        }
     }
+
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
 
     private async Task PollLoopAsync(PeriodicTimer timer, CancellationToken token)
     {

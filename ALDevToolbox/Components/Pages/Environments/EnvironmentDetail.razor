@@ -19,6 +19,7 @@
 @inject NavigationManager Nav
 @inject ALDevToolbox.Services.Organizations.DisplayTimeZone Zone
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject TimeProvider Clock
 @using System.Globalization
 @using ALDevToolbox.Components.Shared
@@ -1494,6 +1495,8 @@
         }
     }
 
+    protected override void OnInitialized() => _identity = AmbientOrganizationScope.Capture(OrgContext);
+
     protected override async Task OnParametersSetAsync()
     {
         // Looked up once per address: a change of tab keeps the component, and its
@@ -1814,6 +1817,9 @@
     private ITimer? _sessionsLive;
     private DateTime _sessionsLiveUntilUtc;
 
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
+
     private void StartSessionsLive()
     {
         StopSessionsLive();
@@ -1821,8 +1827,11 @@
         if (_calls.IsGone) return;
         _sessionsLiveStopped = false;
         _sessionsLiveUntilUtc = Clock.GetUtcNow().UtcDateTime.Add(SessionsLiveFor);
-        _sessionsLive = Clock.CreateTimer(
-            _ => _ = SessionsTickAsync(), null, SessionsLiveEvery, SessionsLiveEvery);
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
+        {
+            _sessionsLive = Clock.CreateTimer(
+                _ => _ = SessionsTickAsync(), null, SessionsLiveEvery, SessionsLiveEvery);
+        }
     }
 
     private void StopSessionsLive()
@@ -2435,6 +2444,8 @@
         var environmentId = Id;
         var watch = CancellationTokenSource.CreateLinkedTokenSource(_calls.Token);
         _licenceWatch = watch;
+        // The watch outlives the connection the page was opened on: see _identity.
+        using var identity = AmbientOrganizationScope.EnterIfAny(_identity);
         _ = Task.Run(async () =>
         {
             var started = DateTime.UtcNow;

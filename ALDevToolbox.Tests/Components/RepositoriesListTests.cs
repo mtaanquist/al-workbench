@@ -289,6 +289,54 @@ public sealed class RepositoriesListTests : IDisposable
         cut.WaitForAssertion(() => PullRequestTitle(cut).Should().Be("1 open pull request"), WaitTimeout);
     }
 
+    [Fact]
+    public async Task The_list_keeps_up_after_the_connection_it_was_opened_on_has_gone()
+    {
+        // The browser reconnects its circuit on a new connection (a laptop waking, a
+        // network blip) while the page stays open. The live updates were started on the
+        // old one, and there the signed-in user now reads as nobody: every tick failed
+        // with "No organization in scope" until the page was reloaded.
+        var http = new Microsoft.AspNetCore.Http.HttpContextAccessor
+        {
+            HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+            {
+                User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                [
+                    new System.Security.Claims.Claim(HttpOrganizationContext.OrganizationIdClaim, TestDb.DefaultOrgId.ToString()),
+                    new System.Security.Claims.Claim(HttpOrganizationContext.UserIdClaim, UserId.ToString()),
+                ], "Test")),
+            },
+        };
+        _ctx.Services.AddSingleton<IOrganizationContext>(new HttpOrganizationContext(http));
+        await ReadyAsync();
+        await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId, Repository = RepoA, CheckedAt = DateTime.UtcNow,
+                OpenPullRequestCount = 2, BranchCount = 3,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+        PullRequestTitle(cut).Should().Be("2 open pull requests");
+
+        // What ASP.NET Core does when the old connection's request ends.
+        http.HttpContext = null;
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.GitHubRepositoryFileChecks.Where(c => c.Repository == RepoA)
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.OpenPullRequestCount, 1));
+        }
+
+        cut.WaitForAssertion(() => PullRequestTitle(cut).Should().Be("1 open pull request"), WaitTimeout);
+        _pageWarnings.Should().BeEmpty();
+    }
+
     private static string? PullRequestTitle(IRenderedComponent<RepositoriesList> cut) =>
         cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
             .QuerySelector("a.repos__count")?.GetAttribute("title");

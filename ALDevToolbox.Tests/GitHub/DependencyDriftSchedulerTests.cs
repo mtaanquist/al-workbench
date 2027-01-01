@@ -33,11 +33,11 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
         var today = DateOnly.FromDateTime(Tonight);
         var utc = TimeZoneInfo.Utc;
         DependencyDriftScheduler.DueRunDate(Tonight, null, utc, null).Should().Be(today);
-        DependencyDriftScheduler.DueRunDate(Tonight, null, utc, today).Should().BeNull("it already ran tonight");
+        DependencyDriftScheduler.DueRunDate(Tonight, null, utc, Tonight.AddMinutes(-5)).Should().BeNull("it already ran tonight");
         DependencyDriftScheduler.DueRunDate(Tonight.AddHours(5), null, utc, null).Should().Be(today, "a late poll still runs it");
         DependencyDriftScheduler.DueRunDate(Tonight.Add(DependencyDriftScheduler.Window), null, utc, null).Should().BeNull("the window has passed");
         DependencyDriftScheduler.DueRunDate(Tonight.AddHours(-1), null, utc, null).Should().BeNull("it is not time yet");
-        DependencyDriftScheduler.DueRunDate(Tonight.AddDays(1), null, utc, today).Should().Be(today.AddDays(1));
+        DependencyDriftScheduler.DueRunDate(Tonight.AddDays(1), null, utc, Tonight).Should().Be(today.AddDays(1));
     }
 
     [Fact]
@@ -58,7 +58,7 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
 
         DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(-5), evening, zone, null).Should().BeNull();
         DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(5), evening, zone, null).Should().Be(date);
-        DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(5), evening, zone, date).Should().BeNull("it already ran today");
+        DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(5), evening, zone, startUtc).Should().BeNull("it already ran today");
         DependencyDriftScheduler.DueRunDate(startUtc.Add(DependencyDriftScheduler.Window).AddMinutes(5), evening, zone, null)
             .Should().BeNull("the window has passed");
     }
@@ -82,7 +82,23 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
         var afterMidnight = date.AddDays(1).ToDateTime(new TimeOnly(0, 15), DateTimeKind.Utc);
 
         DependencyDriftScheduler.DueRunDate(afterMidnight, late, TimeZoneInfo.Utc, null).Should().Be(date);
-        DependencyDriftScheduler.DueRunDate(afterMidnight, late, TimeZoneInfo.Utc, date).Should().BeNull();
+        DependencyDriftScheduler.DueRunDate(afterMidnight, late, TimeZoneInfo.Utc, afterMidnight.AddMinutes(-40)).Should().BeNull();
+    }
+
+    [Fact]
+    public void A_time_moved_later_after_the_days_pass_still_runs_at_the_new_time()
+    {
+        // The day's pass ran on the default time (or an earlier pick), then the admin chose
+        // an afternoon time the same day: that time runs too, rather than waiting a day.
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen");
+        var afternoon = new TimeOnly(13, 0);
+        var date = DateOnly.FromDateTime(Tonight);
+        var startUtc = TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(afternoon), zone);
+        var ranOnDefault = Tonight;
+
+        DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(5), afternoon, zone, ranOnDefault).Should().Be(date);
+        DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(10), afternoon, zone, startUtc.AddMinutes(5))
+            .Should().BeNull("it ran at the new time");
     }
 
     [Theory]

@@ -11,6 +11,7 @@
 @inject NavigationManager Nav
 @inject ILogger<ReleasePipelineDetail> Log
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject ALDevToolbox.Services.Organizations.DisplayTimeZone Zone
 @* Named Time, not Clock as elsewhere: this page already has a Clock(DateTime) formatting helper. *@
 @inject TimeProvider Time
@@ -1008,6 +1009,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         await Zone.EnsureLoadedAsync();
         await LoadPipelineAsync();
         if (_rp is null) return;
@@ -1697,13 +1699,19 @@
 
     // ── Live polling of in-flight deployments ────────────────────────────────────
 
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
+
     private void EnsurePolling()
     {
         if (_poll is not null) return;
         if (!_deliveries.Any(d => d.IsActive)) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        _ = PollLoopAsync(_poll, _pollCts.Token);
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
+        {
+            _ = PollLoopAsync(_poll, _pollCts.Token);
+        }
     }
 
     private async Task PollLoopAsync(PeriodicTimer timer, CancellationToken token)

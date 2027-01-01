@@ -101,4 +101,48 @@ public sealed class AmbientOrganizationScopeTests
             ctx.CurrentOrganizationId.Should().Be(1, "disposing the inner scope restores the outer org");
         }
     }
+    [Fact]
+    public async Task A_page_timer_keeps_its_user_after_the_connection_it_started_on_has_ended()
+    {
+        // A page's timer started while its request was live, then the request ended (the
+        // circuit reconnected on another connection): the tick still reads as that user.
+        var accessor = new HttpContextAccessor
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                {
+                    new Claim(HttpOrganizationContext.OrganizationIdClaim, "9"),
+                    new Claim(HttpOrganizationContext.UserIdClaim, "11"),
+                }, authenticationType: "test")),
+            },
+        };
+        var ctx = new HttpOrganizationContext(accessor);
+        var identity = AmbientOrganizationScope.Capture(ctx);
+        var ended = new TaskCompletionSource();
+
+        Task<int?> tick;
+        using (AmbientOrganizationScope.EnterIfAny(identity))
+        {
+            tick = Task.Run(async () =>
+            {
+                await ended.Task;
+                return ctx.CurrentOrganizationId;
+            });
+        }
+        AmbientOrganizationScope.Current.Should().BeNull("the caller is left as it was");
+        accessor.HttpContext = null;
+        ended.SetResult();
+
+        (await tick).Should().Be(9);
+    }
+
+    [Fact]
+    public void Nobody_signed_in_captures_nothing_and_enters_nothing()
+    {
+        var identity = AmbientOrganizationScope.Capture(new HttpOrganizationContext(new HttpContextAccessor()));
+
+        identity.Should().BeNull();
+        AmbientOrganizationScope.EnterIfAny(identity).Should().BeNull();
+    }
 }
