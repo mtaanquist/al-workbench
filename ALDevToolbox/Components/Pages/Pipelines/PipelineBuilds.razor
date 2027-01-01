@@ -751,7 +751,7 @@
                                             }
                                         </td>
                                         <td>@b.ShownBranch</td>
-                                        <td><Timestamp Value="@StartedWhen(b)" Relative="true" /></td>
+                                        <td><Timestamp Value="@StartedWhen(b)" Relative="true" Short="true" /></td>
                                         <td class="data-table__num">@(Duration(b) is { Length: > 0 } d ? d : "—")</td>
                                         <td class="data-table__num">@(b.ArtifactCount > 0 ? b.ArtifactCount.ToString() : "—")</td>
                                         <td class="data-table__actions">

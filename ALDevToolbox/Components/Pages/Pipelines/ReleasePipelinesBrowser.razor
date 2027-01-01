@@ -6,6 +6,7 @@
 @inject ALDevToolbox.Services.ObjectExplorer.Projects.ProjectService Projects
 @inject IServiceScopeFactory ScopeFactory
 @inject ILogger<ReleasePipelinesBrowser> Log
+@inject ALDevToolbox.Services.Organizations.DisplayTimeZone Zone
 @using ALDevToolbox.Services.ObjectExplorer.Delivery
 @using ALDevToolbox.Services.ObjectExplorer.Bc
 @using ALDevToolbox.Domain.Entities.ObjectExplorer
@@ -537,6 +538,8 @@
             "scheduled" => ListTab.Scheduled,
             _ => ListTab.All,
         };
+        // The Next deployment cell's hover title reads the zone while rendering.
+        await Zone.EnsureLoadedAsync();
         await ReloadAsync();
     }
 
@@ -779,7 +782,7 @@
     /// scheduled one it is "None scheduled" - except for a deployment already handed to
     /// Business Central, which installs with the environment's next update.
     /// </summary>
-    private static NextRelease NextOf(ReleasePipelineRow r)
+    private NextRelease NextOf(ReleasePipelineRow r)
     {
         if (r.Archived) return new("Archived", "rp-list__none rp-list__strong", "Kept for its history", Title: "Restore it from the pipeline's actions menu or its page");
         if (r.Disabled) return new("Disabled", "rp-list__none rp-list__strong", "Nothing deploys through it", Title: "Enable it from the pipeline's actions menu or its page");
@@ -791,7 +794,7 @@
             string? sub = next.OutsideWindow ? "Outside the update window"
                 : next.ScheduledBy is { Length: > 0 } by ? $"Scheduled by {by}" : null;
             return new(RelativeTime.Until(next.ScheduledFor), "rp-tone--ink rp-list__strong", sub,
-                next.OutsideWindow ? "rp-tone--warning" : null, RelativeTime.ExactUtc(next.ScheduledFor), Scheduled: true);
+                next.OutsideWindow ? "rp-tone--warning" : null, Zone.Tooltip(next.ScheduledFor), Scheduled: true);
         }
 
         if (r.ProposedDelivery is { } waiting)
@@ -809,7 +812,7 @@
                         && string.Equals(update.Type, "major", StringComparison.OrdinalIgnoreCase))))
             {
                 return new(RelativeTime.Until(date), "rp-tone--ink rp-list__strong", $"With update {update.Version}",
-                    Title: RelativeTime.ExactUtc(date), Scheduled: true);
+                    Title: Zone.Tooltip(date), Scheduled: true);
             }
             return new(DeliveryModeDisplay.Schedule(handed.DeploymentSchedule), "rp-tone--ink rp-list__strong",
                 "No date set yet", Scheduled: true);

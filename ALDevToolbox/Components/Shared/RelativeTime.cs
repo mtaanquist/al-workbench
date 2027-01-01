@@ -38,6 +38,27 @@ public static class RelativeTime
     }
 
     /// <summary>
+    /// The short form of <see cref="Ago"/> for table columns: "just now", "5m ago",
+    /// "3h ago", "2d ago", "3w ago", "4mo ago", "1y ago". The column header says what
+    /// happened, so the cell only needs how long ago.
+    /// </summary>
+    public static string ShortAgo(DateTime utc)
+    {
+        var span = DateTime.UtcNow - utc;
+        if (span < TimeSpan.Zero) span = TimeSpan.Zero;
+        return span switch
+        {
+            { TotalSeconds: < 60 } => "just now",
+            { TotalMinutes: < 60 } => $"{(int)span.TotalMinutes}m ago",
+            { TotalHours: < 24 } => $"{(int)span.TotalHours}h ago",
+            { TotalDays: < 7 } => $"{(int)span.TotalDays}d ago",
+            { TotalDays: < 30 } => $"{(int)(span.TotalDays / 7)}w ago",
+            { TotalDays: < 365 } => $"{(int)(span.TotalDays / 30)}mo ago",
+            _ => $"{(int)(span.TotalDays / 365)}y ago",
+        };
+    }
+
+    /// <summary>
     /// The same phrasing looking forward ("in 3 hours"), for something scheduled.
     /// A time already past reads "any moment now": a scheduled deployment that is due
     /// is about to be picked up, not late.
@@ -58,13 +79,6 @@ public static class RelativeTime
 
         static string Plural(int n, string unit) => $"in {n} {unit}{(n == 1 ? "" : "s")}";
     }
-
-    /// <summary>
-    /// The exact instant behind a relative time, for its hover title. UTC and
-    /// labelled so: pages render on the server, which does not know the reader's zone.
-    /// </summary>
-    public static string ExactUtc(DateTime utc) =>
-        DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("yyyy-MM-dd HH:mm 'UTC'", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>A length of time in words: "under a minute", "6 minutes", "1 hour 5 minutes".</summary>
     public static string Duration(TimeSpan span)

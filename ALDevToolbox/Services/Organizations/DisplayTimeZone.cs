@@ -6,7 +6,7 @@ namespace ALDevToolbox.Services.Organizations;
 
 /// <summary>
 /// The organisation's display time zone (issue #942): every time the app shows
-/// is converted from UTC into it, with the UTC instant kept for the hover title.
+/// is converted from UTC into it, with the exact instant in that zone as the hover title.
 /// Rendered through <c>Components/Shared/Timestamp.razor</c>; pages should not
 /// format a <see cref="DateTime"/> themselves (the date-formatting baseline test
 /// counts the ones that still do).
@@ -26,8 +26,8 @@ namespace ALDevToolbox.Services.Organizations;
 /// </summary>
 public sealed class DisplayTimeZone
 {
-    /// <summary>The label format of the hover title: the exact instant, in UTC.</summary>
-    public const string UtcTooltipFormat = "yyyy-MM-dd HH:mm:ss";
+    /// <summary>The format of the hover title: the exact instant, in the display zone.</summary>
+    public const string TooltipFormat = "yyyy-MM-dd HH:mm:ss";
 
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IOrganizationContext _orgContext;
@@ -109,9 +109,18 @@ public sealed class DisplayTimeZone
             : TimeZoneInfo.ConvertTimeToUtc(parsed, zone);
     }
 
-    /// <summary>The hover title for a time: the exact instant in UTC, labelled so.</summary>
-    public string UtcTooltip(DateTime utc) =>
-        AsUtc(utc).ToString(UtcTooltipFormat, CultureInfo.InvariantCulture) + " UTC";
+    /// <summary>
+    /// The hover title for a time: the exact instant in the display zone, labelled
+    /// with the zone ("2027-01-01 09:30:00 Europe/Copenhagen"), or "... UTC" when the
+    /// organisation shows UTC. The visible text is often relative ("5m ago"), so this
+    /// is where the reader finds the clock time, and it has to be their clock.
+    /// </summary>
+    public string Tooltip(DateTime utc)
+    {
+        var zone = Zone;
+        var label = zone == TimeZoneInfo.Utc || zone.Id is "UTC" or "Etc/UTC" ? "UTC" : zone.Id;
+        return ToDisplay(utc).ToString(TooltipFormat, CultureInfo.InvariantCulture) + " " + label;
+    }
 
     /// <summary>
     /// Normalises a stored or rendered <see cref="DateTime"/> to

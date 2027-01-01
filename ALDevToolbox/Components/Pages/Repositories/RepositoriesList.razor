@@ -328,7 +328,7 @@
                             {
                                 <a class="@(build.Status == ProjectBuildStatus.Ready ? "repos__build repos__build--ready" : build.Status == ProjectBuildStatus.Failed ? "repos__build repos__build--failed" : "repos__build")" href="@build.Href">
                                     <Icon Name="@BuildIcon(build.Status)" Width="14" Height="14" />
-                                    <span>@BuildVerb(build.Status) <Timestamp Value="@build.At" Relative="true" /></span>
+                                    <span class="u-sr-only">@BuildVerb(build.Status) </span><Timestamp Value="@build.At" Relative="true" Short="true" />
                                 </a>
                             }
                             else
