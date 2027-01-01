@@ -276,10 +276,10 @@
                     @* When the daily repository pass runs for this organisation: the
                        workspace files check, the version rescan and the automatic pull
                        requests. Saved with the page's Save changes. *@
-                    <SettingRow Name="When repositories are checked"
-                                Hint="@($"Each day at this time ({_zoneLabel}), repositories are checked and automatic pull requests are opened. An evening time gives the builds they start the night.")">
+                    <SettingRow Name="Daily repository check"
+                                Hint="@($"Repositories are checked and automatic pull requests opened at this time each day. Time zone: {_zoneLabel}. Pick an evening time so the builds they start run overnight.")">
                         <input id="repository-check-time" type="time" class="input input--sm" required
-                               @bind="_checkTime" disabled="@_saving" aria-label="Time of day" />
+                               @bind="_checkTime" disabled="@_saving" aria-label="Daily repository check time" />
                     </SettingRow>
 
                     @* Standards sit here rather than on a tab of their own for the

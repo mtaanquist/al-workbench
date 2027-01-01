@@ -14,7 +14,7 @@ internal sealed class GitHubWorkspaceFilesOfferConfiguration : IEntityTypeConfig
         entity.Property(e => e.OrganizationId).HasColumnName("organization_id").IsRequired();
         entity.Property(e => e.Repository).HasColumnName("repository").HasMaxLength(300).IsRequired();
         entity.Property(e => e.Fingerprint).HasColumnName("fingerprint").HasMaxLength(64).IsRequired();
-        entity.Property(e => e.PullRequestNumber).HasColumnName("pull_request_number").IsRequired();
+        entity.Property(e => e.PullRequestNumber).HasColumnName("pull_request_number");
         entity.Property(e => e.IsAutomatic).HasColumnName("is_automatic").IsRequired();
         entity.Property(e => e.OfferedAt).HasColumnName("offered_at").IsRequired();
 

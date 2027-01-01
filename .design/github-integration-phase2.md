@@ -1549,14 +1549,22 @@ organisation has them now. `RepositoryFilesService` owns it.
   different files in, paced and stopped by a rate limit like the update pull requests.
 - **Each proposal is offered once per repository.** Every workspace files pull request the
   workbench opens or adds to, by hand or not, is recorded in `github_workspace_files_offers`
-  with a fingerprint of what it proposed: each path the check found missing or different,
-  with the content the organisation wants there (and the settings file of a template
-  change). What the repository has is left out, so an unrelated edit to one of its files
-  does not make a closed proposal new. The automatic run skips a fingerprint that has a
-  row, open or closed, so a pull request somebody closed stays closed until the
-  organisation changes those files; the button is unaffected. An open pull request that
-  already carries everything is recorded when the run finds it, so later nights stop
-  reading the repository for it.
+  with a fingerprint of what it proposed: every file the organisation expects in the
+  repository, with the content it wants there (and the settings file of a template
+  change). What the repository has is left out, so fixing or editing one of its files by
+  hand does not make a closed proposal new. The automatic run skips a fingerprint that has
+  a row, open or closed, so a pull request somebody closed stays closed until the
+  organisation changes those files; the button is unaffected. When there is nothing to
+  write (the open pull request already carries everything, or what differs is a file the
+  pull request never writes, such as a missing workspace settings file), that is recorded
+  too, so later nights stop reading the repository for it.
+- **No person reviews the commit before it is pushed.** With the automatic option on, a
+  change an admin makes to the organisation's files (a standard, a template's
+  always-included file, including a workflow under `.github/workflows/`) reaches every
+  repository of the solution as a pull request under the stored person's account the same
+  day, and with "Merge the workbench's pull requests automatically" on for workspace file
+  updates, is merged once its build passes. The person turned that on; the pull request is
+  still a normal one the repository's rules apply to.
 - **Changing a repository's template** ("Change template" in the row's menu, #1913) goes
   through the same pull request: it rewrites only the `template = "..."` line of the
   `[workspace]` table in `workspace.aldt.toml` (comments and unknown keys survive) and

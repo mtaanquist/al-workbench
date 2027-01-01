@@ -567,7 +567,8 @@ public sealed class OrganizationAdminService
     /// Sets the time of day, in the organisation's display time zone, the nightly
     /// repository pass runs: the workspace files check, the Business Central version
     /// rescan and the automatic pull requests. Seconds are dropped; null goes back to
-    /// 05:00 UTC. Takes effect at the scheduler's next poll. Audited through the
+    /// 05:00 UTC. Applies from the next time it comes round; a day that already ran does
+    /// not run again. Audited through the
     /// interceptor like the other settings columns. See
     /// <c>.design/github-integration-phase2.md</c>.
     /// </summary>

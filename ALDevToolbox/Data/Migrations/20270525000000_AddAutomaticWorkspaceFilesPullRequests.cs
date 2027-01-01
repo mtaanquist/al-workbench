@@ -7,7 +7,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ALDevToolbox.Data.Migrations;
 
 /// <inheritdoc />
-public partial class _20270525000000_AddAutomaticWorkspaceFilesPullRequests : Migration
+public partial class AddAutomaticWorkspaceFilesPullRequests : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -34,7 +34,7 @@ public partial class _20270525000000_AddAutomaticWorkspaceFilesPullRequests : Mi
                 organization_id = table.Column<int>(type: "integer", nullable: false),
                 repository = table.Column<string>(type: "character varying(300)", maxLength: 300, nullable: false),
                 fingerprint = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
-                pull_request_number = table.Column<int>(type: "integer", nullable: false),
+                pull_request_number = table.Column<int>(type: "integer", nullable: true),
                 is_automatic = table.Column<bool>(type: "boolean", nullable: false),
                 offered_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
             },

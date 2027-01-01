@@ -32,10 +32,12 @@ public sealed class DependencyDriftScheduler : PolledScheduler
     internal const int DefaultHourUtc = 5;
 
     /// <summary>
-    /// How long after its time a pass may still start: a poll every five minutes lands in
-    /// it, and so does the first poll after a short restart.
+    /// How long after its time a pass may still start. Wide, because the organisations
+    /// are passed one after another in one tick and a pass can take a long while: an
+    /// organisation whose time comes up meanwhile still runs once the earlier ones finish,
+    /// and so does one whose time fell inside a restart.
     /// </summary>
-    internal static readonly TimeSpan Window = TimeSpan.FromHours(1);
+    internal static readonly TimeSpan Window = TimeSpan.FromHours(6);
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(5);
 
@@ -96,13 +98,14 @@ public sealed class DependencyDriftScheduler : PolledScheduler
     {
         await CheckDeferredRepositoriesAsync(ct).ConfigureAwait(false);
 
-        var nowUtc = _clock.GetUtcNow().UtcDateTime;
         var orgs = await SweptOrganizations.ListAsync(_services, ct).ConfigureAwait(false);
         var opened = 0;
         foreach (var (orgId, isSystem) in orgs)
         {
             try
             {
+                // Read per organisation: the passes before this one may have taken a while.
+                var nowUtc = _clock.GetUtcNow().UtcDateTime;
                 var (runTime, zone) = await ReadRunTimeAsync(orgId, isSystem, ct).ConfigureAwait(false);
                 var last = _lastRunDates.TryGetValue(orgId, out var d) ? d : (DateOnly?)null;
                 if (DueRunDate(nowUtc, runTime, zone, last) is not { } date) continue;

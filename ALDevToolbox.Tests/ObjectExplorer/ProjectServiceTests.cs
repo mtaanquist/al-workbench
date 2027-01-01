@@ -249,6 +249,24 @@ public sealed class ProjectServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Resuming_takes_over_when_only_workspace_files_pull_requests_are_on()
+    {
+        await using var ctx = _db.NewContext();
+        var id = await Svc(ctx).CreateProjectAsync(NewInput("CRONUS A/S"));
+        await ctx.OeProjects.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.AutoWorkspaceFilesPullRequests, true)
+            .SetProperty(p => p.AutoUpdatePullRequestsByUserId, (int?)null)
+            .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "the person they are opened as no longer has an active account."));
+        await LinkGitHubAsync(OwnerUserId);
+
+        await Svc(_db.NewContext()).ResumeAutoUpdatePullRequestsAsync(id);
+
+        var saved = await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id);
+        saved.AutoUpdatePullRequestsByUserId.Should().Be(OwnerUserId);
+        saved.AutoUpdatePullRequestsBlocked.Should().BeNull();
+    }
+
+    [Fact]
     public async Task Resuming_without_a_GitHub_account_is_refused_and_keeps_the_warning()
     {
         await using var ctx = _db.NewContext();

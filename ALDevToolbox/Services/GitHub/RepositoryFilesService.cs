@@ -311,7 +311,7 @@ public sealed class RepositoryFilesService
     /// <see cref="DependencyDriftScheduler"/>, when the solution has
     /// <see cref="Domain.Entities.ObjectExplorer.OeProject.AutoWorkspaceFilesPullRequests"/> on.
     ///
-    /// <para>A set of changes the workbench already proposed to a repository
+    /// <para>A proposal the workbench already made to a repository
     /// (<see cref="GitHubWorkspaceFilesOffer"/>) is not proposed again, so a pull request
     /// somebody closed stays closed until the organisation's files change. Writes keep
     /// the pace <paramref name="pace"/> carries, and the run stops at the first sign that
@@ -946,7 +946,7 @@ public sealed class RepositoryFilesService
         }
 
         var expected = await ExpectedFilesAsync(token, repo, savedSettings, ct);
-        var fingerprint = await FingerprintAsync(repo.FullName, expected, settingsChanged ? savedSettings : null, ct);
+        var fingerprint = Fingerprint(expected, settingsChanged ? savedSettings : null);
         if (automatic && await IsOfferedAsync(repo.FullName, fingerprint, ct))
         {
             // Already proposed: open and waiting for review, or closed, which is the
@@ -987,9 +987,10 @@ public sealed class RepositoryFilesService
 
         if (blobs.Count == 0)
         {
-            // The open pull request already carries all of it: remember that, so the
-            // nightly run stops reading the repository for it.
-            if (open is not null) await RecordOfferAsync(repo.FullName, fingerprint, open.Number, automatic, ct);
+            // Nothing left to write, whether the open pull request already carries it or
+            // what differs is something never written (a missing workspace settings file):
+            // remember that, so the nightly run stops reading the repository for it.
+            await RecordOfferAsync(repo.FullName, fingerprint, open?.Number, automatic, ct);
             return new WorkspaceFilesPullRequest(open, false, 0,
                 open is null ? "Every workspace file here already matches. Check again to refresh what the list shows." : null,
                 IsUpToDate: true);
@@ -1037,30 +1038,16 @@ public sealed class RepositoryFilesService
     }
 
     /// <summary>
-    /// What a proposal to <paramref name="fullName"/> amounts to, as a
-    /// <see cref="GitHubWorkspaceFilesOffer.Fingerprint"/>: each path the last check found
-    /// missing or different with the content the organisation wants there (every expected
-    /// file when there is no check to go by), plus <paramref name="savedSettings"/> for a
-    /// template change. What the repository has is left out, so an unrelated edit to one
-    /// of its files does not make a closed proposal new again.
+    /// What a proposal amounts to, as a <see cref="GitHubWorkspaceFilesOffer.Fingerprint"/>:
+    /// every file the organisation expects in the repository with the content it wants
+    /// there, plus <paramref name="savedSettings"/> for a template change. What the
+    /// repository has is left out, so fixing or editing one of its own files does not make
+    /// a closed proposal new again; only a change on the organisation's side does.
     /// </summary>
-    internal async Task<string> FingerprintAsync(
-        string fullName, IReadOnlyList<ExpectedRepositoryFile> expected, string? savedSettings, CancellationToken ct)
+    internal static string Fingerprint(IReadOnlyList<ExpectedRepositoryFile> expected, string? savedSettings)
     {
-        var key = fullName.ToLowerInvariant();
-        var check = await _db.GitHubRepositoryFileChecks.AsNoTracking()
-            .Where(c => c.Repository == key)
-            .Select(c => new { c.MissingPaths, c.ChangedPaths })
-            .FirstOrDefaultAsync(ct);
-        var paths = check is null
-            ? null
-            : check.MissingPaths.Concat(check.ChangedPaths).ToHashSet(StringComparer.Ordinal);
-        if (paths is { Count: 0 }) paths = null;
-
         var text = new StringBuilder();
-        foreach (var file in expected
-                     .Where(f => paths is null || paths.Contains(f.Path))
-                     .OrderBy(f => f.Path, StringComparer.Ordinal))
+        foreach (var file in expected.OrderBy(f => f.Path, StringComparer.Ordinal))
         {
             text.Append(file.Path).Append('\0').Append(Normalise(file.Content)).Append('\0');
         }
@@ -1080,10 +1067,10 @@ public sealed class RepositoryFilesService
 
     /// <summary>
     /// Remembers that <paramref name="fingerprint"/> went into pull request
-    /// <paramref name="number"/>. The first record of a proposal is kept: offering it again
+    /// <paramref name="number"/>, or needed none. The first record of a proposal is kept: offering it again
     /// is the same offer, and a record written by someone else at the same moment wins.
     /// </summary>
-    private async Task RecordOfferAsync(string fullName, string fingerprint, int number, bool automatic, CancellationToken ct)
+    private async Task RecordOfferAsync(string fullName, string fingerprint, int? number, bool automatic, CancellationToken ct)
     {
         var orgId = RequireOrganizationId();
         var key = fullName.ToLowerInvariant();

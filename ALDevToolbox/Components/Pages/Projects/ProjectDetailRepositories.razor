@@ -245,7 +245,7 @@
                     <span>Open a pull request when a repository's workspace files are out of date</span>
                 </label>
                 <small class="field__hint">
-                    Checked once a day against the files your organisation keeps the same in every repository, as the Repositories page shows them.
+                    Checked once a day against the files your organisation keeps the same in every repository, shown in the Workspace files column of the Repositories list.
                     Close it and it stays closed until your organisation changes those files.
                     @if (Edit.AutoWorkspaceFilesPullRequests != LoadedProject.AutoWorkspaceFilesPullRequests)
                     {
@@ -359,7 +359,7 @@
             }
             return LoadedProject.AutoUpdatePullRequestsByUser is { } owner
                 ? $"Pull requests are opened with {owner.DisplayName}'s GitHub account."
-                : "Pull requests are opened with the GitHub account of whoever last turned this on or changed the repositories.";
+                : "Pull requests are opened with the GitHub account of whoever last turned on either option or changed the repositories.";
         }
     }
 

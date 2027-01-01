@@ -15,7 +15,7 @@ namespace ALDevToolbox.Data.Migrations;
 
 [DbContext(typeof(AppDbContext))]
 [Migration("20270525000000_AddAutomaticWorkspaceFilesPullRequests")]
-partial class _20270525000000_AddAutomaticWorkspaceFilesPullRequests
+partial class AddAutomaticWorkspaceFilesPullRequests
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -1766,7 +1766,7 @@ partial class _20270525000000_AddAutomaticWorkspaceFilesPullRequests
                     .HasColumnType("integer")
                     .HasColumnName("organization_id");
 
-                b.Property<int>("PullRequestNumber")
+                b.Property<int?>("PullRequestNumber")
                     .HasColumnType("integer")
                     .HasColumnName("pull_request_number");
 

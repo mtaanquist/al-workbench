@@ -456,6 +456,37 @@ public sealed class RepositoryFilesServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Fixing_a_file_by_hand_does_not_make_a_closed_proposal_new()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+        await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        // The team closed it and changed something else the check looks at.
+        await ctx.GitHubRepositoryFileChecks.ExecuteUpdateAsync(s => s
+            .SetProperty(c => c.ChangedPaths, new List<string> { ".gitignore" }));
+        var calls = api.Calls.Count;
+        (await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync())).Opened.Should().Be(0);
+        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST"));
+    }
+
+    [Fact]
+    public async Task The_automatic_run_stops_when_its_person_can_no_longer_manage_the_solution()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(ProjectVisibility.Private, autoWorkspaceFiles: true);
+        var (service, ctx) = NewService(WritableApi(await ExpectedAsync(), except: StandardPath));
+        await using var _ = ctx;
+
+        (await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync()))
+            .Should().Be(new AutomaticUpdatePullRequests(0, DependencyDriftService.AutomaticNoAccessMessage));
+    }
+
+    [Fact]
     public async Task A_change_to_the_organisations_files_is_offered_again_after_a_closed_pull_request()
     {
         await ReadyAsync();

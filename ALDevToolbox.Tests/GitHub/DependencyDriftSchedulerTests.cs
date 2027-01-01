@@ -34,7 +34,8 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
         var utc = TimeZoneInfo.Utc;
         DependencyDriftScheduler.DueRunDate(Tonight, null, utc, null).Should().Be(today);
         DependencyDriftScheduler.DueRunDate(Tonight, null, utc, today).Should().BeNull("it already ran tonight");
-        DependencyDriftScheduler.DueRunDate(Tonight.AddHours(1), null, utc, null).Should().BeNull("it is past the hour");
+        DependencyDriftScheduler.DueRunDate(Tonight.AddHours(5), null, utc, null).Should().Be(today, "a late poll still runs it");
+        DependencyDriftScheduler.DueRunDate(Tonight.Add(DependencyDriftScheduler.Window), null, utc, null).Should().BeNull("the window has passed");
         DependencyDriftScheduler.DueRunDate(Tonight.AddHours(-1), null, utc, null).Should().BeNull("it is not time yet");
         DependencyDriftScheduler.DueRunDate(Tonight.AddDays(1), null, utc, today).Should().Be(today.AddDays(1));
     }
@@ -58,7 +59,19 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
         DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(-5), evening, zone, null).Should().BeNull();
         DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(5), evening, zone, null).Should().Be(date);
         DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(5), evening, zone, date).Should().BeNull("it already ran today");
-        DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(65), evening, zone, null).Should().BeNull("the window has passed");
+        DependencyDriftScheduler.DueRunDate(startUtc.Add(DependencyDriftScheduler.Window).AddMinutes(5), evening, zone, null)
+            .Should().BeNull("the window has passed");
+    }
+
+    [Fact]
+    public void A_time_the_clocks_skip_runs_once_they_have_moved_on()
+    {
+        // 02:30 does not exist in Copenhagen on the last Sunday of March.
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen");
+        var springForward = new DateTime(2027, 3, 28, 1, 5, 0, DateTimeKind.Utc); // 03:05 local, just after the jump
+
+        DependencyDriftScheduler.DueRunDate(springForward, new TimeOnly(2, 30), zone, null)
+            .Should().Be(new DateOnly(2027, 3, 28));
     }
 
     [Fact]
@@ -218,6 +231,11 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
                 CheckedAt = yesterday,
             });
             await ctx.SaveChangesAsync();
+            // Only this organisation is visited: the fixture reads every organisation's
+            // rows as this one's, so another organisation on the default time would
+            // check these repositories whenever that time is near.
+            await ctx.Organizations.Where(o => o.Id != TestDb.DefaultOrgId)
+                .ExecuteUpdateAsync(s => s.SetProperty(o => o.IsPending, true));
             // No display time zone, so the time is UTC.
             await ctx.OrganizationSettings.ExecuteUpdateAsync(s => s.SetProperty(
                 o => o.RepositoryCheckTime, TimeOnly.FromDateTime(DateTime.UtcNow.AddMinutes(minutesFromNow))));

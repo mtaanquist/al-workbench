@@ -1768,7 +1768,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("integer")
                     .HasColumnName("organization_id");
 
-                b.Property<int>("PullRequestNumber")
+                b.Property<int?>("PullRequestNumber")
                     .HasColumnType("integer")
                     .HasColumnName("pull_request_number");
 
