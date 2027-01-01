@@ -2424,7 +2424,7 @@
     {
         var when = d.FinishedAt ?? d.StartedAt ?? d.CreatedAt;
         // In UTC on purpose: this is pasted into a ticket for someone in another zone.
-        return $"Deployment {d.Number} of \"{_rp?.Name}\" into \"{d.EnvironmentName}\", failed {Zone.UtcTooltip(when)}\n{raw}";
+        return $"Deployment {d.Number} of \"{_rp?.Name}\" into \"{d.EnvironmentName}\", failed {ALDevToolbox.Services.Organizations.DisplayTimeZone.UtcLabel(when)}\n{raw}";
     }
 
     internal sealed record LogLine(string Time, string Message, bool Error);
@@ -2459,7 +2459,7 @@
     // ── Time ──────────────────────────────────────────────────────────────────
 
     // Instants on this page are shown in the organisation's display zone (#942), with the
-    // exact UTC instant as the hover title (Exact). "Today 02:00" has no Timestamp format,
+    // exact instant in that zone as the hover title (Exact). "Today 02:00" has no Timestamp format,
     // so these go through the same zone service the component uses. The two things that
     // stay in the solution's own zone are the delivery window (a time of day agreed with
     // the customer) and the reschedule picker, which says so beside it.
@@ -2496,8 +2496,8 @@
 
     private string Clock(DateTime utc) => Zone.Format(utc, "HH:mm:ss");
 
-    /// <summary>The hover title behind a time: the exact instant in UTC, as every Timestamp has.</summary>
-    private string Exact(DateTime utc) => Zone.UtcTooltip(utc);
+    /// <summary>The hover title behind a time: the exact instant in the display zone, as every Timestamp has.</summary>
+    private string Exact(DateTime utc) => Zone.Tooltip(utc);
 
     /// <summary>The scheduled time, e.g. "2026-07-01 22:00", for the cancel confirmation.</summary>
     private string ScheduledWhen(DeliveryHistoryRow d) => Zone.Format(d.ScheduledFor, "yyyy-MM-dd HH:mm");

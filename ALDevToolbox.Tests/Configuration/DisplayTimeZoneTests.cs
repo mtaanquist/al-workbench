@@ -136,7 +136,7 @@ public sealed class DisplayTimeZoneTests : IDisposable
         var fromDb = new DateTime(2026, 3, 29, 0, 30, 0, DateTimeKind.Unspecified);
 
         tz.ToDisplay(fromDb).Should().Be(new DateTime(2026, 3, 29, 1, 30, 0));
-        tz.UtcTooltip(fromDb).Should().Be("2026-03-29 00:30:00 UTC");
+        tz.Tooltip(fromDb).Should().Be("2026-03-29 01:30:00 Europe/Copenhagen");
     }
 
     [Fact]

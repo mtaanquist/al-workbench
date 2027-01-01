@@ -1077,7 +1077,7 @@ public sealed class EnvironmentDetailTests : IAsyncDisposable
             var scheduled = cut.FindAll(".kv-grid .meta-item")
                 .Single(m => m.QuerySelector(".meta-item__label")!.TextContent == "Scheduled for");
             scheduled.QuerySelector("time")!.TextContent.Should().Be("12 Oct 2026, 11:00");
-            scheduled.QuerySelector("time")!.GetAttribute("title").Should().Be("2026-10-12 02:00:00 UTC");
+            scheduled.QuerySelector("time")!.GetAttribute("title").Should().Be("2026-10-12 11:00:00 Asia/Tokyo");
             scheduled.QuerySelector(".env-detail__utc")!.TextContent.Should().Be("Copenhagen time · 12 Oct, 04:00");
             cut.FindAll(".env-detail__facts .meta-item__value")[5].TextContent.Trim().Should()
                 .Be("22:00-04:00 (Copenhagen)", "a delivery window is a time of day on the customer's clock, never converted");

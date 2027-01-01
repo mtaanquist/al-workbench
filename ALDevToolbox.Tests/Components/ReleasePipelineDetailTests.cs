@@ -968,7 +968,7 @@ public sealed class ReleasePipelineDetailTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Times_show_in_the_organisations_zone_not_the_solutions_with_the_UTC_instant_on_hover()
+    public async Task Times_show_in_the_organisations_zone_not_the_solutions_with_the_same_zone_on_hover()
     {
         // The solution is in Copenhagen; the organisation reads times in Tokyo (issue #942).
         // A deployment is an instant, so it follows the organisation.
@@ -986,7 +986,7 @@ public sealed class ReleasePipelineDetailTests : IAsyncDisposable
         {
             var when = cut.Find(".rp-rel__outcome .cell-stack__sub");
             when.TextContent.Should().Be($"for {day} 21:00", "noon UTC is 21:00 in Tokyo, not 13:00 in Copenhagen");
-            when.GetAttribute("title").Should().Be(scheduled.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
+            when.GetAttribute("title").Should().Be(scheduled.AddHours(9).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " Asia/Tokyo");
             cut.Find(".rp-summary__sentence").TextContent.Should().Contain($"on {day} at 21:00");
             cut.Markup.Should().NotContain("Times are in", "the list no longer claims the solution's zone");
         });

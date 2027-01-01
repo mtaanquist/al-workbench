@@ -200,7 +200,7 @@ public sealed class SiteAdminAuditTests : IDisposable
     }
 
     [Fact]
-    public async Task Rows_show_their_time_in_the_display_zone_with_UTC_on_hover()
+    public async Task Rows_show_their_time_in_the_display_zone_on_hover_too()
     {
         await _db.NewOrganizationAdminService(_db.NewContext()).SetDisplayTimeZoneAsync("Europe/Copenhagen");
         await using (var seed = _db.NewContext())
@@ -223,7 +223,7 @@ public sealed class SiteAdminAuditTests : IDisposable
         {
             var time = cut.Find(".audit__entry time");
             time.TextContent.Should().Be("2026-07-01 12:00");
-            time.GetAttribute("title").Should().Be("2026-07-01 10:00:00 UTC");
+            time.GetAttribute("title").Should().Be("2026-07-01 12:00:00 Europe/Copenhagen");
         });
     }
 }
