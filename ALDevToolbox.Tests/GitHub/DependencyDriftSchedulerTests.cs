@@ -18,7 +18,7 @@ namespace ALDevToolbox.Tests.GitHub;
 /// </summary>
 public sealed class DependencyDriftSchedulerTests : IDisposable
 {
-    private static readonly DateTime Tonight = new(2026, 10, 8, DependencyDriftScheduler.SweepHourUtc, 10, 0, DateTimeKind.Utc);
+    private static readonly DateTime Tonight = new(2026, 10, 8, DependencyDriftScheduler.DefaultHourUtc, 10, 0, DateTimeKind.Utc);
     private readonly TestDb _db = new();
     private readonly DeferredRepositoryRechecks _deferred = new();
 
@@ -28,13 +28,61 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
     public void Dispose() => _db.Dispose();
 
     [Fact]
-    public void It_runs_once_inside_its_hour()
+    public void Without_a_chosen_time_it_runs_once_inside_the_default_hour()
     {
         var today = DateOnly.FromDateTime(Tonight);
-        DependencyDriftScheduler.IsDue(Tonight, null).Should().BeTrue();
-        DependencyDriftScheduler.IsDue(Tonight, today).Should().BeFalse("it already ran tonight");
-        DependencyDriftScheduler.IsDue(Tonight.AddHours(1), null).Should().BeFalse("it is past the hour");
-        DependencyDriftScheduler.IsDue(Tonight.AddDays(1), today).Should().BeTrue();
+        var utc = TimeZoneInfo.Utc;
+        DependencyDriftScheduler.DueRunDate(Tonight, null, utc, null).Should().Be(today);
+        DependencyDriftScheduler.DueRunDate(Tonight, null, utc, today).Should().BeNull("it already ran tonight");
+        DependencyDriftScheduler.DueRunDate(Tonight.AddHours(5), null, utc, null).Should().Be(today, "a late poll still runs it");
+        DependencyDriftScheduler.DueRunDate(Tonight.Add(DependencyDriftScheduler.Window), null, utc, null).Should().BeNull("the window has passed");
+        DependencyDriftScheduler.DueRunDate(Tonight.AddHours(-1), null, utc, null).Should().BeNull("it is not time yet");
+        DependencyDriftScheduler.DueRunDate(Tonight.AddDays(1), null, utc, today).Should().Be(today.AddDays(1));
+    }
+
+    [Fact]
+    public void A_default_time_stays_in_utc_whatever_the_organisation_zone()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen");
+        DependencyDriftScheduler.DueRunDate(Tonight, null, zone, null).Should().Be(DateOnly.FromDateTime(Tonight));
+    }
+
+    [Fact]
+    public void A_chosen_time_is_read_in_the_organisation_zone()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen");
+        var evening = new TimeOnly(20, 0);
+        var date = DateOnly.FromDateTime(Tonight);
+        // 20:00 in Copenhagen is 18:00 or 19:00 UTC depending on the season.
+        var startUtc = TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(evening), zone);
+
+        DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(-5), evening, zone, null).Should().BeNull();
+        DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(5), evening, zone, null).Should().Be(date);
+        DependencyDriftScheduler.DueRunDate(startUtc.AddMinutes(5), evening, zone, date).Should().BeNull("it already ran today");
+        DependencyDriftScheduler.DueRunDate(startUtc.Add(DependencyDriftScheduler.Window).AddMinutes(5), evening, zone, null)
+            .Should().BeNull("the window has passed");
+    }
+
+    [Fact]
+    public void A_time_the_clocks_skip_runs_once_they_have_moved_on()
+    {
+        // 02:30 does not exist in Copenhagen on the last Sunday of March.
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Copenhagen");
+        var springForward = new DateTime(2027, 3, 28, 1, 5, 0, DateTimeKind.Utc); // 03:05 local, just after the jump
+
+        DependencyDriftScheduler.DueRunDate(springForward, new TimeOnly(2, 30), zone, null)
+            .Should().Be(new DateOnly(2027, 3, 28));
+    }
+
+    [Fact]
+    public void A_late_evening_time_keeps_its_window_past_midnight()
+    {
+        var late = new TimeOnly(23, 30);
+        var date = DateOnly.FromDateTime(Tonight);
+        var afterMidnight = date.AddDays(1).ToDateTime(new TimeOnly(0, 15), DateTimeKind.Utc);
+
+        DependencyDriftScheduler.DueRunDate(afterMidnight, late, TimeZoneInfo.Utc, null).Should().Be(date);
+        DependencyDriftScheduler.DueRunDate(afterMidnight, late, TimeZoneInfo.Utc, date).Should().BeNull();
     }
 
     [Theory]
@@ -162,6 +210,59 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
         check.PullRequestNumber.Should().BeNull("the pull request is no longer open");
         check.MissingPaths.Should().BeEmpty();
         check.CheckedAt.Should().BeAfter(yesterday);
+    }
+
+    [Theory]
+    [InlineData(-5, true)]
+    [InlineData(120, false)]
+    public async Task An_organisation_is_checked_at_the_time_it_chose(int minutesFromNow, bool checks)
+    {
+        const string repo = "cronus-dk/payment-import";
+        await SeedSolutionAsync("CRONUS A/S", repo, ownerId: null, blocked: null);
+        await ConnectGitHubAsync(link: false);
+        var yesterday = DateTime.UtcNow.AddDays(-1);
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                Repository = repo,
+                MissingPaths = [".gitignore"],
+                CheckedAt = yesterday,
+            });
+            await ctx.SaveChangesAsync();
+            // Only this organisation is visited: the fixture reads every organisation's
+            // rows as this one's, so another organisation on the default time would
+            // check these repositories whenever that time is near.
+            await ctx.Organizations.Where(o => o.Id != TestDb.DefaultOrgId)
+                .ExecuteUpdateAsync(s => s.SetProperty(o => o.IsPending, true));
+            // No display time zone, so the time is UTC.
+            await ctx.OrganizationSettings.ExecuteUpdateAsync(s => s.SetProperty(
+                o => o.RepositoryCheckTime, TimeOnly.FromDateTime(DateTime.UtcNow.AddMinutes(minutesFromNow))));
+        }
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+            .On(HttpMethod.Get, "/installation/repositories", HttpStatusCode.OK,
+                FakeGitHubApi.InstallationRepositoriesJson(repo))
+            .On(HttpMethod.Get, $"/repos/{repo}/contents/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .On(HttpMethod.Get, $"/repos/{repo}/pulls", HttpStatusCode.OK, "[]")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/ref/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var scheduler = NewScheduler(api);
+
+        await scheduler.RunTickAsync(CancellationToken.None);
+
+        await using (var read = _db.NewContext())
+        {
+            var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+            (check.CheckedAt > yesterday.AddMinutes(1)).Should().Be(checks);
+        }
+        if (!checks) return;
+
+        // Once a day: the next poll inside the same window leaves it alone.
+        var calls = api.Calls.Count;
+        await scheduler.RunTickAsync(CancellationToken.None);
+        api.Calls.Count.Should().Be(calls);
     }
 
     [Fact]

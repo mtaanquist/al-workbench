@@ -1015,6 +1015,7 @@
                 })
                 .ToList(),
             AutoUpdatePullRequests = _loadedProject.AutoUpdatePullRequests,
+            AutoWorkspaceFilesPullRequests = _loadedProject.AutoWorkspaceFilesPullRequests,
         };
         _dirty = false;
     }
@@ -1101,7 +1102,8 @@
                 Id is null ? null : _edit.AutoUpdatePullRequests,
                 // Asked only on create; the Customer tab changes it afterwards.
                 Id is null ? _edit.Hosting : null,
-                Id is null ? _edit.Kind : _loadedProject?.Kind ?? ProjectKind.Customer);
+                Id is null ? _edit.Kind : _loadedProject?.Kind ?? ProjectKind.Customer,
+                Id is null ? null : _edit.AutoWorkspaceFilesPullRequests);
 
             if (Id is null)
             {
@@ -1244,6 +1246,7 @@
         public List<RepoRow> Repos { get; set; } = new();
         /// <summary>Whether update pull requests are opened automatically (#1104). Only an existing solution offers it.</summary>
         public bool AutoUpdatePullRequests { get; set; }
+        public bool AutoWorkspaceFilesPullRequests { get; set; }
         /// <summary>Where the solution runs, asked on create only (#1780). Online unless chosen otherwise.</summary>
         public ProjectHostingType Hosting { get; set; } = ProjectHostingType.MicrosoftCloud;
 

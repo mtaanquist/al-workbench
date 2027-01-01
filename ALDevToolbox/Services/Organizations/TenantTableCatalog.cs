@@ -142,6 +142,11 @@ internal static class TenantTableCatalog
         // open pull requests would no longer be merged automatically. Its only parent
         // is organizations.
         "github_workbench_branch_heads",
+        // Which sets of workspace file changes have already been proposed to each
+        // repository. Restorable content: without it the nightly run would open again
+        // every workspace files pull request somebody had closed. Its only parent is
+        // organizations.
+        "github_workspace_files_offers",
         // Which repository file each learned pair last came from, and the
         // version of it already read. Restorable content: without it a restored
         // organisation would re-read every translation file once, which costs

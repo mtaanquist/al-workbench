@@ -11,7 +11,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace ALDevToolbox.Tests.Components;
 
 /// <summary>
-/// "Business Central version updates" on a solution's Repositories tab (issue #1104).
+/// "Automatic pull requests" on a solution's Repositories tab (issue #1104, and the
+/// workspace files kind beside it).
 /// The named user is a consultant who wants the update pull request waiting in GitHub
 /// the morning after a customer moves to a new Business Central: the option shows only
 /// where it can work, says when it still needs saving, and when the nightly run has
@@ -19,7 +20,7 @@ namespace ALDevToolbox.Tests.Components;
 /// </summary>
 public sealed class ProjectDetailAutoUpdatesTests : IDisposable
 {
-    private const string Heading = "Business Central version updates";
+    private const string Heading = "Automatic pull requests";
     private readonly BunitContext _ctx = new();
 
     public ProjectDetailAutoUpdatesTests()
@@ -36,7 +37,8 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
         RepositoryProvider provider = RepositoryProvider.GitHub,
         Action? onResume = null,
         int? viewer = null,
-        string? unsavedRepository = null) =>
+        string? unsavedRepository = null,
+        bool editFilesOn = false) =>
         _ctx.Render<ProjectDetailRepositories>(p => p
             .Add(c => c.CanManage, canManage)
             .Add(c => c.Providers, new[] { RepositoryProvider.GitHub, RepositoryProvider.AzureDevOps })
@@ -46,6 +48,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
             .Add(c => c.Edit, new ProjectDetail.EditModel
             {
                 AutoUpdatePullRequests = editOn,
+                AutoWorkspaceFilesPullRequests = editFilesOn,
                 Repos =
                 [
                     new ProjectDetail.RepoRow
@@ -175,7 +178,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
     {
         var cut = Render(Saved(on: true), editOn: true, viewer: 12, unsavedRepository: "https://github.com/cronus-dk/warehouse-ext");
 
-        cut.Find("small.field__hint").TextContent
+        cut.Find("#pd-auto-prs-owner").TextContent
             .Should().Contain("once you save, pull requests will be opened with your GitHub account");
     }
 
@@ -184,6 +187,30 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
     {
         var cut = Render(Saved(on: true), editOn: true, viewer: RunAsUserId, unsavedRepository: "https://github.com/cronus-dk/warehouse-ext");
 
-        cut.Find("small.field__hint").TextContent.Should().Contain("Pull requests are opened with your GitHub account.");
+        cut.Find("#pd-auto-prs-owner").TextContent.Should().Contain("Pull requests are opened with your GitHub account.");
+    }
+
+    [Fact]
+    public void Workspace_files_pull_requests_can_be_turned_on_alone_and_say_whose_account_they_use()
+    {
+        var cut = Render(Saved(on: false), editOn: false);
+
+        cut.Find("#pd-auto-workspace-files-prs").Change(true);
+
+        cut.FindAll("small.field__hint")[1].TextContent.Should().Contain("Save the solution to turn this on.");
+        cut.Find("#pd-auto-prs-owner").TextContent.Should().Contain("Pull requests will be opened with your GitHub account.");
+    }
+
+    [Fact]
+    public void A_stopped_run_shows_when_only_workspace_files_pull_requests_are_on()
+    {
+        var saved = Saved(on: false);
+        saved.AutoWorkspaceFilesPullRequests = true;
+        saved.AutoUpdatePullRequestsByUserId = RunAsUserId;
+        saved.AutoUpdatePullRequestsBlocked = "the person they are opened as no longer has an active account.";
+
+        var cut = Render(saved, editOn: false, editFilesOn: true);
+
+        cut.Markup.Should().Contain("Pull requests have stopped: the person they are opened as no longer has an active account.");
     }
 }

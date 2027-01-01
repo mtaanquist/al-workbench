@@ -7,6 +7,8 @@
 @inject GitHubAccessService GitHubAccess
 @inject GitHubRepositoryStandardsService Standards
 @inject WorkbenchPullRequestMergeService Merges
+@inject OrganizationAdminService OrgAdmin
+@inject DisplayTimeZone DisplayZone
 @inject PullRequestBuildPolicyService PullRequestBuilds
 @inject ILogger<AdminAdministrationRepositories> Log
 @using ALDevToolbox.Services
@@ -271,6 +273,15 @@
                         </div>
                     </SettingRow>
 
+                    @* When the daily repository pass runs for this organisation: the
+                       workspace files check, the version rescan and the automatic pull
+                       requests. Saved with the page's Save changes. *@
+                    <SettingRow Name="Daily repository check"
+                                Hint="@($"Repositories are checked and automatic pull requests opened at this time each day. Time zone: {_zoneLabel}. Pick an evening time so the builds they start run overnight.")">
+                        <input id="repository-check-time" type="time" class="input input--sm" required
+                               @bind="_checkTime" disabled="@_saving" aria-label="Daily repository check time" />
+                    </SettingRow>
+
                     @* Standards sit here rather than on a tab of their own for the
                        same reason the connection does: they are only meaningful
                        once a GitHub organisation is connected, and this is where
@@ -419,6 +430,11 @@
     private bool _savedAllowGitHub;
     private bool _mergeVersionUpdates;
     private bool _mergeWorkspaceFiles;
+    /// <summary>The time of day the daily repository pass runs, in the display zone.</summary>
+    private TimeOnly? _checkTime;
+    /// <summary>What <see cref="_checkTime"/> read on load, so an untouched default is not saved.</summary>
+    private TimeOnly? _savedCheckTime;
+    private string _zoneLabel = "UTC";
     private PullRequestBuildBranches _prBuildBranches;
     private string _prBuildBranchList = string.Empty;
     private Dictionary<string, string> _errors = new();
@@ -480,6 +496,16 @@
         _standardsSummary = await Standards.GetSummaryAsync();
         var merges = await Merges.GetSettingsAsync();
         (_mergeVersionUpdates, _mergeWorkspaceFiles) = (merges.VersionUpdates, merges.WorkspaceFiles);
+
+        // An organisation that never chose runs at the original hour in UTC; shown as
+        // today's local equivalent, and saved only if somebody changes it.
+        var zone = await DisplayZone.EnsureLoadedAsync();
+        var now = DateTime.UtcNow;
+        var time = await OrgAdmin.GetRepositoryCheckTimeAsync()
+            ?? TimeOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
+                now.Date.AddHours(DependencyDriftScheduler.DefaultHourUtc), zone));
+        _checkTime = _savedCheckTime = time;
+        _zoneLabel = DisplayTimeZone.Label(zone, now);
         var builds = await PullRequestBuilds.GetSettingsAsync();
         _prBuildBranches = builds.Branches;
         _prBuildBranchList = string.Join(", ", builds.ListedBranches);
@@ -493,6 +519,13 @@
         _errors = new();
         try
         {
+            if (_github is { IsConnected: true } && _checkTime is null)
+            {
+                throw new PlanValidationException(new Dictionary<string, string>
+                {
+                    ["RepositoryCheckTime"] = "Enter the time of day repositories should be checked, such as 20:00.",
+                });
+            }
             // First, so a branch list that does not validate saves nothing at all.
             if (_github is { IsConnected: true })
             {
@@ -508,6 +541,10 @@
             if (_github is { IsConnected: true })
             {
                 await Merges.SaveSettingsAsync(new WorkbenchAutoMergeSettings(_mergeVersionUpdates, _mergeWorkspaceFiles));
+                if (_checkTime != _savedCheckTime && _checkTime is { } time)
+                {
+                    await OrgAdmin.SetRepositoryCheckTimeAsync(time);
+                }
             }
             await ReloadAsync();
             // Saying only "Saved" here reads as "you are done", which is wrong
