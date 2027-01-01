@@ -230,6 +230,64 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_pull_request_that_fails_a_check_gets_a_failed_check_and_no_build()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.PullRequestRules.Add(new PullRequestRule
+            {
+                OrganizationId = TestDb.DefaultOrgId, Kind = Domain.ValueObjects.PullRequestRuleKind.NoCommitsFromBranch,
+                BaseBranch = "main", OtherBranch = "test", CreatedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        const string testSide = """{"ahead_by":1,"commits":[{"sha":"t1","commit":{"message":"Fix on test"},"parents":[{"sha":"m1"}]}]}""";
+        const string headSide = """{"ahead_by":2,"commits":[{"sha":"t1","commit":{"message":"Fix on test"},"parents":[{"sha":"m1"}]},{"sha":"abc1234","commit":{"message":"Mine"},"parents":[{"sha":"t1"}]}]}""";
+        var api = ApiAnswering(HttpStatusCode.NoContent)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/compare/m9...t1", HttpStatusCode.OK, testSide)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"t1"}}""")
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/git/ref/heads/main", HttpStatusCode.OK, """{"object":{"sha":"m9"}}""")
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/compare/m9...abc1234", HttpStatusCode.OK, headSide)
+            .On(new HttpMethod("PATCH"), "/repos/cronus-dk/customer-app/check-runs/555", HttpStatusCode.OK, "{}");
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(api: api, builds: builds).RunOneAsync(NewJob(), CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeFalse("merging it would take test's work into main");
+        api.Bodies.Should().Contain(b => b.Call.Contains("/check-runs/555") && b.Body.Contains("\"failure\"")
+            && b.Body.Contains("Contains commits from test"));
+    }
+
+    [Fact]
+    public async Task A_pull_request_that_passes_the_checks_is_built()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.PullRequestRules.Add(new PullRequestRule
+            {
+                OrganizationId = TestDb.DefaultOrgId, Kind = Domain.ValueObjects.PullRequestRuleKind.NoCommitsFromBranch,
+                BaseBranch = "main", OtherBranch = "test", CreatedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        var api = ApiAnswering(HttpStatusCode.NoContent)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"m1"}}""")
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/git/ref/heads/main", HttpStatusCode.OK, """{"object":{"sha":"m9"}}""")
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/compare/m9...m1", HttpStatusCode.OK, """{"ahead_by":0,"commits":[]}""");
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(api: api, builds: builds).RunOneAsync(NewJob(), CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_pull_request_into_a_listed_branch_is_built()
     {
         await ConfigureDeploymentAsync();

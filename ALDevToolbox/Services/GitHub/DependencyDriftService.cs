@@ -479,11 +479,20 @@ public sealed class DependencyDriftService
     /// repositories are not checked (issue #1081). The Repositories list shows the same
     /// answer, so the two cannot disagree about what a customer runs.
     /// </summary>
-    public async Task<IReadOnlyDictionary<int, YardstickEnvironment>> YardstickEnvironmentsAsync(
-        IReadOnlyCollection<int> projectIds, CancellationToken ct = default)
+    public Task<IReadOnlyDictionary<int, YardstickEnvironment>> YardstickEnvironmentsAsync(
+        IReadOnlyCollection<int> projectIds, CancellationToken ct = default) =>
+        YardstickEnvironmentsAsync(_db, projectIds, ct);
+
+    /// <summary>
+    /// <see cref="YardstickEnvironmentsAsync(IReadOnlyCollection{int}, CancellationToken)"/>
+    /// on a context of the caller's, for a service that needs the answer and nothing else
+    /// this one holds (the pull request checks, <see cref="PullRequestRuleService"/>).
+    /// </summary>
+    public static async Task<IReadOnlyDictionary<int, YardstickEnvironment>> YardstickEnvironmentsAsync(
+        AppDbContext db, IReadOnlyCollection<int> projectIds, CancellationToken ct = default)
     {
         if (projectIds.Count == 0) return new Dictionary<int, YardstickEnvironment>();
-        var environments = await _db.OeProjectEnvironments.AsNoTracking()
+        var environments = await db.OeProjectEnvironments.AsNoTracking()
             .Where(EnvironmentQueries.NotSoftDeleted)
             .Where(e => projectIds.Contains(e.ProjectId) && e.MissingSince == null && e.Version != null)
             .Select(e => new { e.Id, e.ProjectId, e.Name, e.Type, e.Version })
@@ -503,7 +512,7 @@ public sealed class DependencyDriftService
         // some tiers report their minor version badly, and a customer without a gateway
         // has nothing else. A solution moved back to Microsoft's cloud ignores what it
         // kept, since its environments report theirs.
-        var typed = await _db.OeProjects.AsNoTracking()
+        var typed = await db.OeProjects.AsNoTracking()
             .Where(p => projectIds.Contains(p.Id) && p.BcVersionOverride != null)
             .Select(p => new { p.Id, p.HostingType, p.BcVersionOverride })
             .ToListAsync(ct);

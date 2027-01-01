@@ -53,6 +53,7 @@ public static class GitHubRegistration
         services.AddScoped<WorkbenchPullRequestMergeService>();
         // Which pull requests and pushes are built at all (#1953).
         services.AddScoped<PullRequestBuildPolicyService>();
+        services.AddScoped<PullRequestRuleService>();
         services.AddScoped<ExtensionChangeDetector>();
         services.AddSingleton<GitHubWebhookQueue>();
         // Repositories to read again once a running check finishes (#1942); drained by DependencyDriftScheduler.

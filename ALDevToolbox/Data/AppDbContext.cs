@@ -218,6 +218,8 @@ public class AppDbContext : DbContext
     // automatic run never offers a closed one again (#1104).
     public DbSet<GitHubUpdatePullRequest> GitHubUpdatePullRequests => Set<GitHubUpdatePullRequest>();
     public DbSet<GitHubWorkbenchBranchHead> GitHubWorkbenchBranchHeads => Set<GitHubWorkbenchBranchHead>();
+    // Checks an organisation runs on pull requests before building them.
+    public DbSet<PullRequestRule> PullRequestRules => Set<PullRequestRule>();
     // Every set of workspace file changes the workbench proposed, so the automatic run
     // never offers one a team closed again.
     public DbSet<GitHubWorkspaceFilesOffer> GitHubWorkspaceFilesOffers => Set<GitHubWorkspaceFilesOffer>();
@@ -373,6 +375,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<GitHubRepositoryFileCheck>(modelBuilder);
         ScopeToOrganization<GitHubUpdatePullRequest>(modelBuilder);
         ScopeToOrganization<GitHubWorkbenchBranchHead>(modelBuilder);
+        ScopeToOrganization<PullRequestRule>(modelBuilder);
         ScopeToOrganization<GitHubWorkspaceFilesOffer>(modelBuilder);
         ScopeToOrganization<OeRelease>(modelBuilder);
         ScopeToOrganization<OeReleaseDependency>(modelBuilder);
