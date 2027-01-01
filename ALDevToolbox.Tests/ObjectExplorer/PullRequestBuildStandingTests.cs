@@ -1,3 +1,4 @@
+using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Services.ObjectExplorer;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
@@ -29,7 +30,7 @@ public sealed class PullRequestBuildStandingTests : IDisposable
 
         var standing = await StandingAsync(releaseId);
 
-        standing.Should().Be(new PullRequestBuildStanding(Closed: false, Replaced: false, CheckRunId: 555));
+        standing.Should().Be(new PullRequestBuildStanding(Closed: false, Replaced: false, CheckRunId: 555, FailureMessage: null));
     }
 
     [Fact]
@@ -62,13 +63,38 @@ public sealed class PullRequestBuildStandingTests : IDisposable
         (await StandingAsync(releaseId))!.Closed.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task A_build_closed_while_it_ran_keeps_the_answer_it_was_closed_with()
+    {
+        // The stuck-build sweep closed it while the run was indexing; the run's own
+        // finish arrives second and must not overwrite that.
+        var projectId = await SeedProjectAsync();
+        var releaseId = await SeedBuildAsync(projectId, Head, ProjectBuildStatus.Building, checkRunId: 555);
+        await using (var ctx = _db.NewContext())
+        {
+            (await NewService(ctx).MarkBuildFailedAsync(releaseId, "The build took too long.")).Should().BeTrue();
+        }
+
+        await using (var ctx = _db.NewContext())
+        {
+            var service = NewService(ctx);
+            (await service.MarkBuildReadyAsync(releaseId, "27.1")).Should().BeFalse();
+            (await service.MarkBuildFailedAsync(releaseId, "Something else.")).Should().BeFalse();
+        }
+
+        var standing = await StandingAsync(releaseId);
+        standing!.Closed.Should().BeTrue();
+        standing.FailureMessage.Should().Be("The build took too long.");
+    }
+
+    private ProjectBuildService NewService(AppDbContext ctx) => new(
+        ctx, _db.OrgContext, new ProjectAccess(ctx, _db.OrgContext),
+        null!, null!, null!, null!, null!, null!, null!, TimeProvider.System, NullLogger<ProjectBuildService>.Instance);
+
     private async Task<PullRequestBuildStanding?> StandingAsync(int releaseId)
     {
         await using var ctx = _db.NewContext();
-        var service = new ProjectBuildService(
-            ctx, _db.OrgContext, new ProjectAccess(ctx, _db.OrgContext),
-            null!, null!, null!, null!, null!, null!, null!, TimeProvider.System, NullLogger<ProjectBuildService>.Instance);
-        return await service.GetPullRequestBuildStandingAsync(releaseId, TestContext.Current.CancellationToken);
+        return await NewService(ctx).GetPullRequestBuildStandingAsync(releaseId, TestContext.Current.CancellationToken);
     }
 
     private async Task<int> SeedProjectAsync()

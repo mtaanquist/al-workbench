@@ -67,6 +67,28 @@ public sealed class PullRequestRebuildService
     }
 
     /// <summary>
+    /// Which of <paramref name="repositoryIds"/> the caller may build pull requests of
+    /// again: those on solutions they manage. Only decides what the Repositories list
+    /// offers; <see cref="RebuildAsync"/> checks again.
+    /// </summary>
+    public async Task<HashSet<int>> RebuildableRepositoryIdsAsync(IReadOnlyCollection<int> repositoryIds, CancellationToken ct = default)
+    {
+        if (repositoryIds.Count == 0) return [];
+        var snapshot = await _access.GetSnapshotAsync(ct);
+        var manageable = await _db.OeProjects.AsNoTracking()
+            .Where(ProjectAccess.ManageProjectPredicate(snapshot))
+            .Where(p => p.DeletedAt == null)
+            .Select(p => p.Id)
+            .ToListAsync(ct);
+        var ids = repositoryIds.ToList();
+        return (await _db.OeProjectRepositories.AsNoTracking()
+                .Where(r => ids.Contains(r.Id) && manageable.Contains(r.ProjectId))
+                .Select(r => r.Id)
+                .ToListAsync(ct))
+            .ToHashSet();
+    }
+
+    /// <summary>
     /// The open pull requests on solution repository <paramref name="repositoryId"/>,
     /// each with its newest build here. For anyone who can see the solution.
     /// </summary>
@@ -120,8 +142,19 @@ public sealed class PullRequestRebuildService
         await _access.EnsureCanManageAsync(repository.ProjectId, repository.Project!.CreatedByUserId, ct);
 
         var read = await ReadAsync(installationId, $"{owner}/{name}", number, deliveryId: "build-again", ct);
-        var job = read.Job ?? throw Refuse(read.Refusal!);
-        if (!_queue.TryEnqueueRebuild(job))
+        var job = (read.Job ?? throw Refuse(read.Refusal!)) with { OnlyProjectId = repository.ProjectId };
+        // This solution's builds of the pull request that have not finished: the ones
+        // asking again replaces. Other solutions tracking the repository are not this
+        // caller's to stop.
+        var running = await _db.OeProjectBuilds.AsNoTracking()
+            .Where(b => b.ProjectId == repository.ProjectId
+                        && b.Trigger == ProjectBuildTrigger.PullRequest
+                        && b.PullRequestNumber == number
+                        && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building)
+                        && b.ReleaseId != null)
+            .Select(b => b.ReleaseId!.Value)
+            .ToListAsync(ct);
+        if (!_queue.TryEnqueueRebuild(job, running))
         {
             throw Refuse("Not started: AL Workbench is busy with other pull requests. Try again in a minute.");
         }
@@ -165,7 +198,7 @@ public sealed class PullRequestRebuildService
         var job = GitHubPullRequestJobReader.Read(
             installationId, repository, pullRequest, deliveryId, _logger, isOpened: false, isRetarget: false);
         return job is null
-            ? new(null, $"Not started: AL Workbench does not build pull request #{number}. It comes from a fork outside your organisation, or its branch name cannot be used.")
+            ? new(null, $"Not started: AL Workbench does not build pull request #{number}. It may come from a fork outside your organisation, or its branch name cannot be used.")
             : new(job, null);
     }
 

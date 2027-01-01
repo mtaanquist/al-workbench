@@ -239,7 +239,8 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
                 read = await rebuilds.ReadAsync(rerun.InstallationId, rerun.RepositoryFullName, number, rerun.DeliveryId, ct)
                     .ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException)
+            catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException
+                                           or System.Text.Json.JsonException)
             {
                 _logger.LogWarning(ex, "Could not read {Repository}#{Number} again for a re-run.", rerun.RepositoryFullName, number);
                 continue;
@@ -520,10 +521,17 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         }
 
         var checks = scope.ServiceProvider.GetRequiredService<GitHubCheckRunService>();
-        var toBuild = matches;
+        // Asked for one solution ("Build a pull request again"): only that one builds.
+        // matches stays whole, since the oldest solution's run carries the fixed name.
+        var mine = job.OnlyProjectId is int only ? matches.Where(m => m.ProjectId == only).ToList() : matches;
+        if (mine.Count == 0) return;
+        var toBuild = mine;
         if (await NotBuiltBecauseAsync(job, scope, ct).ConfigureAwait(false) is { } notBuilt)
         {
-            toBuild = await ReportNotBuiltAsync(job, matches, notBuilt, checks, ct).ConfigureAwait(false);
+            // Reported across every match, so the oldest solution keeps the fixed check
+            // name; those already said "Not built" when the pull request was opened.
+            toBuild = (await ReportNotBuiltAsync(job, matches, notBuilt, checks, ct).ConfigureAwait(false))
+                .Where(m => mine.Contains(m)).ToList();
             if (toBuild.Count == 0) return;
         }
         else if (job.IsRetarget)

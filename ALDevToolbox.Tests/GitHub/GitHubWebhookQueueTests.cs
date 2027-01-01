@@ -211,7 +211,7 @@ public sealed class GitHubWebhookQueueTests
     }
 
     [Fact]
-    public void Asking_for_a_build_again_stops_the_build_running_for_the_same_commit()
+    public void Asking_for_a_build_again_stops_only_the_named_build_of_the_same_commit()
     {
         // Being asked again is how a person says the running build is stuck, so unlike
         // a second delivery for the same head it does stop it.
@@ -220,11 +220,14 @@ public sealed class GitHubWebhookQueueTests
         queue.TryEnqueuePullRequest(job).Should().BeTrue();
         queue.Reader.TryRead(out _);
         using var running = new CancellationTokenSource();
-        queue.BeginBuild(job.Key, running);
+        queue.BeginBuild(job.Key, running, releaseId: 7);
+        using var otherSolution = new CancellationTokenSource();
+        queue.BeginBuild(job.Key, otherSolution, releaseId: 8);
 
-        queue.TryEnqueueRebuild(job).Should().BeTrue();
+        queue.TryEnqueueRebuild(job, [7]).Should().BeTrue();
 
         running.IsCancellationRequested.Should().BeTrue();
+        otherSolution.IsCancellationRequested.Should().BeFalse("another solution's build of the pull request is not the asker's to stop");
         queue.Reader.TryRead(out var queued).Should().BeTrue();
         queued.Should().Be(job);
         queue.IsLatest(job.Key, "aaa").Should().BeTrue("the commit asked for again is still the newest head");
@@ -237,9 +240,9 @@ public sealed class GitHubWebhookQueueTests
         for (var i = 0; i < GitHubWebhookQueue.Capacity; i++) queue.TryEnqueue(Job("fill", number: 1000 + i));
         var job = Job("aaa");
         using var running = new CancellationTokenSource();
-        queue.BeginBuild(job.Key, running);
+        queue.BeginBuild(job.Key, running, releaseId: 7);
 
-        queue.TryEnqueueRebuild(job).Should().BeFalse();
+        queue.TryEnqueueRebuild(job, [7]).Should().BeFalse();
 
         running.IsCancellationRequested.Should().BeFalse("nothing replaces the running build");
     }

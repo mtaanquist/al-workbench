@@ -387,7 +387,8 @@
                                         <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
                                                 @onclick="() => ChangeTemplateAsync(row)">Change template</button>
                                     }
-                                    @if (_canUseGitHub && row.FullName is not null && row.Files?.OpenPullRequestCount is not 0)
+                                    @if (_canUseGitHub && row.FullName is not null && row.Files?.OpenPullRequestCount is not 0
+                                         && _rebuildable.Contains(row.RepositoryId))
                                     {
                                         <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
                                                 @onclick="() => RebuildAsync(row)">Build a pull request again</button>
@@ -536,6 +537,8 @@
     private string _renameFrom = string.Empty;
     private bool _loadFailed;
     private bool _canUseGitHub;
+    /// <summary>Rows on solutions the user manages, which may offer "Build a pull request again".</summary>
+    private HashSet<int> _rebuildable = [];
     private bool _filesChanged;
     private GitHubRepositoryReadiness? _readiness;
     private bool _busy;
@@ -671,6 +674,10 @@
             _sharedIds = _shared.Select(p => p.Id).ToHashSet();
             _filesChanged = await list.WorkspaceFilesChangedSinceCheckAsync();
             _canUseGitHub = await CanUseGitHubAsync(services);
+            _rebuildable = _canUseGitHub
+                ? await services.GetRequiredService<PullRequestRebuildService>()
+                    .RebuildableRepositoryIdsAsync(_rows.Select(r => r.RepositoryId).ToList())
+                : [];
         }
         catch (Exception ex)
         {

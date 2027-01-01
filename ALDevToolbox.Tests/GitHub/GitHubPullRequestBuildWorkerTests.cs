@@ -1054,6 +1054,24 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_build_asked_for_on_one_solution_builds_only_that_one_under_its_own_name()
+    {
+        // "Build a pull request again" is checked against one solution; another solution
+        // sharing the repository is not the asker's to build. The asked-for solution keeps
+        // the name it always has, which is not the fixed one when it is not the oldest.
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var second = await SeedSolutionTrackingTheRepositoryAsync("CRONUS Second Solution", "https://github.com/CRONUS-dk/customer-app");
+        var api = ApiAnswering(HttpStatusCode.NoContent);
+
+        await NewWorker(api: api, builds: new ProjectBuildQueue())
+            .RunOneAsync(NewJob() with { OnlyProjectId = second }, CancellationToken.None);
+
+        CheckRunNames(api).Should().Equal("AL Workbench / Build (CRONUS Second Solution)");
+    }
+
+    [Fact]
     public async Task A_repository_two_solutions_still_share_gives_the_fixed_name_to_the_oldest_only()
     {
         // From before a repository could belong to only one solution (#1200).

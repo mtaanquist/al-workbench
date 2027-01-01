@@ -38,6 +38,11 @@ public closed record GitHubWebhookJob(
 /// membership question again with the installation token before anything is cloned.
 /// <see cref="AuthorLogin"/> is who to ask about, and who the check run names as the
 /// source of the code.</para>
+///
+/// <para><see cref="OnlyProjectId"/> is set by "Build a pull request again" in the
+/// workbench, which is asked for, and checked against, one solution: only that solution
+/// builds. Null for what GitHub sends, which builds every solution tracking the
+/// repository.</para>
 /// </summary>
 public sealed record GitHubPullRequestJob(
     long InstallationId,
@@ -53,9 +58,11 @@ public sealed record GitHubPullRequestJob(
     DateTimeOffset? UpdatedAt = null,
     bool IsOpened = false,
     string DefaultBranch = "",
-    bool IsRetarget = false)
+    bool IsRetarget = false,
+    int? OnlyProjectId = null)
     : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId)
 {
+
     /// <summary>
     /// The pull request this job is about, as a key: one build at a time per
     /// <c>(installation, repository, pull request)</c>. Lower-cased because GitHub
@@ -285,24 +292,30 @@ public sealed class GitHubWebhookQueue : JobQueue<GitHubWebhookJob>
 
     /// <summary>
     /// Queues a pull-request <paramref name="job"/> somebody asked to build again, and
-    /// stops every build still running for that pull request, as one step. False, with
-    /// nothing changed, when the queue is full.
+    /// stops the builds of it named by <paramref name="stopReleaseIds"/> that are still
+    /// running, as one step. False, with nothing changed, when the queue is full.
     ///
     /// <para>Unlike <see cref="TryEnqueuePullRequest"/>, the running builds are stopped
     /// even when the head has not moved: being asked again is how a person says the one
-    /// running is stuck. A build of the same commit still waiting for a worker is left
-    /// here and steps aside when it starts, because a newer build of its commit exists.</para>
+    /// running is stuck. Only the named builds stop, so one solution's request leaves
+    /// another solution's build of the same pull request alone. A build of the same
+    /// commit still waiting for a worker is left here and steps aside when it starts,
+    /// because a newer build of its commit exists.</para>
     /// </summary>
-    public bool TryEnqueueRebuild(GitHubPullRequestJob job)
+    public bool TryEnqueueRebuild(GitHubPullRequestJob job, IReadOnlyCollection<int> stopReleaseIds)
     {
         ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(stopReleaseIds);
         var record = Record(job.Key, job.HeadSha, job.UpdatedAt);
         if (!TryWrite(job))
         {
             Restore(job.Key, record);
             return false;
         }
-        if (record.IsNewest) CancelRunning(job.Key);
+        if (record.IsNewest)
+        {
+            foreach (var releaseId in stopReleaseIds) CancelBuild(releaseId);
+        }
         return true;
     }
 

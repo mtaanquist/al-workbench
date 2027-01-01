@@ -871,7 +871,9 @@ things now get it going again, all of them through the ordinary pull-request pat
 - **"Build a pull request again" on the Repositories list.** A row's menu lists the
   repository's open pull requests (GitHub's first 50, newest first) with how each one's
   newest build here went, and builds the one picked at its current head. Listing is for
-  anyone who can see the solution; building needs the same rights as a manual build.
+  anyone who can see the solution; building needs the same rights as a manual build, and
+  the action is only offered on solutions the person manages. It builds that one solution
+  only: a repository an older solution still shares (#1200) keeps its other builds.
 - **A stuck build is closed.** Every five minutes `GitHubWebhookRecoveryScheduler` fails a
   pull-request build that has been building for more than three hours or waiting for
   more than twelve, completes its check run as `neutral` saying how to build it again,
@@ -881,13 +883,19 @@ things now get it going again, all of them through the ordinary pull-request pat
 
 A pull request read again goes through `GitHubPullRequestJobReader`, the reader the
 webhook delivery uses, so the fork and git-safety rules are the same, and then through
-the branch rule and "no extension changes" like any delivery. Asking again stops every
-build of that pull request still running even though the head has not moved (a second
-delivery for the same head does not). The stopped run, and a build of the same commit
-still waiting for a worker when it starts, find a newer build of their commit, are failed
-as replaced and close their own check runs as `neutral`, so nothing spins beside the new
-one. A run the stuck sweep closed finds its build already closed and leaves the row and
-the check as the sweep left them.
+the branch rule and "no extension changes" like any delivery. Asking again stops the
+builds of that pull request still running even though the head has not moved (a second
+delivery for the same head does not): every solution's for a Re-run, the one solution's
+for the Repositories action. The stopped run, and a build of the same commit still
+waiting for a worker when it starts, find a newer build of their commit, are failed as
+stopped to build again and close their own check runs as `neutral`, so nothing spins
+beside the new one.
+
+A build's finish is one conditional write that only moves a queued or building row, so
+when the sweep and the run finish the same build, the first one stands. A run the sweep
+closed (while it waited, or in the index work a stop does not reach) leaves the build and
+its check run as the sweep left them, completes no check and merges nothing, and fails
+its release with the sweep's message.
 
 ### Branch watching (#963)
 

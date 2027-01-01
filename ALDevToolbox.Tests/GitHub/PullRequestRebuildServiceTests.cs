@@ -80,14 +80,22 @@ public sealed class PullRequestRebuildServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Building_again_stops_the_build_still_running_for_the_pull_request()
+    public async Task Building_again_stops_only_this_solutions_build_of_the_pull_request()
     {
+        // Another solution tracking the same repository is not the asker's to stop or build.
         await ConfigureDeploymentAsync();
         var repositoryId = await SeedAsync();
+        var projectId = await ProjectIdAsync(repositoryId);
+        var otherRepositoryId = await SeedAsync(ProjectVisibility.Private);
+        var otherProjectId = await ProjectIdAsync(otherRepositoryId);
+        var mine = await SeedBuildAsync(projectId, repositoryId, 7, Head, ProjectBuildStatus.Building, withRelease: true);
+        var theirs = await SeedBuildAsync(otherProjectId, otherRepositoryId, 7, Head, ProjectBuildStatus.Building, withRelease: true);
         var key = new GitHubPullRequestJob(InstallationId, Repo, string.Empty, 7, Head, string.Empty, string.Empty, string.Empty).Key;
         using var stuck = new CancellationTokenSource();
+        using var other = new CancellationTokenSource();
         _queue.Announce(key, Head);
-        _queue.BeginBuild(key, stuck);
+        _queue.BeginBuild(key, stuck, mine);
+        _queue.BeginBuild(key, other, theirs);
 
         await using (var ctx = _db.NewContext())
         {
@@ -95,6 +103,21 @@ public sealed class PullRequestRebuildServiceTests : IDisposable
         }
 
         stuck.IsCancellationRequested.Should().BeTrue();
+        other.IsCancellationRequested.Should().BeFalse();
+        _queue.Reader.TryRead(out var queued).Should().BeTrue();
+        queued.Should().BeOfType<GitHubPullRequestJob>().Which.OnlyProjectId.Should().Be(projectId);
+    }
+
+    [Fact]
+    public async Task Only_repositories_on_solutions_the_user_manages_offer_building_again()
+    {
+        var managed = await SeedAsync();
+        var readOnly = await SeedAsync(ProjectVisibility.ReadOnly);
+
+        await using var ctx = _db.NewContext();
+        var ids = await NewService(ctx, new FakeGitHubApi()).RebuildableRepositoryIdsAsync([managed, readOnly]);
+
+        ids.Should().BeEquivalentTo([managed]);
     }
 
     [Fact]
@@ -224,7 +247,7 @@ public sealed class PullRequestRebuildServiceTests : IDisposable
         ctx.OeProjects.Add(new OeProject
         {
             OrganizationId = TestDb.DefaultOrgId,
-            Name = "CRONUS A/S customer app",
+            Name = $"CRONUS A/S customer app ({visibility})",
             DefaultArtifactCountry = "dk",
             Visibility = visibility,
             CreatedAt = now,
@@ -241,13 +264,33 @@ public sealed class PullRequestRebuildServiceTests : IDisposable
         return await ctx.OeProjectRepositories.Where(r => r.Id == repositoryId).Select(r => r.ProjectId).SingleAsync();
     }
 
-    private async Task SeedBuildAsync(int projectId, int repositoryId, int number, string headSha, string status)
+    /// <summary>Seeds a pull-request build; answers its release id when <paramref name="withRelease"/>, else 0.</summary>
+    private async Task<int> SeedBuildAsync(
+        int projectId, int repositoryId, int number, string headSha, string status, bool withRelease = false)
     {
         await using var ctx = _db.NewContext();
+        int? releaseId = null;
+        if (withRelease)
+        {
+            var release = new OeRelease
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                Label = "CRONUS A/S customer app",
+                Kind = "project",
+                Status = "ingesting",
+                ImportedAt = DateTime.UtcNow,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            };
+            ctx.OeReleases.Add(release);
+            await ctx.SaveChangesAsync();
+            releaseId = release.Id;
+        }
         ctx.OeProjectBuilds.Add(new OeProjectBuild
         {
             OrganizationId = TestDb.DefaultOrgId,
             ProjectId = projectId,
+            ReleaseId = releaseId,
             Status = status,
             Trigger = ProjectBuildTrigger.PullRequest,
             PullRequestNumber = number,
@@ -256,5 +299,6 @@ public sealed class PullRequestRebuildServiceTests : IDisposable
             StartedAt = DateTime.UtcNow,
         });
         await ctx.SaveChangesAsync();
+        return releaseId ?? 0;
     }
 }

@@ -669,22 +669,32 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
         CancellationToken ct)
     {
         var db = services.GetRequiredService<AppDbContext>();
-        var builds = await db.OeProjectBuilds
+        var candidates = await db.OeProjectBuilds.AsNoTracking()
             .Where(b => b.Trigger == ProjectBuildTrigger.PullRequest
                         && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
             .Where(which)
             .ToListAsync(ct).ConfigureAwait(false);
-        if (builds.Count == 0) return 0;
+        if (candidates.Count == 0) return 0;
 
         var now = _clock.GetUtcNow().UtcDateTime;
-        var said = builds.ToDictionary(b => b.Id, say);
-        foreach (var build in builds)
+        var said = candidates.ToDictionary(b => b.Id, say);
+        // One conditional write per build: a run that finished since the read keeps its
+        // own answer, and only the builds this actually closed are stopped and answered.
+        var builds = new List<OeProjectBuild>(candidates.Count);
+        foreach (var build in candidates)
         {
-            build.Status = ProjectBuildStatus.Failed;
-            build.FailureMessage = said[build.Id].Message;
-            build.FinishedAt = now;
+            var message = said[build.Id].Message;
+            var closed = await db.OeProjectBuilds
+                .Where(b => b.Id == build.Id
+                            && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(b => b.Status, ProjectBuildStatus.Failed)
+                    .SetProperty(b => b.FailureMessage, message)
+                    .SetProperty(b => b.FinishedAt, now), ct)
+                .ConfigureAwait(false);
+            if (closed > 0) builds.Add(build);
         }
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        if (builds.Count == 0) return 0;
         _logger.LogWarning(
             "Closed {Count} {What} pull-request build(s) in organisation {OrgId}.",
             builds.Count, what, builds[0].OrganizationId);

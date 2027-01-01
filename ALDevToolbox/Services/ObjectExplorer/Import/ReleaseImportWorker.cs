@@ -295,6 +295,9 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 RepositoryId: source.RepositoryId,
                 HeadSha: source.HeadSha,
                 InstallationToken: installationToken);
+            // False once the build turns out to have been closed elsewhere while it ran
+            // (the stuck-build sweep): that answer, and the check run it gave, stand.
+            var finished = true;
             try
             {
                 var outcome = await buildService.BuildAsync(source.ProjectId, job.ReleaseId, options, buildCt).ConfigureAwait(false);
@@ -305,14 +308,14 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 {
                     const string Message = "No extensions compiled successfully. See the build report on the release.";
                     await importer.MarkFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
-                    await buildService.MarkBuildFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
+                    finished = await buildService.MarkBuildFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
                 }
                 else
                 {
                     await importer.ProcessReleaseAsync(job.ReleaseId, outcome.Uploads, job.StoreSymbolReference, ct).ConfigureAwait(false);
                     await buildService.MarkCompiledResultsIngestedAsync(job.ReleaseId, ct).ConfigureAwait(false);
-                    await buildService.MarkBuildReadyAsync(job.ReleaseId, outcome.BcVersion, ct).ConfigureAwait(false);
-                    await buildService.RecordLicenceCheckAsync(job.ReleaseId, ct).ConfigureAwait(false);
+                    finished = await buildService.MarkBuildReadyAsync(job.ReleaseId, outcome.BcVersion, ct).ConfigureAwait(false);
+                    if (finished) await buildService.RecordLicenceCheckAsync(job.ReleaseId, ct).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (superseded.IsCancellationRequested && !ct.IsCancellationRequested
@@ -344,7 +347,15 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 var message = FriendlyMessage(ex);
                 _logger.LogError(ex, "Release {ReleaseId} pull-request build failed.", job.ReleaseId);
                 await importer.MarkFailedAsync(job.ReleaseId, message, ct).ConfigureAwait(false);
-                await buildService.MarkBuildFailedAsync(job.ReleaseId, message, ct).ConfigureAwait(false);
+                finished = await buildService.MarkBuildFailedAsync(job.ReleaseId, message, ct).ConfigureAwait(false);
+            }
+
+            // Closed while it ran, in a stretch the stop did not reach (the index work
+            // runs to the end once started): no check run, and no merge.
+            if (!finished
+                && await StepAsideAsync(job, source, buildService, importer, checks, whenStopped: false).ConfigureAwait(false))
+            {
+                return;
             }
 
             var conclusion = await checks.CompleteAsync(
@@ -377,8 +388,11 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
         }
     }
 
+    /// <summary>What the release of a pull-request build says when the build was closed elsewhere without a message.</summary>
+    internal const string ClosedElsewhereMessage = "The build was closed before it finished.";
+
     /// <summary>What a pull-request build replaced by a newer build of the same commit says, on the build and on its check run.</summary>
-    internal const string ReplacedMessage = "Replaced by a new build of the same commit, which somebody asked for.";
+    internal const string ReplacedMessage = "Stopped because somebody asked for this commit to be built again.";
 
     /// <summary>
     /// Ends a pull-request build that should not run on, or answers false when it
@@ -404,6 +418,10 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
         {
             _logger.LogInformation(
                 "Pull-request build for release {ReleaseId} was closed while it waited or ran; not building it.", job.ReleaseId);
+            // The build and its check run stay as the closer left them; the release
+            // follows the build, or it would read as importing for good.
+            await importer.MarkFailedAsync(job.ReleaseId, standing.FailureMessage ?? ClosedElsewhereMessage, CancellationToken.None)
+                .ConfigureAwait(false);
             return true;
         }
         if (!standing.Replaced && !whenStopped) return false;
@@ -415,7 +433,7 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
         {
             await checks.AbandonAsync(
                 source.InstallationId, source.RepositoryFullName, checkRunId, ReplacedMessage, CancellationToken.None,
-                title: "Replaced by a new build").ConfigureAwait(false);
+                title: "Stopped to build again").ConfigureAwait(false);
         }
         return true;
     }
