@@ -20,8 +20,9 @@ public partial class AddPullRequestRules : Migration
                     .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
                 organization_id = table.Column<int>(type: "integer", nullable: false),
                 kind = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
-                base_branch = table.Column<string>(type: "character varying(255)", maxLength: 255, nullable: false),
-                other_branch = table.Column<string>(type: "character varying(255)", maxLength: 255, nullable: false),
+                base_branch = table.Column<string>(type: "character varying(255)", maxLength: 255, nullable: true),
+                other_branch = table.Column<string>(type: "character varying(255)", maxLength: 255, nullable: true),
+                enabled = table.Column<bool>(type: "boolean", nullable: false),
                 created_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
             },
             constraints: table =>
@@ -39,7 +40,8 @@ public partial class AddPullRequestRules : Migration
             name: "ux_pull_request_rules_org_kind_branches",
             table: "pull_request_rules",
             columns: new[] { "organization_id", "kind", "base_branch", "other_branch" },
-            unique: true);
+            unique: true)
+            .Annotation("Npgsql:NullsDistinct", false);
     }
 
     /// <inheritdoc />

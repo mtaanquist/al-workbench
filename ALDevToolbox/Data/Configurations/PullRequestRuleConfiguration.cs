@@ -14,8 +14,11 @@ internal sealed class PullRequestRuleConfiguration : IEntityTypeConfiguration<Pu
         entity.Property(e => e.OrganizationId).HasColumnName("organization_id").IsRequired();
         // By name, so a kind added later needs no renumbering.
         entity.Property(e => e.Kind).HasColumnName("kind").HasConversion<string>().HasMaxLength(64).IsRequired();
-        entity.Property(e => e.BaseBranch).HasColumnName("base_branch").HasMaxLength(255).IsRequired();
-        entity.Property(e => e.OtherBranch).HasColumnName("other_branch").HasMaxLength(255).IsRequired();
+        // Null: each repository's default branch.
+        entity.Property(e => e.BaseBranch).HasColumnName("base_branch").HasMaxLength(255);
+        // Null for kinds that name no second branch.
+        entity.Property(e => e.OtherBranch).HasColumnName("other_branch").HasMaxLength(255);
+        entity.Property(e => e.Enabled).HasColumnName("enabled").IsRequired();
         entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
 
         entity.HasOne(e => e.Organization)
@@ -25,6 +28,8 @@ internal sealed class PullRequestRuleConfiguration : IEntityTypeConfiguration<Pu
 
         entity.HasIndex(e => new { e.OrganizationId, e.Kind, e.BaseBranch, e.OtherBranch })
             .IsUnique()
+            // Two rules differing only in a null (default branch, no second branch) are the same rule.
+            .AreNullsDistinct(false)
             .HasDatabaseName("ux_pull_request_rules_org_kind_branches");
     }
 }

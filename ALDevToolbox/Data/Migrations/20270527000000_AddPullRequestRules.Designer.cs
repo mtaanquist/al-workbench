@@ -6713,7 +6713,6 @@ partial class AddPullRequestRules
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
 
                 b.Property<string>("BaseBranch")
-                    .IsRequired()
                     .HasMaxLength(255)
                     .HasColumnType("character varying(255)")
                     .HasColumnName("base_branch");
@@ -6721,6 +6720,10 @@ partial class AddPullRequestRules
                 b.Property<DateTime>("CreatedAt")
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("created_at");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("boolean")
+                    .HasColumnName("enabled");
 
                 b.Property<string>("Kind")
                     .IsRequired()
@@ -6733,16 +6736,17 @@ partial class AddPullRequestRules
                     .HasColumnName("organization_id");
 
                 b.Property<string>("OtherBranch")
-                    .IsRequired()
                     .HasMaxLength(255)
                     .HasColumnType("character varying(255)")
                     .HasColumnName("other_branch");
 
                 b.HasKey("Id");
 
-                b.HasIndex("OrganizationId", "Kind", "BaseBranch", "OtherBranch")
+                var index = b.HasIndex("OrganizationId", "Kind", "BaseBranch", "OtherBranch")
                     .IsUnique()
                     .HasDatabaseName("ux_pull_request_rules_org_kind_branches");
+
+                NpgsqlIndexBuilderExtensions.AreNullsDistinct(index, false);
 
                 b.ToTable("pull_request_rules");
             });

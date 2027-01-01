@@ -247,7 +247,7 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         const string testSide = """{"ahead_by":1,"commits":[{"sha":"t1","commit":{"message":"Fix on test"},"parents":[{"sha":"m1"}]}]}""";
         const string headSide = """{"ahead_by":2,"commits":[{"sha":"t1","commit":{"message":"Fix on test"},"parents":[{"sha":"m1"}]},{"sha":"abc1234","commit":{"message":"Mine"},"parents":[{"sha":"t1"}]}]}""";
         var api = ApiAnswering(HttpStatusCode.NoContent)
-            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/compare/main...test", HttpStatusCode.OK, testSide)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/compare/main...t1", HttpStatusCode.OK, testSide)
             .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"t1"}}""")
             .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/compare/main...abc1234", HttpStatusCode.OK, headSide)
             .On(new HttpMethod("PATCH"), "/repos/cronus-dk/customer-app/check-runs/555", HttpStatusCode.OK, "{}");
@@ -276,7 +276,8 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
             await ctx.SaveChangesAsync();
         }
         var api = ApiAnswering(HttpStatusCode.NoContent)
-            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/compare/main...test", HttpStatusCode.OK, """{"ahead_by":0,"commits":[]}""");
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"m1"}}""")
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/compare/main...m1", HttpStatusCode.OK, """{"ahead_by":0,"commits":[]}""");
         var builds = new ProjectBuildQueue();
 
         await NewWorker(api: api, builds: builds).RunOneAsync(NewJob(), CancellationToken.None);

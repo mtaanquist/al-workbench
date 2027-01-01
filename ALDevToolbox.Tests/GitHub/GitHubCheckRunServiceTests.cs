@@ -143,6 +143,79 @@ public sealed class GitHubCheckRunServiceTests : IDisposable
 
     private sealed record Seed(int ProjectId, int ReleaseId, int BuildId, int UnderReviewRepositoryId, int ElsewhereRepositoryId);
 
+    // --- After-build pull request checks ------------------------------------------
+
+    [Fact]
+    public async Task A_clean_build_with_warnings_fails_when_warnings_are_treated_as_errors()
+    {
+        await ConfigureDeploymentAsync();
+        var seed = await SeedBuildAsync(pullRequestNumber: 7);
+        await SeedDiagnosticAsync(seed, UnderReview, "App/Vat.al", 12, ProjectBuildDiagnosticSeverity.Warning, "AA0005");
+        await SeedRuleAsync(PullRequestRuleKind.NoCompilerWarnings, baseBranch: null);
+
+        var api = ApiWithChecks().On(HttpMethod.Get, $"/repos/{UnderReview}/pulls/7", HttpStatusCode.OK,
+                """{"state":"open","head":{"sha":"abc1234"},"base":{"ref":"main"}}""")
+            .On(HttpMethod.Get, $"/repos/{UnderReview}", HttpStatusCode.OK, """{"default_branch":"main"}""");
+        var conclusion = await CompleteAsync(api, seed.ReleaseId);
+
+        conclusion.Should().Be(GitHubCheckConclusion.Failure, "the workbench's own auto-merge reads this too");
+        var body = JsonDocument.Parse(api.Bodies.Single(b => b.Call.StartsWith("PATCH")).Body).RootElement;
+        body.GetProperty("conclusion").GetString().Should().Be(GitHubCheckConclusion.Failure);
+        body.GetProperty("output").GetProperty("title").GetString().Should().Be("1 compiler warning");
+    }
+
+    [Fact]
+    public async Task A_switched_off_rule_fails_nothing()
+    {
+        await ConfigureDeploymentAsync();
+        var seed = await SeedBuildAsync(pullRequestNumber: 7);
+        await SeedDiagnosticAsync(seed, UnderReview, "App/Vat.al", 12, ProjectBuildDiagnosticSeverity.Warning, "AA0005");
+        await SeedRuleAsync(PullRequestRuleKind.NoCompilerWarnings, baseBranch: "main", enabled: false);
+
+        var api = ApiWithChecks();
+        (await CompleteAsync(api, seed.ReleaseId)).Should().Be(GitHubCheckConclusion.Success);
+        api.Calls.Should().NotContain(c => c.Contains("/pulls/7"), "a rule that is off asks GitHub nothing");
+    }
+
+    [Theory]
+    [InlineData("26.5", GitHubCheckConclusion.Failure)]
+    [InlineData("27.0", GitHubCheckConclusion.Success)]
+    [InlineData("27.3", GitHubCheckConclusion.Success)]
+    public async Task A_build_newer_than_production_fails_when_the_rule_is_on(string production, string expected)
+    {
+        await ConfigureDeploymentAsync();
+        var seed = await SeedBuildAsync(pullRequestNumber: 7);
+        await SeedRuleAsync(PullRequestRuleKind.NotNewerThanProduction, baseBranch: "main");
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.OeProjectEnvironments.Add(new OeProjectEnvironment
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectId = seed.ProjectId, Name = "PROD",
+                Type = "Production", Version = production + ".12345.0", FetchedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+
+        var api = ApiWithChecks().On(HttpMethod.Get, $"/repos/{UnderReview}/pulls/7", HttpStatusCode.OK,
+            """{"state":"open","head":{"sha":"abc1234"},"base":{"ref":"main"}}""");
+        (await CompleteAsync(api, seed.ReleaseId)).Should().Be(expected);
+        if (expected == GitHubCheckConclusion.Failure)
+        {
+            var body = JsonDocument.Parse(api.Bodies.Single(b => b.Call.StartsWith("PATCH")).Body).RootElement;
+            body.GetProperty("output").GetProperty("summary").GetString().Should().Contain("newer than PROD (production)");
+        }
+    }
+
+    private async Task SeedRuleAsync(PullRequestRuleKind kind, string? baseBranch, bool enabled = true)
+    {
+        await using var ctx = _db.NewContext();
+        ctx.PullRequestRules.Add(new Domain.Entities.PullRequestRule
+        {
+            OrganizationId = TestDb.DefaultOrgId, Kind = kind, BaseBranch = baseBranch, Enabled = enabled, CreatedAt = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync();
+    }
+
     [Fact]
     public async Task A_build_of_a_member_fork_says_whose_fork_it_came_from()
     {
@@ -188,15 +261,18 @@ public sealed class GitHubCheckRunServiceTests : IDisposable
         conclusion.Should().Be(GitHubCheckConclusion.Success);
     }
 
-    private async Task CompleteAsync(FakeGitHubApi api, int releaseId)
+    private async Task<string?> CompleteAsync(FakeGitHubApi api, int releaseId)
     {
         await using var ctx = _db.NewContext();
-        await NewService(ctx, api).CompleteAsync(InstallationId, UnderReview, releaseId);
+        return await NewService(ctx, api).CompleteAsync(InstallationId, UnderReview, releaseId);
     }
 
-    private GitHubCheckRunService NewService(Data.AppDbContext ctx, FakeGitHubApi api) =>
-        new(ctx, _db.NewGitHubAppClient(ctx, api), new PublicOrigin(null),
+    private GitHubCheckRunService NewService(Data.AppDbContext ctx, FakeGitHubApi api)
+    {
+        var client = _db.NewGitHubAppClient(ctx, api);
+        return new(ctx, client, _db.NewPullRequestRuleService(ctx, client), new PublicOrigin(null),
             NullLogger<GitHubCheckRunService>.Instance);
+    }
 
     private static FakeGitHubApi ApiWithChecks() =>
         new FakeGitHubApi()
@@ -205,7 +281,7 @@ public sealed class GitHubCheckRunServiceTests : IDisposable
             .On(new HttpMethod("PATCH"), $"/repos/{UnderReview}/check-runs/555",
                 HttpStatusCode.OK, "{\"id\":555}");
 
-    private async Task<Seed> SeedBuildAsync()
+    private async Task<Seed> SeedBuildAsync(int? pullRequestNumber = null)
     {
         await using var ctx = _db.NewContext();
         var now = DateTime.UtcNow;
@@ -252,6 +328,7 @@ public sealed class GitHubCheckRunServiceTests : IDisposable
             Status = ProjectBuildStatus.Ready,
             Trigger = ProjectBuildTrigger.PullRequest,
             CheckRunId = 555,
+            PullRequestNumber = pullRequestNumber,
             BcVersion = "27.0",
             StartedAt = now,
         };

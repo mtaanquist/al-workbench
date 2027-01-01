@@ -274,39 +274,65 @@
                         </div>
                     </SettingRow>
 
-                    @* Checks run on every pull request before it is built; a failed one
+                    @* Checks run on pull requests, before or after the build; a failed one
                        fails the check on GitHub. Saved with the page's Save changes. *@
                     <SettingRow Name="Pull request checks"
-                                Hint="A pull request that fails a check is not built, and its AL Workbench / Build check on GitHub fails with the reason. Make that check required in your GitHub rules to stop it being merged.">
+                                Hint="A pull request that fails a check gets a failed AL Workbench / Build check on GitHub with the reason. Make that check required in your GitHub rules to stop it being merged.">
                         <div class="u-stack">
                             @if (_rules.Count == 0)
                             {
                                 <span class="u-muted">No checks yet.</span>
                             }
-                            @foreach (var rule in _rules)
+                            else
                             {
-                                <div class="u-row">
-                                    <Icon Name="git-pull-request" Width="14" Height="14" />
-                                    <span>
-                                        Block pull requests into <strong>@rule.BaseBranch</strong>
-                                        that contain commits from <strong>@rule.OtherBranch</strong>
-                                    </span>
-                                    <button type="button" class="btn btn--sm" @onclick="() => _rules.Remove(rule)"
-                                            disabled="@_saving" aria-label="@($"Remove the check on {rule.BaseBranch}")" title="Remove">
-                                        <Icon Name="trash-2" Width="14" Height="14" />
-                                    </button>
+                                <div class="check-list">
+                                    @foreach (var rule in _rules.ToList())
+                                    {
+                                        <div class="u-row">
+                                            <label class="check @(_saving ? "is-disabled" : "")">
+                                                <input type="checkbox" checked="@rule.Enabled" disabled="@_saving"
+                                                       @onchange="e => ToggleRule(rule, e.Value is true)" />
+                                                <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                                                <span>@rule.Describe()</span>
+                                            </label>
+                                            <button type="button" class="btn btn--sm" @onclick="() => _rules.Remove(rule)"
+                                                    disabled="@_saving" aria-label="@($"Remove: {rule.Describe()}")" title="Remove">
+                                                <Icon Name="trash-2" Width="14" Height="14" />
+                                            </button>
+                                        </div>
+                                    }
                                 </div>
                             }
                             <div class="u-row" style="flex-wrap:wrap">
-                                <span>Block pull requests into</span>
-                                <input id="pr-rule-base" type="text" class="input input--sm" style="max-width:140px"
-                                       aria-label="Branch the pull request goes into" placeholder="e.g. main"
-                                       @bind="_newRuleBase" disabled="@_saving" />
-                                <span>that contain commits from</span>
-                                <input id="pr-rule-other" type="text" class="input input--sm" style="max-width:140px"
-                                       aria-label="Branch whose commits are blocked" placeholder="e.g. test"
-                                       @bind="_newRuleOther" disabled="@_saving" />
-                                <button type="button" class="btn btn--sm" @onclick="() => AddRule()" disabled="@_saving">
+                                <select id="pr-rule-kind" class="input input--sm" style="max-width:300px"
+                                        aria-label="What to check" @bind="_newRuleKind" disabled="@_saving">
+                                    @foreach (var (kind, label) in RuleKindChoices)
+                                    {
+                                        <option value="@kind">@label</option>
+                                    }
+                                </select>
+                                <span>into</span>
+                                <select id="pr-rule-base-kind" class="input input--sm" style="max-width:190px"
+                                        aria-label="Which branch the pull request goes into"
+                                        @bind="_newRuleInto" disabled="@_saving">
+                                    @* String values: a bool option value renders as a bare attribute. *@
+                                    <option value="default">the default branch</option>
+                                    <option value="named">this branch:</option>
+                                </select>
+                                @if (!_newRuleIntoDefault)
+                                {
+                                    <input id="pr-rule-base" type="text" class="input input--sm" style="max-width:140px"
+                                           aria-label="Branch the pull request goes into" placeholder="e.g. main"
+                                           @bind="_newRuleBase" disabled="@_saving" />
+                                }
+                                @if (_newRuleKind.NeedsOtherBranch())
+                                {
+                                    <span>from</span>
+                                    <input id="pr-rule-other" type="text" class="input input--sm" style="max-width:140px"
+                                           aria-label="Branch whose commits are blocked" placeholder="e.g. test"
+                                           @bind="_newRuleOther" disabled="@_saving" />
+                                }
+                                <button type="button" class="btn btn--sm" @onclick="() => AddRule(explicitly: true)" disabled="@_saving">
                                     <Icon Name="plus" Width="14" Height="14" />
                                     <span>Add check</span>
                                 </button>
@@ -484,8 +510,19 @@
     private string _prBuildBranchList = string.Empty;
     private Dictionary<string, string> _errors = new();
     private List<PullRequestRuleInput> _rules = new();
+    private PullRequestRuleKind _newRuleKind = PullRequestRuleKind.NoCommitsFromBranch;
+    /// <summary>"default" for each repository's default branch, "named" for the branch typed beside it.</summary>
+    private string _newRuleInto = "default";
+    private bool _newRuleIntoDefault => _newRuleInto != "named";
     private string _newRuleBase = string.Empty;
     private string _newRuleOther = string.Empty;
+
+    private static readonly (PullRequestRuleKind Kind, string Label)[] RuleKindChoices =
+    [
+        (PullRequestRuleKind.NoCommitsFromBranch, "Block commits from another branch"),
+        (PullRequestRuleKind.NoCompilerWarnings, "Fail on compiler warnings"),
+        (PullRequestRuleKind.NotNewerThanProduction, "Fail when newer than production"),
+    ];
 
     private static readonly (PullRequestBuildBranches Value, string Label)[] PullRequestBuildChoices =
     [
@@ -561,22 +598,36 @@
     }
 
     /// <summary>
-    /// Adds the check typed in the last row to the list, to be saved with the page. True
-    /// when the row was empty or added; false, with the reason beside the row, when not.
+    /// Adds the check chosen in the last row to the list, to be saved with the page. On
+    /// Save (<paramref name="explicitly"/> false) a row with no branch typed is left out: it
+    /// only counts once something is typed. True when added or left out; false, with the
+    /// reason beside the row, when not.
     /// </summary>
-    private bool AddRule()
+    private bool AddRule(bool explicitly)
     {
         _errors.Remove(PullRequestRuleService.RulesField);
-        if (_newRuleBase.Trim().Length == 0 && _newRuleOther.Trim().Length == 0) return true;
-        var rule = new PullRequestRuleInput(Domain.ValueObjects.PullRequestRuleKind.NoCommitsFromBranch, _newRuleBase.Trim(), _newRuleOther.Trim());
-        if (PullRequestRuleService.ValidateRule(rule) is { } error)
+        var typed = (!_newRuleIntoDefault && _newRuleBase.Trim().Length > 0)
+                    || (_newRuleKind.NeedsOtherBranch() && _newRuleOther.Trim().Length > 0);
+        if (!explicitly && !typed) return true;
+        var rule = new PullRequestRuleInput(
+            _newRuleKind,
+            _newRuleIntoDefault ? null : _newRuleBase.Trim(),
+            _newRuleKind.NeedsOtherBranch() ? _newRuleOther.Trim() : null);
+        var next = _rules.Any(r => r.Key == rule.Key) ? _rules : [.. _rules, rule];
+        if ((PullRequestRuleService.ValidateRule(rule) ?? PullRequestRuleService.ValidateRules(next)) is { } error)
         {
             _errors[PullRequestRuleService.RulesField] = error;
             return false;
         }
-        if (!_rules.Contains(rule)) _rules.Add(rule);
+        _rules = next.ToList();
         _newRuleBase = _newRuleOther = string.Empty;
         return true;
+    }
+
+    private void ToggleRule(PullRequestRuleInput rule, bool enabled)
+    {
+        var at = _rules.IndexOf(rule);
+        if (at >= 0) _rules[at] = rule with { Enabled = enabled };
     }
 
     private async Task SaveAsync()
@@ -595,7 +646,7 @@
                 });
             }
             // A check typed but not added is what the admin meant to keep.
-            if (_github is { IsConnected: true } && !AddRule())
+            if (_github is { IsConnected: true } && !AddRule(explicitly: false))
             {
                 throw new PlanValidationException(new Dictionary<string, string>(_errors));
             }

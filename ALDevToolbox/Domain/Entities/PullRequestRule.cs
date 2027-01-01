@@ -19,14 +19,20 @@ public class PullRequestRule
     /// <summary>What the rule checks.</summary>
     public PullRequestRuleKind Kind { get; set; }
 
-    /// <summary>The branch a pull request goes into for the rule to apply, e.g. <c>main</c>.</summary>
-    public string BaseBranch { get; set; } = string.Empty;
+    /// <summary>
+    /// The branch a pull request goes into for the rule to apply, e.g. <c>main</c>, or null
+    /// for each repository's default branch.
+    /// </summary>
+    public string? BaseBranch { get; set; }
 
     /// <summary>
     /// The second branch the rule names, e.g. <c>test</c> for
-    /// <see cref="PullRequestRuleKind.NoCommitsFromBranch"/>.
+    /// <see cref="PullRequestRuleKind.NoCommitsFromBranch"/>. Null for kinds that name none.
     /// </summary>
-    public string OtherBranch { get; set; } = string.Empty;
+    public string? OtherBranch { get; set; }
+
+    /// <summary>False when an admin switched the rule off without removing it.</summary>
+    public bool Enabled { get; set; } = true;
 
     /// <summary>When the rule was added (UTC).</summary>
     public DateTime CreatedAt { get; set; }

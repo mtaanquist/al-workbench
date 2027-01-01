@@ -49,6 +49,21 @@ public sealed class PullRequestRuleServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_rule_can_be_switched_off_and_on_without_losing_it()
+    {
+        var warnings = new PullRequestRuleInput(PullRequestRuleKind.NoCompilerWarnings, null, "ignored");
+        await SaveAsync([MainNotFromTest, warnings]);
+
+        await SaveAsync([MainNotFromTest with { Enabled = false }, warnings]);
+
+        (await ListAsync()).Should().Equal(
+            MainNotFromTest with { Enabled = false },
+            warnings with { OtherBranch = null });
+        await SaveAsync([MainNotFromTest, warnings]);
+        (await ListAsync()).Should().AllSatisfy(r => r.Enabled.Should().BeTrue());
+    }
+
+    [Fact]
     public async Task Saving_an_empty_list_removes_every_rule()
     {
         await SaveAsync([MainNotFromTest]);
@@ -60,7 +75,7 @@ public sealed class PullRequestRuleServiceTests : IDisposable
 
     [Theory]
     [InlineData("main", "main", "two different branches")]
-    [InlineData("main", "", "both branches")]
+    [InlineData("main", "", "whose commits to block")]
     [InlineData("main", "my test", "not a branch name")]
     [InlineData("main..x", "test", "not a branch name")]
     public async Task A_rule_that_is_not_two_real_branches_is_refused(string into, string from, string message)
@@ -99,9 +114,10 @@ public sealed class PullRequestRuleServiceTests : IDisposable
         }
 
         await using var ctx = _db.NewContext(new TestOrganizationContext { CurrentOrganizationId = otherOrg });
+        var client = _db.NewGitHubAppClient(ctx, new FakeGitHubApi());
         var service = new PullRequestRuleService(
-            ctx, new TestOrganizationContext { CurrentOrganizationId = otherOrg },
-            _db.NewGitHubAppClient(ctx, new FakeGitHubApi()), NullLogger<PullRequestRuleService>.Instance);
+            ctx, new TestOrganizationContext { CurrentOrganizationId = otherOrg }, client,
+            NullLogger<PullRequestRuleService>.Instance);
 
         (await service.ListAsync()).Should().BeEmpty();
     }
@@ -162,7 +178,7 @@ public sealed class PullRequestRuleServiceTests : IDisposable
     public async Task A_repository_without_the_branch_passes()
     {
         await ArrangeAsync();
-        var api = TokenApi().On(HttpMethod.Get, $"{Repo}/compare/main...test", HttpStatusCode.NotFound, "{}");
+        var api = TokenApi().On(HttpMethod.Get, $"{Repo}/git/ref/heads/test", HttpStatusCode.NotFound, "{}");
 
         (await FindAsync(api, "B1")).Should().BeNull();
     }
@@ -171,7 +187,9 @@ public sealed class PullRequestRuleServiceTests : IDisposable
     public async Task A_check_GitHub_cannot_answer_passes()
     {
         await ArrangeAsync();
-        var api = TokenApi().On(HttpMethod.Get, $"{Repo}/compare/main...test", HttpStatusCode.InternalServerError, "{}");
+        var api = TokenApi()
+            .On(HttpMethod.Get, $"{Repo}/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"T2"}}""")
+            .On(HttpMethod.Get, $"{Repo}/compare/main...T2", HttpStatusCode.InternalServerError, "{}");
 
         (await FindAsync(api, "B1")).Should().BeNull("a GitHub outage must not stop every build");
     }
@@ -184,6 +202,50 @@ public sealed class PullRequestRuleServiceTests : IDisposable
 
         (await FindAsync(api, "B1", baseRef: "test")).Should().BeNull();
         api.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_rule_on_the_default_branch_checks_pull_requests_into_whatever_it_is_called()
+    {
+        await ArrangeAsync();
+        var intoDefault = MainNotFromTest with { BaseBranch = null };
+        var api = Graph(head: "B1", Commit("T1", "Fix posting on test", "M1"), Commit("B1", "My feature", "T1"));
+
+        (await FindAsync(api, "B1", rule: intoDefault)).Should().NotBeNull();
+        (await FindAsync(new FakeGitHubApi(), "B1", baseRef: "main", rule: intoDefault, defaultBranch: "master"))
+            .Should().BeNull("main is not this repository's default branch");
+        (await FindAsync(new FakeGitHubApi(), "B1", rule: intoDefault, defaultBranch: ""))
+            .Should().BeNull("a default branch nobody could name applies to nothing");
+    }
+
+    [Fact]
+    public async Task A_default_branch_rule_saves_and_reads_back_as_the_default_branch()
+    {
+        await SaveAsync([MainNotFromTest with { BaseBranch = "  " }, MainNotFromTest with { BaseBranch = null }]);
+
+        (await ListAsync()).Should().Equal(MainNotFromTest with { BaseBranch = null });
+    }
+
+    [Fact]
+    public async Task A_long_test_branch_is_read_from_its_newest_end()
+    {
+        // 250 commits on test, straight line, tip t250. GitHub lists oldest first, so the
+        // tip is on the last page; reading only the first pages would miss it.
+        await ArrangeAsync();
+        var line = Enumerable.Range(1, 250)
+            .Select(i => Commit($"t{i:000}", $"Test {i}", i == 1 ? "M1" : $"t{i - 1:000}")).ToList();
+        string Page(int n) => JsonSerializer.Serialize(new { ahead_by = 250, commits = line.Skip((n - 1) * 100).Take(100) });
+        var api = TokenApi()
+            .On(HttpMethod.Get, $"{Repo}/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"t250"}}""")
+            .OnSequence(HttpMethod.Get, $"{Repo}/compare/main...t250", (HttpStatusCode.OK, Page(1)), (HttpStatusCode.OK, Page(3)), (HttpStatusCode.OK, Page(2)))
+            .On(HttpMethod.Get, $"{Repo}/compare/main...B1", HttpStatusCode.OK,
+                Comparison([Commit("t250", "Test 250", "t249"), Commit("B1", "My feature", "t250")]));
+
+        var violation = await FindAsync(api, "B1");
+
+        violation.Should().NotBeNull();
+        api.Calls.Where(c => c.Contains("compare/main...t250")).Select(c => c[(c.LastIndexOf("&page=", StringComparison.Ordinal) + 1)..])
+            .Should().Equal("page=1", "page=3", "page=2");
     }
 
     // --- Helpers ---------------------------------------------------------------
@@ -213,7 +275,7 @@ public sealed class PullRequestRuleServiceTests : IDisposable
 
     /// <summary>GitHub answering for the graph above, with <paramref name="headCommits"/> on the pull request's side.</summary>
     private static FakeGitHubApi Graph(string head, params object[] headCommits) => TokenApi()
-        .On(HttpMethod.Get, $"{Repo}/compare/main...test", HttpStatusCode.OK, Comparison(
+        .On(HttpMethod.Get, $"{Repo}/compare/main...T2", HttpStatusCode.OK, Comparison(
         [
             Commit("T1", "Fix posting on test", "M1"), Commit("F1", "Start VAT", "M1"),
             Commit("F2", "Finish VAT", "F1"), Commit("T2", "Merge feature/vat into test", "T1", "F2"),
@@ -221,11 +283,13 @@ public sealed class PullRequestRuleServiceTests : IDisposable
         .On(HttpMethod.Get, $"{Repo}/git/ref/heads/test", HttpStatusCode.OK, """{"object":{"sha":"T2"}}""")
         .On(HttpMethod.Get, $"{Repo}/compare/main...{head}", HttpStatusCode.OK, Comparison(headCommits));
 
-    private async Task<PullRequestRuleViolation?> FindAsync(FakeGitHubApi api, string headSha, string baseRef = "main")
+    private async Task<PullRequestRuleViolation?> FindAsync(
+        FakeGitHubApi api, string headSha, string baseRef = "main", PullRequestRuleInput? rule = null, string defaultBranch = "main")
     {
         await using var ctx = _db.NewContext();
-        var service = new PullRequestRuleService(ctx, _db.OrgContext, _db.NewGitHubAppClient(ctx, api), NullLogger<PullRequestRuleService>.Instance);
-        return await service.FindViolationAsync(Installation, "cronus-dk/customer-app", baseRef, headSha, "feature/new");
+        var service = _db.NewPullRequestRuleService(ctx, _db.NewGitHubAppClient(ctx, api));
+        return await service.FindViolationAsync(
+            [rule ?? MainNotFromTest], Installation, "cronus-dk/customer-app", baseRef, defaultBranch, headSha, "feature/new");
     }
 
     private async Task SaveAsync(IReadOnlyList<PullRequestRuleInput> rules)
@@ -241,5 +305,5 @@ public sealed class PullRequestRuleServiceTests : IDisposable
     }
 
     private PullRequestRuleService NewService(ALDevToolbox.Data.AppDbContext ctx) =>
-        new(ctx, _db.OrgContext, _db.NewGitHubAppClient(ctx, new FakeGitHubApi()), NullLogger<PullRequestRuleService>.Instance);
+        _db.NewPullRequestRuleService(ctx, _db.NewGitHubAppClient(ctx, new FakeGitHubApi()));
 }

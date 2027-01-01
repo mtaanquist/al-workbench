@@ -530,6 +530,14 @@ public sealed class TestDb : IDisposable
             NullLogger<ALDevToolbox.Services.GitHub.GitHubAccessService>.Instance);
 
     /// <summary>
+    /// The organisation's pull request checks, asking <paramref name="client"/> what GitHub
+    /// answers.
+    /// </summary>
+    public ALDevToolbox.Services.GitHub.PullRequestRuleService NewPullRequestRuleService(
+        AppDbContext ctx, ALDevToolbox.Services.GitHub.GitHubAppClient client) =>
+        new(ctx, OrgContext, client, NullLogger<ALDevToolbox.Services.GitHub.PullRequestRuleService>.Instance);
+
+    /// <summary>
     /// The per-user GitHub account link with no GitHub behind it: every call to
     /// GitHub fails. For a service that only needs one injected, in an organisation
     /// that has not connected a GitHub organisation.
