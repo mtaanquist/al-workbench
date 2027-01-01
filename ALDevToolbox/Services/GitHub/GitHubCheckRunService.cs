@@ -52,17 +52,20 @@ public sealed class GitHubCheckRunService
 
     private readonly AppDbContext _db;
     private readonly GitHubAppClient _github;
+    private readonly PullRequestRuleService _rules;
     private readonly PublicOrigin _origin;
     private readonly ILogger<GitHubCheckRunService> _logger;
 
     public GitHubCheckRunService(
         AppDbContext db,
         GitHubAppClient github,
+        PullRequestRuleService rules,
         PublicOrigin origin,
         ILogger<GitHubCheckRunService> logger)
     {
         _db = db;
         _github = github;
+        _rules = rules;
         _origin = origin;
         _logger = logger;
     }
@@ -253,7 +256,7 @@ public sealed class GitHubCheckRunService
 
         var build = await _db.OeProjectBuilds.AsNoTracking()
             .Where(b => b.ReleaseId == releaseId)
-            .Select(b => new { b.Id, b.ProjectId, b.Status, b.FailureMessage, b.CheckRunId, b.BcVersion })
+            .Select(b => new { b.Id, b.ProjectId, b.Status, b.FailureMessage, b.CheckRunId, b.BcVersion, b.PullRequestNumber })
             .FirstOrDefaultAsync(ct);
         if (build is null) return null;
 
@@ -315,6 +318,22 @@ public sealed class GitHubCheckRunService
             title = "The build could not run";
         }
 
+        // The organisation's after-build checks (Administration -> Repositories) can turn
+        // a clean build into a failed check: warnings treated as errors, or a version
+        // newer than production. Only a build that passed has anything left to fail.
+        PullRequestRuleViolation? violation = null;
+        var buildConclusion = conclusion;
+        if (conclusion == GitHubCheckConclusion.Success && build.PullRequestNumber is int number)
+        {
+            violation = await _rules.FindBuildViolationAsync(
+                installationId, repositoryFullName, number, build.ProjectId, warnings, build.BcVersion, ct);
+            if (violation is not null)
+            {
+                conclusion = GitHubCheckConclusion.Failure;
+                title = violation.Title;
+            }
+        }
+
         if (build.CheckRunId is not long checkRunId) return conclusion;
 
         var annotated = diagnostics
@@ -322,9 +341,14 @@ public sealed class GitHubCheckRunService
             .ToList();
         var omitted = Math.Max(0, annotated.Count - MaxAnnotations);
 
+        // The build's own summary, as the build ended; a failed rule is put above it.
         var summary = BuildSummary(
-            conclusion, build.FailureMessage, build.BcVersion, errors, warnings, elsewhereErrors, omitted,
+            buildConclusion, build.FailureMessage, build.BcVersion, errors, warnings, elsewhereErrors, omitted,
             results.Select(r => (r.AppName, r.Status, r.Message)).ToList(), forkAuthor);
+        if (violation is not null)
+        {
+            summary = violation.Summary + "\n\n" + summary;
+        }
 
         var annotations = annotated
             .Take(MaxAnnotations)
