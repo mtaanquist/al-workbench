@@ -50,7 +50,8 @@ public sealed record GitHubPullRequestJob(
     bool IsMemberFork = false,
     DateTimeOffset? UpdatedAt = null,
     bool IsOpened = false,
-    string DefaultBranch = "")
+    string DefaultBranch = "",
+    bool IsRetarget = false)
     : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId)
 {
     /// <summary>

@@ -554,7 +554,8 @@ public static class GitHubWebhookEndpoints
                     ? updatedAt
                     : null,
                 // Opened or reopened changes how many are open on the Repositories list (#1944).
-                IsOpened: !string.Equals(action, "synchronize", StringComparison.OrdinalIgnoreCase) && !retargeted);
+                IsOpened: !string.Equals(action, "synchronize", StringComparison.OrdinalIgnoreCase) && !retargeted,
+                IsRetarget: retargeted);
         }
         catch (JsonException ex)
         {

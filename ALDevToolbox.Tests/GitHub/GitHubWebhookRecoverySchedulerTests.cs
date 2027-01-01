@@ -435,6 +435,22 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_refused_edit_whose_head_is_current_is_resent()
+    {
+        // An edit may have moved the pull request onto another base branch, which
+        // decides whether it is built (#1953); losing it could leave a stale check.
+        await ConfigureDeploymentAsync();
+        var api = ApiWithLog(
+            Delivery(3, "guid-edited", DateTime.UtcNow.AddMinutes(-10), 503, "pull_request", action: "edited"));
+        WithPullRequest(api, deliveryId: 3, loggedHead: "abc1234", currentHead: "abc1234");
+
+        await using var provider = BuildProvider(api);
+        (await NewScheduler(provider).RedeliverFailedAsync(CancellationToken.None)).Should().Be(1);
+
+        RedeliveredIds(api).Should().Equal([3]);
+    }
+
+    [Fact]
     public async Task A_pull_request_delivery_whose_head_has_moved_on_is_not_resent()
     {
         // Resending it would make the endpoint take the older head as the newest,

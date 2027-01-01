@@ -307,8 +307,10 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
     }
 
     [Fact]
-    public async Task A_workbench_pull_request_that_needs_no_build_is_offered_to_the_auto_merge()
+    public async Task A_workbench_pull_request_that_needs_no_build_is_left_to_the_merge_sweep()
     {
+        // Merged seconds after the delivery, the repository's own workflows might not
+        // have registered their checks yet; the sweep asks again minutes later.
         await ConfigureDeploymentAsync();
         await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
         await SeedSolutionTrackingTheRepositoryAsync();
@@ -322,8 +324,75 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
 
         await NewWorker(api: api).RunOneAsync(NewJob(), CancellationToken.None);
 
-        api.Calls.Should().Contain(c => c.EndsWith("/repos/cronus-dk/customer-app/pulls/7", StringComparison.Ordinal),
-            "a passing answer lets the workbench's own pull request merge as a green build would");
+        api.Calls.Should().NotContain(c => c.Contains("/merge"));
+    }
+
+    [Fact]
+    public async Task A_delivery_that_names_an_old_base_is_judged_by_the_current_one()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        await SetPullRequestBuildsAsync(Domain.ValueObjects.PullRequestBuildBranches.DefaultBranch);
+        var api = ApiAnswering(HttpStatusCode.NoContent)
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/pulls/7", HttpStatusCode.OK,
+                """{"state":"open","head":{"sha":"abc1234"},"base":{"ref":"test"}}""")
+            .On(new HttpMethod("PATCH"), "/repos/cronus-dk/customer-app/check-runs/555", HttpStatusCode.OK, "{}");
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(api: api, builds: builds)
+            .RunOneAsync(NewJob() with { BaseRef = "main", DefaultBranch = "main" }, CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeFalse("the pull request has since been moved onto test");
+        api.Bodies.Should().Contain(b => b.Call.Contains("/check-runs/555") && b.Body.Contains("\"neutral\""));
+    }
+
+    [Fact]
+    public async Task A_pull_request_moved_onto_another_branch_is_not_built_again()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var builds = new ProjectBuildQueue();
+        var worker = NewWorker(api: ApiAnswering(HttpStatusCode.NoContent), builds: builds);
+
+        await worker.RunOneAsync(NewJob(), CancellationToken.None);
+        builds.Reader.TryRead(out _).Should().BeTrue();
+        await worker.RunOneAsync(NewJob() with { BaseRef = "release", IsRetarget = true }, CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeFalse("a build compiles the head, which did not move");
+    }
+
+    [Fact]
+    public async Task A_pass_that_could_not_be_reported_is_built_instead()
+    {
+        // Without a check the required one would wait for the next push; the build gives it one.
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiChanging("CRONUS.code-workspace")
+            .On(new HttpMethod("PATCH"), "/repos/cronus-dk/customer-app/check-runs/555", HttpStatusCode.InternalServerError, "{}");
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(api: api, builds: builds).RunOneAsync(NewJob(), CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_pull_request_whose_tree_GitHub_truncated_is_built()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiChanging("CRONUS.code-workspace")
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/git/trees/abc1234", HttpStatusCode.OK,
+                """{"sha":"abc1234","truncated":true,"tree":[{"path":"app/app.json","type":"blob","sha":"b1"}]}""");
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(api: api, builds: builds).RunOneAsync(NewJob(), CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeTrue("the extension list may be incomplete");
     }
 
     // --- Branch watching: replayed push and merged-PR deliveries (#963) -----

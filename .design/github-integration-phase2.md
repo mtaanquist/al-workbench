@@ -1406,8 +1406,10 @@ dozens of repositories, or pull requests into `test` nobody needs a check on.
   the repository gets its check run opened and completed at once as `success`, titled "No
   extension changes". Success rather than neutral because it is a real answer (the
   extensions are the same as the base branch's), and because the auto-merge sweep looks for
-  a successful workbench check. A workbench pull request answered this way is offered to
-  the auto-merge (#1938) straight away, as a green build would be.
+  a successful workbench check. A workbench pull request answered this way is merged by
+  the sweep (#1938) rather than at once, so the repository's own workflows have minutes to
+  register their checks first. A pass that GitHub would not take is built instead, so the
+  pull request still gets a check.
 - **Pushes.** The documentation-only rule widens to this one: a push that changes no
   extension is not built for a pipeline that already has a build of the commit the push
   started from. The tree is read at most once per push, and only when some pipeline could
@@ -1419,9 +1421,12 @@ dozens of repositories, or pull requests into `test` nobody needs a check on.
   queued and gets its check completed as `neutral`, "Not built", so a ruleset requiring
   `AL Workbench / Build` on that branch does not wait forever; neutral because nothing was
   learned about the code. A delivery that does not name the default branch is built. The
-  branch is checked before the file list, since it costs no call to GitHub. A pull request
-  moved onto another base branch (`edited` with `changes.base`) is routed again, so one
-  retargeted from an unbuilt branch to a built one gets its build. The list is kept when
+  branch is checked before the file list and read from GitHub as it is now, since a
+  delivery that waited or was resent may name a base the pull request has left. A pull
+  request moved onto another base branch (`edited` with `changes.base`) is routed again, so
+  one retargeted from an unbuilt branch to a built one gets its build; a solution that
+  already has a build (not failed) of that commit is not built again, since a build
+  compiles the head. A refused `edited` delivery is resent like the other build actions. The list is kept when
   another choice is saved. If the list leaves out the default branch, the workbench's own
   pull requests get a neutral check and are not auto-merged.
 
