@@ -18,7 +18,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20270523000000_AddRepositoryCounts";
+    public override string LastMigrationId => "20270524000000_AddPullRequestBuildBranches";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -6331,6 +6331,21 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<int>("OrganizationId")
                     .HasColumnType("integer")
                     .HasColumnName("organization_id");
+
+                b.PrimitiveCollection<List<string>>("PullRequestBuildBranchList")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("text[]")
+                    .HasColumnName("pull_request_build_branch_list")
+                    .HasDefaultValueSql("'{}'::text[]");
+
+                b.Property<string>("PullRequestBuildBranches")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)")
+                    .HasDefaultValue("All")
+                    .HasColumnName("pull_request_build_branches");
 
                 b.Property<bool>("RecordUserActivity")
                     .ValueGeneratedOnAdd()

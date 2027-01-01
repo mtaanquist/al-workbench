@@ -424,7 +424,13 @@ public static class GitHubWebhookEndpoints
             var root = document.RootElement;
 
             var action = Text(root, "action");
-            if (action is null || !BuildableActions.Contains(action)) return null;
+            // A pull request moved onto another base branch is built again: whether it
+            // is built at all, and against what, can depend on the branch it goes into.
+            var retargeted = string.Equals(action, "edited", StringComparison.OrdinalIgnoreCase)
+                             && root.TryGetProperty("changes", out var changes)
+                             && changes.ValueKind == JsonValueKind.Object
+                             && changes.TryGetProperty("base", out _);
+            if (action is null || !(BuildableActions.Contains(action) || retargeted)) return null;
 
             if (!root.TryGetProperty("installation", out var installation)
                 || !installation.TryGetProperty("id", out var installationId)
@@ -537,6 +543,7 @@ public static class GitHubWebhookEndpoints
                 HeadRef: headRef,
                 BaseRef: baseRef ?? string.Empty,
                 DeliveryId: deliveryId,
+                DefaultBranch: Text(repository, "default_branch") ?? string.Empty,
                 AuthorLogin: authorLogin ?? string.Empty,
                 IsMemberFork: isMemberFork,
                 // Moves forward with every push to the pull request, so the queue can
@@ -547,7 +554,7 @@ public static class GitHubWebhookEndpoints
                     ? updatedAt
                     : null,
                 // Opened or reopened changes how many are open on the Repositories list (#1944).
-                IsOpened: !string.Equals(action, "synchronize", StringComparison.OrdinalIgnoreCase));
+                IsOpened: !string.Equals(action, "synchronize", StringComparison.OrdinalIgnoreCase) && !retargeted);
         }
         catch (JsonException ex)
         {
@@ -561,6 +568,13 @@ public static class GitHubWebhookEndpoints
 
     /// <summary>How many of a push's commits are kept; GitHub itself lists at most twenty.</summary>
     internal const int KeptPushCommits = 10;
+
+    /// <summary>
+    /// Most changed paths a push job carries for the worker to judge. A push that
+    /// touched more is built without asking: the list would only be held in the queue to
+    /// answer a question that almost certainly comes out "it changed an extension".
+    /// </summary>
+    internal const int MaxKeptPushPaths = 1000;
 
     /// <summary>
     /// A push payload listing this many commits or more is not trusted to name every
@@ -676,7 +690,7 @@ public static class GitHubWebhookEndpoints
                 PushedAt: pushedAt,
                 CommitCount: commits.Count,
                 Commits: commits.TakeLast(KeptPushCommits).ToList(),
-                DocumentationOnly: paths is not null && DocumentationPaths.AreAllDocumentation(paths));
+                ChangedPaths: paths is null || paths.Count > MaxKeptPushPaths ? null : paths.Order(StringComparer.Ordinal).ToList());
         }
         catch (JsonException ex)
         {

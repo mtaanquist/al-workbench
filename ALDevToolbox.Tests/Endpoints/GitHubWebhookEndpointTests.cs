@@ -178,7 +178,9 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
         string authorLogin = "erik",
         string? authorAssociation = "MEMBER",
         string? headOwner = null,
-        string updatedAt = "2026-10-07T09:00:00Z")
+        string updatedAt = "2026-10-07T09:00:00Z",
+        string baseRef = "main",
+        string changes = "")
     {
         var owner = headOwner ?? headRepository.Split('/')[0];
         var association = authorAssociation is null
@@ -189,10 +191,12 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
         return $$"""
         {
           "action": "{{action}}",
+          {{(changes.Length > 0 ? $"\"changes\": {changes}," : string.Empty)}}
           "installation": { "id": {{installationId}} },
           "repository": {
             "full_name": "cronus-dk/customer-app",
-            "clone_url": "https://github.com/cronus-dk/customer-app.git"
+            "clone_url": "https://github.com/cronus-dk/customer-app.git",
+            "default_branch": "main"
           },
           "pull_request": {
             "number": {{number}},
@@ -207,7 +211,7 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
                 "owner": { "login": "{{owner}}" }
               }
             },
-            "base": { "ref": "main" },
+            "base": { "ref": "{{baseRef}}" },
             "updated_at": "{{updatedAt}}"
           }
         }
@@ -290,7 +294,39 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
         job.HeadSha.Should().Be("abc1234");
         job.HeadRef.Should().Be("feature/vat");
         job.BaseRef.Should().Be("main");
+        job.DefaultBranch.Should().Be("main", "which branch is the default decides whether a pull request is built");
         job.DeliveryId.Should().Be("11111111-2222-3333-4444-555555555555");
+    }
+
+    [Fact]
+    public async Task A_pull_request_moved_onto_another_branch_is_queued_again()
+    {
+        await StoreSecretAsync();
+        using var client = _factory.CreateClient();
+
+        using var response = await client.SendAsync(Delivery(
+            PullRequestPayload(action: "edited", baseRef: "main", changes: """{ "base": { "ref": { "from": "test" } } }"""), Secret));
+
+        response.StatusCode.Should().Be(HttpStatusCode.Accepted,
+            "whether the pull request is built can depend on the branch it goes into");
+        var queue = _factory.Services.GetRequiredService<GitHubWebhookQueue>();
+        queue.Reader.TryRead(out var read).Should().BeTrue();
+        var job = read.Should().BeOfType<GitHubPullRequestJob>().Subject;
+        job.BaseRef.Should().Be("main");
+        job.IsOpened.Should().BeFalse("moving a pull request does not open one");
+    }
+
+    [Fact]
+    public async Task A_pull_request_whose_title_was_edited_is_not_queued()
+    {
+        await StoreSecretAsync();
+        using var client = _factory.CreateClient();
+
+        using var response = await client.SendAsync(Delivery(
+            PullRequestPayload(action: "edited", changes: """{ "title": { "from": "Old title" } }"""), Secret));
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        _factory.Services.GetRequiredService<GitHubWebhookQueue>().Reader.TryRead(out _).Should().BeFalse();
     }
 
     [Fact]
