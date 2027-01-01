@@ -7,7 +7,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ALDevToolbox.Data.Migrations;
 
 /// <inheritdoc />
-public partial class AddAutomaticWorkspaceFilesPullRequests : Migration
+public partial class _20270525000000_AddAutomaticWorkspaceFilesPullRequests : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

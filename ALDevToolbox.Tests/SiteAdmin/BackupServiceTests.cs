@@ -1053,7 +1053,7 @@ public sealed class BackupServiceTests : IDisposable
         worker.Deferring += _ => deferred.TrySetResult();
         queue.TryEnqueue(new ALDevToolbox.Services.GitHub.GitHubPushJob(
             1, "cronus/app", "https://github.com/cronus/app.git", "delivery-1", "main", "abc", "000", "main",
-            "sam", Forced: false, Deleted: false, DateTime.UtcNow, 0, [], DocumentationOnly: false)).Should().BeTrue();
+            "sam", Forced: false, Deleted: false, DateTime.UtcNow, 0, [], ChangedPaths: null)).Should().BeTrue();
 
         await worker.StartAsync(TestContext.Current.CancellationToken);
         try

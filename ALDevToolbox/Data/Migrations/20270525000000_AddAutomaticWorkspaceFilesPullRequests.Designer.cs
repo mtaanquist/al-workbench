@@ -15,7 +15,7 @@ namespace ALDevToolbox.Data.Migrations;
 
 [DbContext(typeof(AppDbContext))]
 [Migration("20270525000000_AddAutomaticWorkspaceFilesPullRequests")]
-partial class AddAutomaticWorkspaceFilesPullRequests
+partial class _20270525000000_AddAutomaticWorkspaceFilesPullRequests
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -6381,6 +6381,21 @@ partial class AddAutomaticWorkspaceFilesPullRequests
                 b.Property<int>("OrganizationId")
                     .HasColumnType("integer")
                     .HasColumnName("organization_id");
+
+                b.PrimitiveCollection<List<string>>("PullRequestBuildBranchList")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("text[]")
+                    .HasColumnName("pull_request_build_branch_list")
+                    .HasDefaultValueSql("'{}'::text[]");
+
+                b.Property<string>("PullRequestBuildBranches")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)")
+                    .HasDefaultValue("All")
+                    .HasColumnName("pull_request_build_branches");
 
                 b.Property<bool>("RecordUserActivity")
                     .ValueGeneratedOnAdd()

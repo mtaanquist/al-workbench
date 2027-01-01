@@ -9,6 +9,7 @@
 @inject WorkbenchPullRequestMergeService Merges
 @inject OrganizationAdminService OrgAdmin
 @inject DisplayTimeZone DisplayZone
+@inject PullRequestBuildPolicyService PullRequestBuilds
 @inject ILogger<AdminAdministrationRepositories> Log
 @using ALDevToolbox.Services
 @using ALDevToolbox.Services.GitHub
@@ -245,6 +246,33 @@
                         </div>
                     </SettingRow>
 
+                    @* Which pull requests are built, by the branch they go into.
+                       Saved with the page's Save changes. *@
+                    <SettingRow Name="Which pull requests to build"
+                                Hint="Pull requests into other branches are not built. Their check on GitHub shows Not built and does not block merging.">
+                        <div class="u-stack">
+                            <select id="org-pr-build-branches" class="input" style="max-width:360px"
+                                    aria-label="Which pull requests to build"
+                                    @bind="_prBuildBranches" disabled="@_saving">
+                                @foreach (var (value, label) in PullRequestBuildChoices)
+                                {
+                                    <option value="@value">@label</option>
+                                }
+                            </select>
+                            @if (_prBuildBranches == PullRequestBuildBranches.Listed)
+                            {
+                                <input id="org-pr-build-branch-list" type="text" class="input" style="max-width:360px"
+                                       aria-label="Branches to build pull requests into"
+                                       placeholder="e.g. main, release" required
+                                       @bind="_prBuildBranchList" disabled="@_saving" />
+                            }
+                            @if (_errors.TryGetValue(PullRequestBuildPolicyService.BranchListField, out var branchError))
+                            {
+                                <FieldError Message="@branchError" />
+                            }
+                        </div>
+                    </SettingRow>
+
                     @* When the daily repository pass runs for this organisation: the
                        workspace files check, the version rescan and the automatic pull
                        requests. Saved with the page's Save changes. *@
@@ -407,6 +435,16 @@
     /// <summary>What <see cref="_checkTime"/> read on load, so an untouched default is not saved.</summary>
     private TimeOnly? _savedCheckTime;
     private string _zoneLabel = "UTC";
+    private PullRequestBuildBranches _prBuildBranches;
+    private string _prBuildBranchList = string.Empty;
+    private Dictionary<string, string> _errors = new();
+
+    private static readonly (PullRequestBuildBranches Value, string Label)[] PullRequestBuildChoices =
+    [
+        (PullRequestBuildBranches.All, "Into any branch"),
+        (PullRequestBuildBranches.DefaultBranch, "Into each repository's default branch"),
+        (PullRequestBuildBranches.Listed, "Into these branches:"),
+    ];
 
     private GitHubConnectionStatus? _github;
     /// <summary>This admin's own GitHub account link - a precondition of connecting, not a detail of it.</summary>
@@ -468,6 +506,9 @@
                 now.Date.AddHours(DependencyDriftScheduler.DefaultHourUtc), zone));
         _checkTime = _savedCheckTime = time;
         _zoneLabel = DisplayTimeZone.Label(zone, now);
+        var builds = await PullRequestBuilds.GetSettingsAsync();
+        _prBuildBranches = builds.Branches;
+        _prBuildBranchList = string.Join(", ", builds.ListedBranches);
     }
 
     private async Task SaveAsync()
@@ -475,8 +516,22 @@
         if (_saving) return;
         _saving = true;
         _okMessage = _errMessage = null;
+        _errors = new();
         try
         {
+            if (_github is { IsConnected: true } && _checkTime is null)
+            {
+                throw new PlanValidationException(new Dictionary<string, string>
+                {
+                    ["RepositoryCheckTime"] = "Enter the time of day repositories should be checked, such as 20:00.",
+                });
+            }
+            // First, so a branch list that does not validate saves nothing at all.
+            if (_github is { IsConnected: true })
+            {
+                await PullRequestBuilds.SaveSettingsAsync(new PullRequestBuildSettings(
+                    _prBuildBranches, PullRequestBuildPolicyService.ParseBranchList(_prBuildBranchList)));
+            }
             var providers = new List<RepositoryProvider>();
             if (_allowGitHub) providers.Add(RepositoryProvider.GitHub);
             if (_allowAzureDevOps) providers.Add(RepositoryProvider.AzureDevOps);
@@ -486,15 +541,8 @@
             if (_github is { IsConnected: true })
             {
                 await Merges.SaveSettingsAsync(new WorkbenchAutoMergeSettings(_mergeVersionUpdates, _mergeWorkspaceFiles));
-                if (_checkTime != _savedCheckTime)
+                if (_checkTime != _savedCheckTime && _checkTime is { } time)
                 {
-                    if (_checkTime is not { } time)
-                    {
-                        throw new PlanValidationException(new Dictionary<string, string>
-                        {
-                            ["RepositoryCheckTime"] = "Enter the time of day repositories should be checked, such as 20:00.",
-                        });
-                    }
                     await OrgAdmin.SetRepositoryCheckTimeAsync(time);
                 }
             }
@@ -507,6 +555,11 @@
                     ? "Saved - but your GitHub organisation is not connected yet. Choose Connect a GitHub organisation above to finish setting it up."
                     : "Saved - but your GitHub organisation is not connected yet. Connect your own GitHub account above first; we will bring you back here.")
                 : "Saved. Your team can now add repositories from the hosts you ticked.";
+        }
+        catch (PlanValidationException ex) when (ex.Errors.ContainsKey(PullRequestBuildPolicyService.BranchListField))
+        {
+            _errors = new(ex.Errors);
+            _errMessage = "Nothing was saved. Check the branches to build pull requests into.";
         }
         catch (PlanValidationException ex)
         {

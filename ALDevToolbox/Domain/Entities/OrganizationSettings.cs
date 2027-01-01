@@ -215,6 +215,20 @@ public class OrganizationSettings
     public TimeOnly? RepositoryCheckTime { get; set; }
 
     /// <summary>
+    /// Which pull requests the workbench builds, by the branch they go into. Every one
+    /// by default. See <see cref="ValueObjects.PullRequestBuildBranches"/> and
+    /// <c>Services.GitHub.PullRequestBuildPolicyService</c>.
+    /// </summary>
+    public ValueObjects.PullRequestBuildBranches PullRequestBuildBranches { get; set; }
+
+    /// <summary>
+    /// The branches whose pull requests are built when <see cref="PullRequestBuildBranches"/>
+    /// is <c>Listed</c>: exact names, as git spells them. Kept when another choice is
+    /// saved, so switching back does not lose them.
+    /// </summary>
+    public List<string> PullRequestBuildBranchList { get; set; } = new();
+
+    /// <summary>
     /// When the daily auto-import sweep last ran for this org (UTC), stamped by
     /// <c>ReleaseAutoImportScheduler</c> after each per-org pass — including
     /// passes that found nothing new. Null until the first sweep; shown on the

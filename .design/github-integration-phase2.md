@@ -1011,7 +1011,8 @@ checkbox in the pipeline editor). Mads chose one build per push on 2026-10-06:
   refused, missed, still in flight, or made before building on push was on. The known gap
   is Markdown inside a folder an app packages through `resourceFolders`, accepted as rare.
   The push is still recorded, so the pipeline page shows the branch ahead of its last build.
-  Only building on push skips; Build and the nightly preview check are unchanged.
+  Only building on push skips; Build and the nightly preview check are unchanged. #1953
+  widened this to any push that changes no extension; see "Builds that change no extension".
 - **Whose identity.** The build runs as **the person who last saved the pipeline with
   building on push on** (`build_on_push_by_user_id`), the way a deployment pipeline's
   "deploy without approval" follows whoever saved it, so one manager cannot repoint a
@@ -1393,6 +1394,52 @@ and one for workspace file updates (`aldt/workspace-files`). Both off by default
 - **Left out.** GitHub's native auto-merge and required status checks: both need a
   ruleset per repository. Pull requests opened before the setting existed have no
   recorded commit and are not merged until the workbench pushes to them again.
+
+### Builds that change no extension (#1953)
+
+Named user: an organisation admin whose build runner is busy with builds that compile the
+same apps again, such as the workbench's own "Update workspace files" pull requests across
+dozens of repositories, or pull requests into `test` nobody needs a check on.
+
+- **What counts as a change** (`ExtensionChangeDetector`). A path inside an extension (a
+  folder holding an `app.json` at the commit being built, the folders the build finds), an
+  `app.json` anywhere (so raising `platform` or `application` always builds), anything under
+  a `.alpackages` or `.netpackages` folder anywhere, and `.gitattributes`, `.lfsconfig` and
+  `.gitmodules`, which change what a clone checks out. Documentation (`DocumentationPaths`)
+  never counts, keeping the gap building on push already accepted. Everything outside
+  those (the `.code-workspace`, `.vscode/`, rulesets, scripts, `.github/`) does not.
+- **Errs towards building.** The changed files come from GitHub's pull request file list
+  (at most 3,000) or the push payload (as for documentation-only pushes, at most 1,000
+  paths kept); the extension folders from the recursive tree at the head commit. A list
+  GitHub cut short or could not give, a truncated or missing tree, a tree with no
+  `app.json` at all, or any failure talking to GitHub builds.
+- **Pull requests.** One that changes no extension is not queued; each solution tracking
+  the repository gets its check run opened and completed at once as `success`, titled "No
+  extension changes". Success rather than neutral because it is a real answer (the
+  extensions are the same as the base branch's), and because the auto-merge sweep looks for
+  a successful workbench check. A workbench pull request answered this way is merged by
+  the sweep (#1938) rather than at once, so the repository's own workflows have minutes to
+  register their checks first. A pass that GitHub would not take is built instead, so the
+  pull request still gets a check.
+- **Pushes.** The documentation-only rule widens to this one: a push that changes no
+  extension is not built for a pipeline that already has a build of the commit the push
+  started from. The tree is read at most once per push, and only when some pipeline could
+  skip.
+- **Which pull requests are built** (`organization_settings.pull_request_build_branches`,
+  `pull_request_build_branch_list`, Administration -> Repositories, "Which pull requests to
+  build"): all branches (the default), only the repository's default branch, or a listed
+  set of branch names (exact, comma-separated). A pull request into another branch is not
+  queued and gets its check completed as `neutral`, "Not built", so a ruleset requiring
+  `AL Workbench / Build` on that branch does not wait forever; neutral because nothing was
+  learned about the code. A delivery that does not name the default branch is built. The
+  branch is checked before the file list and read from GitHub as it is now, since a
+  delivery that waited or was resent may name a base the pull request has left. A pull
+  request moved onto another base branch (`edited` with `changes.base`) is routed again, so
+  one retargeted from an unbuilt branch to a built one gets its build; a solution that
+  already has a build (not failed) of that commit is not built again, since a build
+  compiles the head. A refused `edited` delivery is resent like the other build actions. The list is kept when
+  another choice is saved. If the list leaves out the default branch, the workbench's own
+  pull requests get a neutral check and are not auto-merged.
 
 ### The Repositories list (#1719)
 

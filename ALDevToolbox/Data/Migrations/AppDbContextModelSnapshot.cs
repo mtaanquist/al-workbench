@@ -6384,6 +6384,21 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("integer")
                     .HasColumnName("organization_id");
 
+                b.PrimitiveCollection<List<string>>("PullRequestBuildBranchList")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("text[]")
+                    .HasColumnName("pull_request_build_branch_list")
+                    .HasDefaultValueSql("'{}'::text[]");
+
+                b.Property<string>("PullRequestBuildBranches")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)")
+                    .HasDefaultValue("All")
+                    .HasColumnName("pull_request_build_branches");
+
                 b.Property<bool>("RecordUserActivity")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("boolean")

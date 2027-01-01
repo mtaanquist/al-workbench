@@ -86,6 +86,16 @@ internal sealed class OrganizationSettingsConfiguration : IEntityTypeConfigurati
             .HasColumnName("auto_merge_version_updates").IsRequired().HasDefaultValue(false);
         entity.Property(e => e.AutoMergeWorkspaceFiles)
             .HasColumnName("auto_merge_workspace_files").IsRequired().HasDefaultValue(false);
+        // Stored by name, with a sentinel, for the same reasons as LocalLoginPolicy below.
+        entity.Property(e => e.PullRequestBuildBranches)
+            .HasColumnName("pull_request_build_branches").HasConversion<string>().HasMaxLength(32)
+            .IsRequired().HasDefaultValue(ALDevToolbox.Domain.ValueObjects.PullRequestBuildBranches.All)
+            .HasSentinel((ALDevToolbox.Domain.ValueObjects.PullRequestBuildBranches)(-1));
+        entity.PrimitiveCollection(e => e.PullRequestBuildBranchList)
+            .HasColumnName("pull_request_build_branch_list")
+            .HasColumnType("text[]")
+            .HasDefaultValueSql("'{}'::text[]")
+            .IsRequired();
         // text[] like default_supported_countries; empty array default so the
         // NOT NULL column backfills on existing rows (empty = all providers allowed).
         entity.PrimitiveCollection(e => e.AllowedRepositoryProviders)

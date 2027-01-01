@@ -42,15 +42,19 @@ public sealed class PushBuildService
     /// redelivering a push does not build it twice, and so is every pipeline when a
     /// newer push to the branch has already been recorded.
     ///
-    /// <para>A push that changed only documentation (<see cref="GitHubPushJob.DocumentationOnly"/>)
-    /// is left out for a pipeline that already has a build, queued or finished and not
-    /// failed, of the commit the push started from: building it would compile the same
-    /// apps again and prepare a deployment of nothing new. Asking whether that commit was
+    /// <para>A push that changed no extension is left out for a pipeline that already has
+    /// a build, queued or finished and not failed, of the commit the push started from:
+    /// building it would compile the same apps again and prepare a deployment of nothing
+    /// new. Documentation alone (<see cref="GitHubPushJob.DocumentationOnly"/>) is answered
+    /// here; anything else is answered by <paramref name="changesExtensions"/>
+    /// (<see cref="GitHub.ExtensionChangeDetector"/>), which asks GitHub and so is called
+    /// at most once, and only when some pipeline could skip. Without it, only documentation skips. Asking whether that commit was
     /// built, rather than whether the push merely followed the last one recorded, is what
     /// keeps code from going unbuilt when the push before it was forced, refused, missed,
     /// still in flight, or pushed before building on push was turned on.</para>
     /// </summary>
-    public async Task<List<PushBuildDue>> ListDueAsync(GitHubPushJob push, CancellationToken ct = default)
+    public async Task<List<PushBuildDue>> ListDueAsync(
+        GitHubPushJob push, CancellationToken ct = default, Func<CancellationToken, Task<bool>>? changesExtensions = null)
     {
         if (!IsBuildable(push)) return [];
 
@@ -100,7 +104,7 @@ public sealed class PushBuildService
                 OwnerActive = p.BuildOnPushByUser != null && p.BuildOnPushByUser.Status == UserStatus.Active,
                 AlreadyBuilt = p.Builds.Any(b => b.Trigger == ProjectBuildTrigger.Push && b.HeadSha == push.HeadSha
                     && !(b.Status == ProjectBuildStatus.Failed && b.FailureMessage != null && refusals.Contains(b.FailureMessage))),
-                BeforeBuilt = push.DocumentationOnly && p.Builds.Any(b =>
+                BeforeBuilt = p.Builds.Any(b =>
                     b.BcTarget == ProjectBuildTarget.Current
                     && b.Status != ProjectBuildStatus.Failed
                     && ((b.HeadSha == push.BeforeSha && b.HeadRepositoryId != null && repositoryIds.Contains(b.HeadRepositoryId.Value))
@@ -111,8 +115,12 @@ public sealed class PushBuildService
             .OrderBy(p => p.Id)
             .ToListAsync(ct);
 
-        return pipelines
-            .Where(p => !p.AlreadyBuilt && !p.BeforeBuilt)
+        var due = pipelines.Where(p => !p.AlreadyBuilt).ToList();
+        var unchanged = due.Any(p => p.BeforeBuilt)
+                        && (push.DocumentationOnly || (changesExtensions is not null && !await changesExtensions(ct)));
+
+        return due
+            .Where(p => !(unchanged && p.BeforeBuilt))
             .Select(p => p.BuildOnPushByUserId is { } userId && p.OwnerActive
                 ? new PushBuildDue(p.Id, repositoryByProject[p.ProjectId], userId, null)
                 : new PushBuildDue(p.Id, repositoryByProject[p.ProjectId], null, AutomatedBuilds.NoOwnerMessage))
