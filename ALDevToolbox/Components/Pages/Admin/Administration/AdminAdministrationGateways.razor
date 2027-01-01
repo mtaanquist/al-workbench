@@ -79,18 +79,41 @@
                         @if (_issuedFor is null)
                         {
                             <li>
-                                Download the AL Workbench Gateway and copy it to a folder on a Windows server in the
-                                customer's network that can reach Business Central.
+                                Download the setup program and run it on a Windows server in the customer's
+                                network that can reach Business Central.
                                 <GatewayDownloadLink IdPrefix="gw-add" />
                             </li>
+                            <li>
+                                When setup asks, enter this address and registration code:
+                                <div class="code-block code-block--inlinebar">
+                                    <pre id="gateway-register-url">@WorkbenchUrl</pre>
+                                    <CopyButton Target="#gateway-register-url" />
+                                </div>
+                                <div class="code-block code-block--inlinebar">
+                                    <pre id="gateway-register-code">@_issued.Code</pre>
+                                    <CopyButton Target="#gateway-register-code" />
+                                </div>
+                                <p class="gw-step-alt">
+                                    If the gateway is already installed, run this from a command prompt opened as an
+                                    administrator instead:
+                                </p>
+                                <div class="code-block code-block--inlinebar">
+                                    <pre id="gateway-register-command">@RegisterCommand</pre>
+                                    <CopyButton Target="#gateway-register-command" />
+                                </div>
+                            </li>
                         }
-                        <li>
-                            On that server, open a command prompt as an administrator and run this command:
-                            <div class="code-block code-block--inlinebar">
-                                <pre id="gateway-register-command">@RegisterCommand</pre>
-                                <CopyButton Target="#gateway-register-command" />
-                            </div>
-                        </li>
+                        else
+                        {
+                            <li>
+                                On that server, open a command prompt as an administrator and run this command.
+                                If the gateway is installed in another folder, use that path instead:
+                                <div class="code-block code-block--inlinebar">
+                                    <pre id="gateway-register-command">@RegisterCommand</pre>
+                                    <CopyButton Target="#gateway-register-command" />
+                                </div>
+                            </li>
+                        }
                         <li>Approve it here, once the key fingerprint the server prints matches the one that will appear below.</li>
                     </ol>
                     @if (_registered is null)
@@ -99,7 +122,7 @@
                     }
                     else
                     {
-                        <p role="status"><strong>@_registered</strong> has registered. Check its code below and approve it.</p>
+                        <p role="status"><strong>@_registered</strong> has registered. Check its key fingerprint below against the one shown on the server, then approve it.</p>
                     }
                 </div>
                 <div class="card__foot">
@@ -126,8 +149,19 @@
                             customer's own network, without opening their firewall.
                             Add one to get a one-time code that connects it to AL Workbench.
                             <ol class="gw-steps gw-steps--empty">
-                                <li>Download the AL Workbench Gateway onto a Windows server in the customer's network that can reach Business Central.</li>
-                                <li>On that server, run the command you get when you add the gateway.</li>
+                                <li>
+                                    @if (Build.Download is { } download)
+                                    {
+                                        <a href="@download.SetupUrl" download>Download the setup program</a>
+                                    }
+                                    else
+                                    {
+                                        <span>Get the setup program</span>
+                                    }
+                                    for a Windows server in the customer's network that can reach Business Central.
+                                    Its SHA-256 to check is shown, or linked, when you add the gateway.
+                                </li>
+                                <li>When the customer's IT is ready to run it, add the gateway here for the address and code setup asks for. The code works for one hour.</li>
                                 <li>Approve it here.</li>
                             </ol>
                             <span class="gw-guide gw-guide--empty">
@@ -260,12 +294,13 @@
                     <GatewayDownloadLink IdPrefix="gw-card" />
                     @if (Build.Download is not null)
                     {
-                        <p class="gw-update-title">To update a gateway, on its server:</p>
-                        <ol class="gw-steps">
-                            <li>Stop the AL Workbench Gateway service.</li>
-                            <li>Replace <span class="code u-nowrap">@GatewayBuild.ExecutableName</span> with the one you downloaded.</li>
-                            <li>Start the service again. Its registration and settings are kept, so there is nothing to approve.</li>
-                        </ol>
+                        <p class="gw-update-title">
+                            To update a gateway, run the new setup program on its server. It stops the service,
+                            replaces the program and starts it again, which can take a few minutes while service
+                            tiers finish restarting. The registration and settings are kept, so there is nothing to
+                            approve. A gateway installed by hand is
+                            <a href="/docs/gateway-setup#gs-update">updated by hand</a>.
+                        </p>
                     }
                     <p class="gw-guide">
                         Requirements, the settings file and how to remove a gateway are in the
@@ -338,7 +373,9 @@
     /// </summary>
     private string WorkbenchUrl => Origin.Configured ?? Nav.BaseUri.TrimEnd('/');
 
-    private string RegisterCommand => $"ALWorkbench.Gateway register --url {WorkbenchUrl} --code {_issued?.Code}";
+    // The full path, because an administrator's command prompt opens in System32 and
+    // neither setup nor install puts the program folder on PATH.
+    private string RegisterCommand => $"\"C:\\Program Files\\AL Workbench Gateway\\ALWorkbench.Gateway.exe\" register --url {WorkbenchUrl} --code {_issued?.Code}";
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 

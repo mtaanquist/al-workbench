@@ -300,6 +300,89 @@ public sealed class BcEnvironmentSettingsClientTests
             .Which.Message.Should().Contain("copying the environment").And.Contain("Boom.");
     }
 
+    // ── Matching production (#1837) ───────────────────────────────────────
+
+    [Fact]
+    public async Task The_production_match_posts_to_the_sandboxes_route_with_no_body_and_reads_the_operation()
+    {
+        var (client, handler) = Client(HttpStatusCode.Accepted,
+            """{"id":"3f2a6b1e-6c1d-4a63-9b2e-0d6f9a1c2b3d","type":"moveToProductionDatabaseConfiguration","status":"scheduled","parameters":null}""");
+
+        var started = await client.MatchProductionConfigurationAsync(Token, Family, "CRONUS-Test");
+
+        handler.Method.Should().Be(HttpMethod.Post);
+        handler.Url!.AbsolutePath.Should().EndWith("/environments/CRONUS-Test/matchProductionConfiguration");
+        handler.Body.Should().BeNull("the environment is named by the route, and the duration is Microsoft's");
+        started.Should().Be(new BcProductionMatchStart("3f2a6b1e-6c1d-4a63-9b2e-0d6f9a1c2b3d", "scheduled"));
+    }
+
+    [Theory]
+    [InlineData("invalidTenantLicense", "no paid Business Central licence")]
+    [InlineData("productionConfigurationNotEligible", "Only an active sandbox")]
+    [InlineData("productionConfigurationAlreadyActive", "already has the production configuration")]
+    [InlineData("productionConfigurationMonthlyLimitReached", "every request")]
+    [InlineData("productionConfigurationQuotaCheckUnavailable", "Try again in a few minutes")]
+    [InlineData("productionConfigurationOutcomeUnknown", "Check the Operations tab")]
+    [InlineData("environmentNotFound", "no longer has this environment")]
+    public async Task A_refused_production_match_is_described_by_its_code(string code, string expected)
+    {
+        var (client, _) = Client(HttpStatusCode.BadRequest, $$"""{"code":"{{code}}","message":"Localized prose."}""");
+
+        var act = () => client.MatchProductionConfigurationAsync(Token, Family, "CRONUS-Test");
+
+        var thrown = (await act.Should().ThrowAsync<BcApiException>()).Which;
+        thrown.Message.Should().Contain(expected);
+        thrown.Message.Should().NotContain(code, "the wire code is not what a consultant reads");
+    }
+
+    [Fact]
+    public async Task The_production_match_allowance_is_read_from_the_metrics_route()
+    {
+        var (client, handler) = Client(HttpStatusCode.OK, """
+            {"requestsPerMonth":3,"requestsUsedThisMonth":1,"requestsRemainingThisMonth":2,
+             "resetsAtUtc":"2027-02-01T00:00:00Z","canMatchProductionConfiguration":true,
+             "blockedReason":null,"durationInHours":72}
+            """);
+
+        var metrics = await client.GetProductionMatchMetricsAsync(Token, Family, "CRONUS-Test");
+
+        handler.Method.Should().Be(HttpMethod.Get);
+        handler.Url!.AbsolutePath.Should().EndWith("/environments/CRONUS-Test/matchProductionConfiguration/metrics");
+        metrics.Should().Be(new BcProductionMatchMetrics(
+            3, 2, new DateTimeOffset(2027, 2, 1, 0, 0, 0, TimeSpan.Zero), true, null, 72));
+        metrics.BlockedSentence("CRONUS-Test").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("MonthlyLimitReached", "every request")]
+    [InlineData("AlreadyActive", "already has the production configuration")]
+    [InlineData("NotEligible", "Only an active sandbox")]
+    [InlineData("QuotaCheckUnavailable", "Try again in a few minutes")]
+    [InlineData("SomethingNew", "won't start this")]
+    public void A_blocked_allowance_says_why_in_words(string reason, string expected)
+    {
+        var metrics = BcAdminClient.ParseProductionMatchMetrics(
+            $$"""{"requestsPerMonth":3,"requestsRemainingThisMonth":0,"canMatchProductionConfiguration":false,"blockedReason":"{{reason}}"}""");
+
+        metrics.CanMatch.Should().BeFalse();
+        metrics.BlockedSentence("CRONUS-Test").Should().Contain(expected);
+    }
+
+    /// <summary>The write it guards restarts the customer's environment, so "can't read it" is never "go ahead".</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("""{"canMatchProductionConfiguration":false}""")]
+    public void An_allowance_that_cannot_be_read_is_not_a_yes(string body)
+    {
+        var metrics = BcAdminClient.ParseProductionMatchMetrics(body);
+
+        metrics.CanMatch.Should().BeFalse();
+        metrics.BlockedSentence("CRONUS-Test").Should().NotBeNull();
+        metrics.Hours.Should().Be(72);
+    }
+
     [Fact]
     public void An_unrecognised_refusal_still_names_what_was_being_done()
     {

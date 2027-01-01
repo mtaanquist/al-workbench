@@ -41,6 +41,69 @@ public sealed class ProjectBuildQueueTests
     }
 
     [Fact]
+    public void A_waiting_build_counts_the_builds_that_will_start_before_it()
+    {
+        var queue = new ProjectBuildQueue();
+        queue.Enqueue(Build(1, pipelineId: 1, ProjectBuildTrigger.PreviewCheck, ProjectBuildTarget.NextMinor));
+        queue.Enqueue(Build(2, pipelineId: 2, ProjectBuildTrigger.Push));
+        queue.Enqueue(Build(3, pipelineId: 3, ProjectBuildTrigger.PreviewCheck, ProjectBuildTarget.NextMajor));
+        queue.Enqueue(Build(4, pipelineId: 4, ProjectBuildTrigger.Manual));
+        queue.Enqueue(Build(5, pipelineId: null, ProjectBuildTrigger.PullRequest));
+
+        // The order TakeAll sees in the test above: 4, 5, 2, 1, 3.
+        var positions = queue.WaitingPositions();
+        new[] { 4, 5, 2, 1, 3 }.Select(id => positions[id]).Should().Equal(0, 1, 2, 3, 4);
+        positions.Should().NotContainKey(99, "a build the line does not hold has no place in it");
+    }
+
+    [Fact]
+    public void A_manual_build_waits_behind_its_own_pipelines_earlier_builds_and_the_other_pipelines_push_goes_between()
+    {
+        var queue = new ProjectBuildQueue();
+        queue.Enqueue(Build(1, pipelineId: 7, ProjectBuildTrigger.Push));
+        queue.Enqueue(Build(2, pipelineId: 7, ProjectBuildTrigger.Push));
+        queue.Enqueue(Build(3, pipelineId: 8, ProjectBuildTrigger.Push));
+        queue.Enqueue(Build(4, pipelineId: 7, ProjectBuildTrigger.Manual));
+
+        var positions = queue.WaitingPositions();
+        new[] { 1, 3, 2, 4 }.Select(id => positions[id]).Should().Equal([0, 1, 2, 3],
+            "once pipeline 7's first push is handed out, its next builds wait for it and pipeline 8's push starts");
+    }
+
+    [Fact]
+    public void A_pipelines_second_waiting_build_is_not_next_in_line_while_its_first_is_ahead_of_it()
+    {
+        var queue = new ProjectBuildQueue();
+        queue.Enqueue(Build(1, pipelineId: 7, ProjectBuildTrigger.Manual));
+        queue.Enqueue(Build(2, pipelineId: 7, ProjectBuildTrigger.Manual));
+        queue.Enqueue(Build(3, pipelineId: 8, ProjectBuildTrigger.Push));
+
+        var positions = queue.WaitingPositions();
+
+        positions[1].Should().Be(0);
+        positions[3].Should().Be(1, "pipeline 8's push can start while pipeline 7's first build runs");
+        positions[2].Should().Be(2, "the queue holds it until its pipeline's first build has finished");
+        // What the workers are actually handed, in that order.
+        TakeAll(queue).Should().Equal(1, 3);
+    }
+
+    [Fact]
+    public void A_build_a_worker_took_is_no_longer_waiting_and_holds_back_its_pipelines_next_build()
+    {
+        var queue = new ProjectBuildQueue();
+        queue.Enqueue(Build(1, pipelineId: 7, ProjectBuildTrigger.Manual));
+        queue.Reader.TryRead(out var taken).Should().BeTrue();
+        queue.Enqueue(Build(2, pipelineId: 7, ProjectBuildTrigger.Manual));
+        queue.Enqueue(Build(3, pipelineId: 8, ProjectBuildTrigger.Push));
+
+        var positions = queue.WaitingPositions();
+
+        positions.Should().NotContainKey(taken!.ReleaseId);
+        positions[3].Should().Be(0, "another pipeline's build can start while pipeline 7 builds");
+        positions[2].Should().Be(1, "it waits for its own pipeline's running build, so the push goes first");
+    }
+
+    [Fact]
     public void Builds_of_one_pipeline_run_one_at_a_time_in_the_order_they_were_queued()
     {
         var queue = new ProjectBuildQueue();

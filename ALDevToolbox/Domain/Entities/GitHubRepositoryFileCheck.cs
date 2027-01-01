@@ -34,6 +34,15 @@ public class GitHubRepositoryFileCheck
     public string? PullRequestUrl { get; set; }
 
     /// <summary>
+    /// How many pull requests were open on the repository, as of the check or the last
+    /// webhook delivery that could change it. Null when it could not be read.
+    /// </summary>
+    public int? OpenPullRequestCount { get; set; }
+
+    /// <summary>How many branches the repository had, kept the same way as <see cref="OpenPullRequestCount"/>.</summary>
+    public int? BranchCount { get; set; }
+
+    /// <summary>
     /// The template the repository's saved settings name on its default branch, when it
     /// was read. Empty for a repository whose settings name none (no settings file, or one
     /// made for a single extension). Null when the check ran before templates were recorded,

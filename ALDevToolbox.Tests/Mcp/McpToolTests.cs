@@ -2013,9 +2013,9 @@ public sealed class McpToolTests : IDisposable
 
         // Strip source_symbol_id on every reference belonging to this
         // procedure to simulate the pre-#181 ingest. Bulk update via
-        // ExecuteSqlInterpolated so we don't have to load + track each
+        // ExecuteSqlAsync so we don't have to load + track each
         // row individually.
-        var affected = await ctx.Database.ExecuteSqlInterpolatedAsync(
+        var affected = await ctx.Database.ExecuteSqlAsync(
             $"UPDATE oe_module_references SET source_symbol_id = NULL WHERE source_symbol_id = {symbolId}");
         affected.Should().BeGreaterThan(0,
             because: "this fixture procedure has stamped rows we just nulled");

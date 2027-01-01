@@ -52,7 +52,7 @@ SiteAdmins toggle MCP availability on `/site-admin/settings`; each org can opt o
 
 ## Stack
 
-- **.NET 10**, **Blazor Server** (interactive server render where needed). No client-side framework beyond Blazor, only tiny `.razor.js` companions where unavoidable.
+- **.NET 11**, **Blazor Server** (interactive server render where needed). No client-side framework beyond Blazor, only tiny `.razor.js` companions where unavoidable.
 - **EF Core 10 + Npgsql** against **PostgreSQL 18**. The database is the single source of truth at runtime for templates, recipes, releases, translation memory, organisations, users, and settings.
 - **Tomlyn** for the TOML import/export format. **Markdig** renders recipe instructions (sanitised). **DiffPlex** powers the side-by-side object diff.
 - **MailKit/MimeKit** for SMTP. **OpenIddict** for the MCP OAuth surface. **Fido2.AspNet** for passkey/WebAuthn login, **Otp.NET** + **QRCoder** for TOTP MFA, **BCrypt.Net-Next** for password hashing.
@@ -80,7 +80,7 @@ The operator runbook in [`docs/operator-runbook.md`](./docs/operator-runbook.md)
 
 ## Run locally without Docker
 
-Requires the .NET 10 SDK and a reachable PostgreSQL 18.
+Requires the .NET 11 SDK and a reachable PostgreSQL 18.
 
 ```bash
 # Start a Postgres (or run `docker compose up db -d` against the repo's compose file).
@@ -189,6 +189,7 @@ The container terminates HTTP only; run TLS at a reverse proxy. `app.UseForwarde
 | `DISABLE_NOTIFICATION_DIGEST_SCHEDULER`       | `1` to stop sending the daily and weekly notification digests. Items for them wait until it is turned back on, which then drops any older than 30 days, along with in-app notifications of that age. | unset |
 | `DISABLE_SEALED_LINK_SCHEDULER`               | `1` to stop the per-minute Sealed sweep: expired links keep their encrypted copy until it is turned back on (they still refuse to open), senders are not told their links were opened, and closed links are not deleted after 30 days. | unset |
 | `DISABLE_DEPENDENCY_DRIFT_SCHEDULER`          | `1` to disable the nightly check of tracked repositories against their solutions' Business Central environments, and with it the update pull requests opened automatically. | unset |
+| `DISABLE_WORKBENCH_PR_MERGE_SCHEDULER`        | `1` to stop the workbench asking again, every few minutes, whether its own pull requests can now be merged (only for organisations that turned that on). | unset |
 | `DISABLE_MODULE_SOURCE_REFRESH_SCHEDULER`     | `1` to disable the daily refresh of template modules copied from a GitHub repository. Pushes and "Update now" still refresh them. | unset |
 | `DISABLE_GITHUB_REPOSITORY_DISCOVERY_SCHEDULER` | `1` to disable the daily sweep that lists the connected GitHub organisation's repositories and offers the AL ones no solution tracks yet. | unset |
 | `DISABLE_GITHUB_HOOK_ADDRESS_REFRESH` | `1` to stop reading the addresses GitHub sends webhooks from. With it set, webhook deliveries are accepted from any address (the signature check still applies). | unset |

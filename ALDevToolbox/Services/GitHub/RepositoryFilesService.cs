@@ -64,6 +64,7 @@ public sealed class RepositoryFilesService
     private readonly GenerationService _generation;
     private readonly IOrganizationContext _orgContext;
     private readonly TimeProvider _clock;
+    private readonly DeferredRepositoryRechecks _deferred;
     private readonly ILogger<RepositoryFilesService> _logger;
 
     public RepositoryFilesService(
@@ -75,6 +76,7 @@ public sealed class RepositoryFilesService
         GenerationService generation,
         IOrganizationContext orgContext,
         TimeProvider clock,
+        DeferredRepositoryRechecks deferred,
         ILogger<RepositoryFilesService> logger)
     {
         _db = db;
@@ -85,8 +87,16 @@ public sealed class RepositoryFilesService
         _generation = generation;
         _orgContext = orgContext;
         _clock = clock;
+        _deferred = deferred;
         _logger = logger;
     }
+
+    /// <summary>
+    /// The organisation's scan gate, shared with <see cref="DependencyDriftService"/>. A test
+    /// gives an instance a gate of its own, so test classes running side by side as the same
+    /// organisation cannot take it from each other.
+    /// </summary>
+    internal ALDevToolbox.Services.Workers.KeyedGate<int> ScanGate { get; set; } = DependencyDriftService.ScanGate;
 
     private int RequireOrganizationId() => _orgContext.CurrentOrganizationId
         ?? throw new InvalidOperationException("No organization in scope; the workspace files check ran outside an authenticated request.");
@@ -106,7 +116,16 @@ public sealed class RepositoryFilesService
 
         // One reader per organisation at a time, shared with the drift scan, so two
         // people checking at once wait for each other rather than collide on the row.
-        using var gate = await DependencyDriftService.ScanGate.EnterAsync(orgId, ct);
+        using var gate = await ScanGate.EnterAsync(orgId, ct);
+        return await CheckRepositoryHoldingGateAsync(fullName, ct);
+    }
+
+    /// <summary>
+    /// The body of <see cref="CheckRepositoryAsync"/> for a caller that already holds
+    /// the organisation's scan gate and has no person to check visibility for.
+    /// </summary>
+    private async Task<RepositoryCheckOutcome> CheckRepositoryHoldingGateAsync(string fullName, CancellationToken ct)
+    {
         var status = await _connection.GetStatusAsync(ct);
         if (status.InstallationId is not { } installationId || string.IsNullOrWhiteSpace(status.OrgLogin))
         {
@@ -136,7 +155,7 @@ public sealed class RepositoryFilesService
     public async Task<int> CheckAllAsync(CancellationToken ct = default)
     {
         var orgId = RequireOrganizationId();
-        using var gate = await DependencyDriftService.ScanGate.EnterAsync(orgId, ct);
+        using var gate = await ScanGate.EnterAsync(orgId, ct);
         var status = await _connection.GetStatusAsync(ct);
         if (status.InstallationId is not { } installationId || string.IsNullOrWhiteSpace(status.OrgLogin)) return 0;
 
@@ -167,6 +186,111 @@ public sealed class RepositoryFilesService
             "Checked the workspace files of {CheckedCount} of {TrackedCount} repositories for organisation {OrgId}: {BehindCount} have files to update.",
             checks.Count, tracked.Count, orgId, checks.Count(c => c.MissingPaths.Count + c.ChangedPaths.Count > 0));
         return checks.Count;
+    }
+
+    /// <summary>
+    /// Brings the Repositories list up to date after a pull request on
+    /// <paramref name="repository"/> was merged or closed on GitHub (#1942), so a
+    /// workspace files, template or update pull request the workbench opened stops
+    /// showing as waiting the moment it lands rather than at the next check. Returns
+    /// false, having done nothing, when <paramref name="number"/> is not one the
+    /// workbench recorded: other pull requests are left to the nightly check.
+    ///
+    /// <para>Runs from the webhook worker under the organisation that connected the
+    /// installation, with no person in scope, so nothing here is narrowed by who may
+    /// see the solution: nothing is shown to anyone, and the rows written are the
+    /// organisation's own. The pull request is marked closed straight away; the
+    /// repository is then read again as "Check again" would, or, when a check of the
+    /// organisation is running, left to <see cref="DependencyDriftScheduler"/> to read once
+    /// it has finished (<see cref="DeferredRepositoryRechecks"/>).</para>
+    /// </summary>
+    public async Task<bool> RefreshAfterPullRequestClosedAsync(string repository, int number, CancellationToken ct = default)
+    {
+        var orgId = RequireOrganizationId();
+        var fullName = DependencyDriftService.ToFullName($"https://github.com/{repository}") ?? repository;
+        var key = fullName.ToLowerInvariant();
+
+        var updatePullRequests = await _db.GitHubUpdatePullRequests
+            .Where(p => p.Repository == key && p.PullRequestNumber == number && p.SupersededAt == null)
+            .ToListAsync(ct);
+        var fileCheck = await _db.GitHubRepositoryFileChecks
+            .FirstOrDefaultAsync(c => c.Repository == key && c.PullRequestNumber == number, ct);
+        if (updatePullRequests.Count == 0 && fileCheck is null) return false;
+
+        var now = _clock.GetUtcNow().UtcDateTime;
+        foreach (var record in updatePullRequests) record.SupersededAt = now;
+        if (fileCheck is not null)
+        {
+            fileCheck.PullRequestNumber = null;
+            fileCheck.PullRequestUrl = null;
+        }
+        await _db.SaveChangesAsync(ct);
+
+        // A check of the organisation that is already running may have read this
+        // repository before the close and would write the open pull request back, so
+        // the repository is read again once it is done - but not here: this runs in the
+        // webhook worker's one drain loop, and the nightly pass can hold the gate for many
+        // minutes with every other delivery queued behind it. The scheduler picks it up.
+        var gate = ScanGate.TryEnter(orgId);
+        if (gate is null)
+        {
+            _deferred.Add(AmbientOrganizationScope.OrganizationIdentity.FromContext(_orgContext, "deferring a repository check"), fullName);
+            _logger.LogInformation(
+                "Pull request #{PullRequestNumber} on {RepoFullName} closed while organisation {OrgId} was being checked; it is marked closed, and the repository is read again once that check finishes.",
+                number, fullName, orgId);
+            return true;
+        }
+
+        using (gate)
+        {
+            var (files, drift) = await CheckAgainHoldingGateAsync(fullName, ct);
+            _logger.LogInformation(
+                "Pull request #{PullRequestNumber} on {RepoFullName} closed; checked the repository again for organisation {OrgId} (workspace files {FilesOutcome}, app.json {DriftOutcome}).",
+                number, fullName, orgId, files, drift);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// The re-read <see cref="RefreshAfterPullRequestClosedAsync"/> left for later because a
+    /// check of the organisation was running. Runs from <see cref="DependencyDriftScheduler"/>
+    /// under the organisation's ambient scope. False, having done nothing, while the gate
+    /// is still taken: the scheduler asks again on its next poll.
+    /// </summary>
+    internal async Task<bool> CheckAgainIfFreeAsync(string fullName, CancellationToken ct = default)
+    {
+        var orgId = RequireOrganizationId();
+        using var gate = ScanGate.TryEnter(orgId);
+        if (gate is null) return false;
+        var (files, drift) = await CheckAgainHoldingGateAsync(fullName, ct);
+        _logger.LogInformation(
+            "Checked {RepoFullName} again for organisation {OrgId} after a pull request closed during a check (workspace files {FilesOutcome}, app.json {DriftOutcome}).",
+            fullName, orgId, files, drift);
+        return true;
+    }
+
+    private async Task<(RepositoryCheckOutcome? Files, RepositoryCheckOutcome? Drift)> CheckAgainHoldingGateAsync(
+        string fullName, CancellationToken ct)
+    {
+        // Each read on its own: GitHub failing one leaves the other worth doing.
+        var files = await TryCheckAsync(() => CheckRepositoryHoldingGateAsync(fullName, ct), "workspace files", fullName, ct);
+        var drift = await TryCheckAsync(() => _drift.CheckRepositoryHoldingGateAsync(fullName, ct), "app.json", fullName, ct);
+        return (files, drift);
+    }
+
+    private async Task<RepositoryCheckOutcome?> TryCheckAsync(
+        Func<Task<RepositoryCheckOutcome>> check, string what, string fullName, CancellationToken ct)
+    {
+        try
+        {
+            return await check();
+        }
+        catch (Exception ex) when (ex is GitHubApiException or HttpRequestException
+                                   || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            _logger.LogWarning(ex, "Could not read the {What} of {RepoFullName} again after a pull request closed.", what, fullName);
+            return null;
+        }
     }
 
     /// <summary>
@@ -375,6 +499,7 @@ public sealed class RepositoryFilesService
         }
 
         var open = await FindOpenAsync(token, repo, ct);
+        var (openPullRequests, branches) = await CountAsync(token, repo.Owner, repo.Name, ct);
         return new GitHubRepositoryFileCheck
         {
             OrganizationId = RequireOrganizationId(),
@@ -383,9 +508,74 @@ public sealed class RepositoryFilesService
             ChangedPaths = changed,
             PullRequestNumber = open?.Number,
             PullRequestUrl = open?.HtmlUrl,
+            OpenPullRequestCount = openPullRequests,
+            BranchCount = branches,
             TemplateKey = (saved is null ? null : WorkspaceConfigTemplate.Read(saved)?.Trim()) ?? string.Empty,
             CheckedAt = _clock.GetUtcNow().UtcDateTime,
         };
+    }
+
+    /// <summary>
+    /// The open pull requests and branches of a repository, for the Repositories list's
+    /// two count columns (#1944). Either is null when GitHub would not say: a count is
+    /// a convenience, so it never fails the check it rides along with.
+    /// </summary>
+    private async Task<(int? OpenPullRequests, int? Branches)> CountAsync(
+        string token, string owner, string name, CancellationToken ct)
+    {
+        // Each on its own: GitHub refusing one is no reason to forget the other.
+        var openPullRequests = await TryCountAsync(() => _github.CountOpenPullRequestsAsync(token, owner, name, ct), "pull requests", owner, name, ct);
+        var branches = await TryCountAsync(() => _github.CountBranchesAsync(token, owner, name, ct), "branches", owner, name, ct);
+        return (openPullRequests, branches);
+    }
+
+    private async Task<int?> TryCountAsync(Func<Task<int?>> count, string what, string owner, string name, CancellationToken ct)
+    {
+        try
+        {
+            return await count();
+        }
+        catch (Exception ex) when (ex is GitHubApiException or HttpRequestException
+                                   || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            _logger.LogWarning(ex, "Could not count the {What} of {Owner}/{Repo}.", what, owner, name);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads <paramref name="repository"/>'s open pull request and branch counts again and
+    /// stores them on its row, leaving the rest of the row as the last check found it.
+    /// Called from the webhook worker when a delivery says either changed: a pull request
+    /// opened, reopened or closed, or a branch created or deleted (#1944). A repository
+    /// with no row yet is left alone: the next check writes the whole row.
+    ///
+    /// <para>Runs under the organisation that connected the installation with no person
+    /// in scope; nothing is shown to anyone, and the row written is the organisation's own.</para>
+    /// </summary>
+    public async Task RecountAsync(string repository, CancellationToken ct = default)
+    {
+        RequireOrganizationId();
+        var fullName = DependencyDriftService.ToFullName($"https://github.com/{repository}") ?? repository;
+        var key = fullName.ToLowerInvariant();
+        if (!await _db.GitHubRepositoryFileChecks.AsNoTracking().AnyAsync(c => c.Repository == key, ct)) return;
+
+        var status = await _connection.GetStatusAsync(ct);
+        if (status.InstallationId is not { } installationId) return;
+        var token = await _github.GetInstallationTokenAsync(installationId, ct);
+        var parts = fullName.Split('/');
+        var (openPullRequests, branches) = await CountAsync(token, parts[0], parts[1], ct);
+        if (openPullRequests is null && branches is null) return;
+
+        // An update rather than a read-modify-write, so a check replacing the row at the
+        // same moment simply wins. A whole-organisation check that read this repository
+        // before now can still write older counts back when it finishes; the next
+        // delivery or check corrects them, which is all a count on a list needs.
+        await _db.GitHubRepositoryFileChecks
+            .Where(c => c.Repository == key)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(c => c.OpenPullRequestCount, c => openPullRequests ?? c.OpenPullRequestCount)
+                .SetProperty(c => c.BranchCount, c => branches ?? c.BranchCount), ct);
     }
 
     /// <summary>
@@ -709,6 +899,10 @@ public sealed class RepositoryFilesService
                 baseBranch: repo.DefaultBranch,
                 body: Body(written),
                 ct);
+            // So the workbench can later tell its own commit from anybody else's (#1938).
+            await WorkbenchPullRequestMergeService.RecordPushAsync(
+                _db, RequireOrganizationId(), repo.FullName, branch, created.Number, parent, commit,
+                fromDefaultBranch: true, _clock.GetUtcNow().UtcDateTime, ct);
             return new WorkspaceFilesPullRequest(created, true, written.Count, null);
         }
 
@@ -716,6 +910,9 @@ public sealed class RepositoryFilesService
         {
             throw Refuse($"Branch {branch} on '{repo.FullName}' moved on while this was being prepared, so nothing was committed. Try again.");
         }
+        await WorkbenchPullRequestMergeService.RecordPushAsync(
+            _db, RequireOrganizationId(), repo.FullName, branch, open.Number, parent, commit,
+            fromDefaultBranch: false, _clock.GetUtcNow().UtcDateTime, ct);
         return new WorkspaceFilesPullRequest(open, false, written.Count, null);
     }
 
@@ -826,6 +1023,15 @@ public sealed class RepositoryFilesService
         var existing = await _db.GitHubRepositoryFileChecks
             .Where(c => key == null || c.Repository == key)
             .ToListAsync(ct);
+        // A count GitHub would not give this time (a rate limit, an error) keeps the last
+        // one it did, as RecountAsync does: a check is no reason to forget it (#1944).
+        var previous = existing.ToDictionary(c => c.Repository, StringComparer.Ordinal);
+        foreach (var check in checks)
+        {
+            if (!previous.TryGetValue(check.Repository, out var before)) continue;
+            check.OpenPullRequestCount ??= before.OpenPullRequestCount;
+            check.BranchCount ??= before.BranchCount;
+        }
         _db.GitHubRepositoryFileChecks.RemoveRange(existing);
         await _db.SaveChangesAsync(ct);
         _db.GitHubRepositoryFileChecks.AddRange(checks

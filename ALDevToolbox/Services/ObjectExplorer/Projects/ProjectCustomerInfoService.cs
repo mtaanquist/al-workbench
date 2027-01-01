@@ -128,7 +128,7 @@ public sealed class ProjectCustomerInfoService
     /// </summary>
     public async Task SaveBasicsAsync(int projectId, CustomerBasicsInput input, CancellationToken ct = default)
     {
-        _ = _orgContext.CurrentOrganizationId
+        var orgId = _orgContext.CurrentOrganizationId
             ?? throw new InvalidOperationException("Saving customer information needs an authenticated request.");
 
         var errors = new Dictionary<string, string>();
@@ -149,6 +149,12 @@ public sealed class ProjectCustomerInfoService
         if (voice?.Length > VoiceAccountNumberMaxLength)
             errors["VoiceAccountNumber"] = $"Keep the Voice account number under {VoiceAccountNumberMaxLength} characters.";
 
+        // The hosting rule spans rows: this solution's hosting and the service tiers linked
+        // to it. Linking a tier takes the same lock on the solution before it checks the
+        // hosting (OnPremisesEnvironmentService.LinkAsync), so two people at once cannot
+        // leave a solution in Microsoft's cloud with a tier linked (#1846).
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await LockProjectAsync(_db, projectId, orgId, ct);
         var project = await _db.OeProjects
             .FirstOrDefaultAsync(p => p.Id == projectId && p.DeletedAt == null, ct)
             ?? throw new PlanValidationException(new Dictionary<string, string> { ["HostingType"] = "This solution no longer exists." });
@@ -224,10 +230,20 @@ public sealed class ProjectCustomerInfoService
         if (onPremises) project.BcTenantId = tenantId;
         project.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         _logger.LogInformation(
             "Saved customer basics for project {ProjectId}; hosting {HostingType}.", project.Id, project.HostingType);
     }
+
+    /// <summary>
+    /// Locks the solution's row for the rest of the transaction, as the hosting rule's two
+    /// writers both do: saving the hosting here and linking an on-premises tier. Names the
+    /// organisation, since raw SQL skips the query filter; reads nothing back.
+    /// </summary>
+    internal static Task LockProjectAsync(AppDbContext db, int projectId, int orgId, CancellationToken ct) =>
+        db.Database.ExecuteSqlAsync(
+            $"SELECT 1 FROM oe_projects WHERE id = {projectId} AND organization_id = {orgId} FOR NO KEY UPDATE", ct);
 
     /// <summary>
     /// Everything the Customer tab shows, read one after the other. The tab's sections

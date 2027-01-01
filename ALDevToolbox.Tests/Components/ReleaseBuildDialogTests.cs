@@ -191,7 +191,7 @@ public sealed class ReleaseBuildDialogTests : IDisposable
     }
 
     [Fact]
-    public void A_delivery_window_pipeline_defaults_to_the_next_opening_and_says_so()
+    public async Task A_delivery_window_pipeline_defaults_to_the_next_opening_and_says_so()
     {
         var now = DateTime.UtcNow;
         var opens = new TimeOnly(now.AddHours(3).Hour, now.AddHours(3).Minute);
@@ -199,7 +199,7 @@ public sealed class ReleaseBuildDialogTests : IDisposable
             opens, opens.AddHours(2), TimeZoneInfo.Utc, now);
 
         var cut = _ctx.Render<ReleaseBuildDialog>();
-        cut.InvokeAsync(() => cut.Instance.OpenAsync(
+        await cut.InvokeAsync(() => cut.Instance.OpenAsync(
             releasePipelineId: 1,
             customerName: "CRONUS A/S",
             envName: "Production",
@@ -212,7 +212,7 @@ public sealed class ReleaseBuildDialogTests : IDisposable
             ],
             timeZone: "UTC",
             windowStart: opens,
-            windowEnd: opens.AddHours(2), windowDays: DeliveryDays.Every)).GetAwaiter().GetResult();
+            windowEnd: opens.AddHours(2), windowDays: DeliveryDays.Every));
 
         cut.Find("#rb-when").GetAttribute("value").Should().StartWith(expected.ToString("yyyy-MM-ddTHH:mm"));
         cut.Find(".rb-when-row + .field__hint").TextContent.Should()
@@ -247,10 +247,10 @@ public sealed class ReleaseBuildDialogTests : IDisposable
     }
 
     [Fact]
-    public void A_release_sourced_pipeline_picks_a_github_release_and_shows_the_files_it_installs()
+    public async Task A_release_sourced_pipeline_picks_a_github_release_and_shows_the_files_it_installs()
     {
         var cut = _ctx.Render<ReleaseBuildDialog>();
-        cut.InvokeAsync(() => cut.Instance.OpenAsync(
+        await cut.InvokeAsync(() => cut.Instance.OpenAsync(
             releasePipelineId: 1,
             customerName: "CRONUS A/S",
             envName: "Production",
@@ -270,7 +270,7 @@ public sealed class ReleaseBuildDialogTests : IDisposable
                 // Nothing installable on it, so it is not offered at all.
                 new ALDevToolbox.Services.GitHub.GitHubReleaseOption("v1.4.1.0", null, null, []),
             ],
-            repositoryName: "cronus-customer")).GetAwaiter().GetResult();
+            repositoryName: "cronus-customer"));
 
         // The build picker is gone: this pipeline has no builds of its own.
         cut.FindAll("#rb-build").Should().BeEmpty();
@@ -347,14 +347,14 @@ public sealed class ReleaseBuildDialogTests : IDisposable
     // a fault at our end does: the dialog says it couldn't tell and still lets the person go on.
 
     [Fact]
-    public void Deploy_now_asks_who_is_online_and_turns_into_Deploy_anyway()
+    public async Task Deploy_now_asks_who_is_online_and_turns_into_Deploy_anyway()
     {
         var cut = _ctx.Render<ReleaseBuildDialog>();
-        cut.InvokeAsync(() => cut.Instance.OpenAsync(
+        await cut.InvokeAsync(() => cut.Instance.OpenAsync(
             releasePipelineId: 1, customerName: "CRONUS A/S", envName: "Test", envType: "Sandbox",
             deploymentSchedule: "Immediate", schemaSyncMode: "Add",
             builds: [new ReleaseBuildDialog.ReleasableBuildOption(412, "#412", [])],
-            timeZone: "UTC", windowStart: null, windowEnd: null, windowDays: DeliveryDays.Every)).GetAwaiter().GetResult();
+            timeZone: "UTC", windowStart: null, windowEnd: null, windowDays: DeliveryDays.Every));
         cut.Find(".confirm-dialog__actions .btn--primary").TextContent.Should().Contain("Deploy now");
 
         cut.Find(".confirm-dialog__actions .btn--primary").Click();
@@ -370,14 +370,14 @@ public sealed class ReleaseBuildDialogTests : IDisposable
     }
 
     [Fact]
-    public void A_deployment_handed_to_the_next_update_does_not_ask_who_is_online()
+    public async Task A_deployment_handed_to_the_next_update_does_not_ask_who_is_online()
     {
         var cut = _ctx.Render<ReleaseBuildDialog>();
-        cut.InvokeAsync(() => cut.Instance.OpenAsync(
+        await cut.InvokeAsync(() => cut.Instance.OpenAsync(
             releasePipelineId: 1, customerName: "CRONUS A/S", envName: "Test", envType: "Sandbox",
             deploymentSchedule: "NextMinorUpdate", schemaSyncMode: "Add",
             builds: [new ReleaseBuildDialog.ReleasableBuildOption(412, "#412", [])],
-            timeZone: "UTC", windowStart: null, windowEnd: null, windowDays: DeliveryDays.Every)).GetAwaiter().GetResult();
+            timeZone: "UTC", windowStart: null, windowEnd: null, windowDays: DeliveryDays.Every));
 
         cut.Find(".confirm-dialog__actions .btn--primary").Click();
 
@@ -559,6 +559,10 @@ public sealed class ReleaseBuildDialogTests : IDisposable
         public Task<IReadOnlyList<BcSession>> ListSessionsAsync(string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default) => throw new NotSupportedException();
         public Task CancelSessionAsync(string accessToken, string? applicationFamily, string environmentName, int sessionId, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<BcEnvironmentCopy> CopyEnvironmentAsync(string accessToken, string? applicationFamily, string sourceEnvironmentName, string newEnvironmentName, string newEnvironmentType, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<BcProductionMatchMetrics> GetProductionMatchMetricsAsync(string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+            => throw new NotSupportedException();
+        public Task<BcProductionMatchStart> MatchProductionConfigurationAsync(string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default)
+            => throw new NotSupportedException();
     }
 
     private sealed class UnusedAppManagementClient : IBcAppManagementClient

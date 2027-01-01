@@ -422,21 +422,26 @@
                     <span class="form-sec__note">@_selectedShared.Count of @_sharedApps.Count selected</span>
                 </div>
                 <p class="form-sec__cap">
-                    Extensions your team builds once and reuses across customers. The ones you tick are
-                    added as dependencies; their code isn't copied in.
+                    Extensions your team builds once and reuses across customers. Each one you tick is
+                    copied in as its own extension, as its newest build has it. Changes to the copy stay
+                    with this customer.
                 </p>
                 <div class="module-list">
                     @foreach (var app in _sharedApps)
                     {
                         var picked = _selectedShared.Contains(app.AppId);
-                        <label class="module-card @(picked ? "is-selected" : "")">
+                        <label class="module-card @(picked ? "is-selected" : "") @(app.CanCopy ? "" : "is-disabled")">
                             <input type="checkbox" name="SharedExtensionAppIds" value="@app.AppId"
-                                   checked="@picked"
+                                   checked="@picked" disabled="@(!app.CanCopy)"
                                    @onchange="e => OnSharedToggled(app.AppId, (bool)(e.Value ?? false))" />
                             <span class="module-card__row">
                                 <span class="module-card__title">@app.AppName</span>
                                 <span class="module-card__id">Newest build <span class="u-num">@app.Version</span></span>
                             </span>
+                            @if (!app.CanCopy)
+                            {
+                                <span class="module-card__text">Build @app.SolutionName again to copy it.</span>
+                            }
                             <span class="module-card__check"><Icon Name="check" Width="12" Height="12" /></span>
                         </label>
                     }
@@ -1087,6 +1092,10 @@
             // posts the form natively so the ZIP streams back as a download.
             await JS.InvokeVoidAsync("aldtGenerate.submit", "gen-workspace-form");
         }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to submit.
+        }
         finally
         {
             _submitting = false;
@@ -1431,17 +1440,22 @@
         var fromTemplate = template is null
             ? 0
             : template.WorkspaceExtensions.Count(e => e.Required || _selectedExtensionPaths.Contains(e.Path));
-        return fromTemplate + _selectedModuleKeys.Count;
+        // Each picked shared extension is copied in as an extension of its own (#1921).
+        return fromTemplate + _selectedModuleKeys.Count + SelectedCopies();
     }
+
+    private int SelectedCopies() =>
+        (_sharedApps ?? []).Count(a => a.CanCopy && _selectedShared.Contains(a.AppId));
 
     private int CountDependencies()
     {
-        if (_modules is null) return 0;
+        // The first extension depends on each copied shared extension.
+        if (_modules is null) return SelectedCopies();
         // One self-reference to Core per module, plus each module's own
         // dependencies. Core itself has no dependencies unless ForNAV is on,
         // in which case we just call out a non-zero count without looking up
         // catalogue rows for the preview.
-        var total = 0;
+        var total = SelectedCopies();
         foreach (var key in _selectedModuleKeys)
         {
             var module = _modules.FirstOrDefault(m => m.Key == key);
@@ -1505,7 +1519,10 @@
         // test holds it against a generated ZIP.
         return WorkspacePreviewBuilder.Build(
             PreviewRootName, _selected, _selectedExtensionPaths, _modules, _selectedModuleKeys,
-            _orgConfig, _includeExamples, ranges);
+            _orgConfig, _includeExamples, ranges,
+            (_sharedApps ?? [])
+                .Where(a => a.CopyFolder is not null && _selectedShared.Contains(a.AppId))
+                .Select(a => (a.CopyFolder!, $"copy of {a.Version}")));
     }
 
 }

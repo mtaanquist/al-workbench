@@ -83,14 +83,14 @@ public sealed class RawSqlBaselineTests
             "Run by a SiteAdmin (RequireSiteAdmin first) or by the scheduler for a pinned org id; the export and delete statements name the organization_id being snapshotted, and a restore re-inserts that snapshot's rows.",
             new() { ["CreateAsync"] = 1, ["RestoreAsync"] = 4, ["WriteFileContentsAsJsonAsync"] = 1, ["WriteTableAsJsonAsync"] = 1 }),
         ["ALDevToolbox/Services/Gateways/GatewayCommandService.cs"] = new(
-            "Reads a file's or a build artifact's content (or its hash) by id, with organization_id = the signed-in organisation (or the calling gateway's claim) named in the statement.",
-            new() { ["ArtifactHashAsync"] = 1, ["CopyFileContentAsync"] = 1 }),
+            "Reads a file's or a build artifact's content (or its hash) by id, with organization_id = the signed-in organisation (or the calling gateway's claim) named in the statement; and the tier-action advisory lock keyed on the id of a gateway already read through the filter, which reads and writes no rows (moved here from OnPremisesTierActionService so queueing a deployment, upload or licence import takes it too, #1846).",
+            new() { ["ArtifactHashAsync"] = 1, ["CopyFileContentAsync"] = 1, ["LockTierActionsAsync"] = 1 }),
+        ["ALDevToolbox/Services/Gateways/GatewayMetricsService.cs"] = new(
+            "A read of gateway_metric_samples through FromSql, which composes with the organisation query filter; it only narrows each row's tier list in the database. Approved by the maintainer 2026-12-31.",
+            new() { ["GetTierAsync"] = 1 }),
         ["ALDevToolbox/Services/Gateways/GatewayService.cs"] = new(
             "Inserts a seen token id stamped with the organisation and gateway of a credential already resolved from its signed token; reads no rows.",
             new() { ["TryRecordTokenAsync"] = 1 }),
-        ["ALDevToolbox/Services/Gateways/OnPremisesTierActionService.cs"] = new(
-            "An advisory lock keyed on the id of a gateway already read through the filter; reads and writes no rows. One helper, taken by both sending a tier action and booking one (#1788).",
-            new() { ["LockTierActionsAsync"] = 1 }),
         ["ALDevToolbox/Services/GitHub/GitHubAccessService.cs"] = new(
             "An advisory lock keyed on the user id of a token row already read through the filter; reads and writes no rows.",
             new() { ["ResolveTokenForAsync"] = 1 }),
@@ -151,6 +151,9 @@ public sealed class RawSqlBaselineTests
         ["ALDevToolbox/Services/ObjectExplorer/Projects/ProjectBuildImporter.cs"] = new(
             "Advisory locks keyed on a release or pipeline id already read through the filter; reads and writes no rows.",
             new() { ["BeginRebuildAsync"] = 1, ["LockPipelineForManualBuildAsync"] = 1 }),
+        ["ALDevToolbox/Services/ObjectExplorer/Projects/ProjectCustomerInfoService.cs"] = new(
+            "Row lock only: SELECT 1 ... FOR NO KEY UPDATE on one oe_projects row with organization_id = the signed-in organisation named in the statement, taken by both writers of the hosting rule (#1846). Reads nothing back.",
+            new() { ["LockProjectAsync"] = 1 }),
         ["ALDevToolbox/Services/ObjectExplorer/Projects/ProjectFollowService.cs"] = new(
             "An upsert writing the principal's user and organisation ids, for a solution checked visible first.",
             new() { ["SetFollowingAsync"] = 1 }),
@@ -208,6 +211,22 @@ public sealed class RawSqlBaselineTests
                 ["ALDevToolbox/Services/ObjectExplorer/Explore/ReferenceResolver.cs"] =
                     ["ResolveExtractedReferenceAtAsync", "ResolveMemberSymbolAsync", "ResolveObjectByNameAsync"],
                 ["ALDevToolbox/Services/ObjectExplorer/Explore/SourceViewerService.cs"] = ["GoToDefinitionAsync"],
+            }),
+        ("GatewayCommandService.LockTierActionsAsync",
+            new(@"\bGatewayCommandService\s*\.\s*LockTierActionsAsync\s*\(|(?<![.\w])LockTierActionsAsync\s*\(_db\b", RegexOptions.Compiled),
+            new(StringComparer.Ordinal)
+            {
+                // Always keyed on a gateway id read through the filter.
+                ["ALDevToolbox/Services/Gateways/GatewayCommandService.cs"] = ["EnqueueAsync"],
+                ["ALDevToolbox/Services/Gateways/OnPremisesTierActionService.cs"] = ["LockTierActionsAsync"],
+            }),
+        ("ProjectCustomerInfoService.LockProjectAsync",
+            new(@"\bLockProjectAsync\s*\(", RegexOptions.Compiled),
+            new(StringComparer.Ordinal)
+            {
+                // Both name the signed-in organisation's id.
+                ["ALDevToolbox/Services/ObjectExplorer/Projects/ProjectCustomerInfoService.cs"] = ["SaveBasicsAsync"],
+                ["ALDevToolbox/Services/Gateways/OnPremisesEnvironmentService.cs"] = ["LinkAsync"],
             }),
         ("ReferenceQueryService.EnrichReferencesWithSnippetsAsync",
             new(@"\bEnrichReferencesWithSnippetsAsync\s*\(", RegexOptions.Compiled),
@@ -278,7 +297,7 @@ public sealed class RawSqlBaselineTests
         actual.Should().ContainKey("ALDevToolbox/Services/ObjectExplorer/Explore/ReferenceQueryService.cs",
             "SqlQueryRaw<T>(...) is a raw read");
         actual.Should().ContainKey("ALDevToolbox/Services/Notifications/NotificationPreferenceService.cs",
-            "ExecuteSqlInterpolatedAsync is a raw write");
+            "ExecuteSqlAsync is a raw write");
         actual.Should().ContainKey("ALDevToolbox/Services/Organizations/DatabaseUsageService.cs",
             "connection.CreateCommand() is a hand-built command");
         RawSql.IsMatch("_db.OeModules.FromSqlRaw(\"SELECT 1\")").Should().BeTrue();

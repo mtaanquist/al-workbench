@@ -103,6 +103,7 @@ internal static class TenantTableCatalog
         "oe_project_build_commits",
         "oe_project_build_artifacts",
         "oe_project_build_dependencies",
+        "oe_project_build_artifact_sources",
         "oe_project_build_logs",
         "oe_project_build_diagnostics",
         "oe_project_deliveries",
@@ -136,6 +137,11 @@ internal static class TenantTableCatalog
         // open again every update pull request somebody had closed. Its only
         // parent is organizations.
         "github_update_pull_requests",
+        // The commit the workbench last pushed to each of its own pull-request
+        // branches (#1938). Restorable content: without it a restored organisation's
+        // open pull requests would no longer be merged automatically. Its only parent
+        // is organizations.
+        "github_workbench_branch_heads",
         // Which repository file each learned pair last came from, and the
         // version of it already read. Restorable content: without it a restored
         // organisation would re-read every translation file once, which costs
@@ -187,6 +193,10 @@ internal static class TenantTableCatalog
         "gateway_instance_apps",
         "gateway_instance_licences",
         "gateway_instance_licence_ranges",
+        // Readings of a gateway's computer (#1809): history of how busy it was, kept
+        // a week by the minute and 90 days by the hour, and its parent, gateways, is
+        // not restored either.
+        "gateway_metric_samples",
         "audit_log",
         // The record of past migrations (#1701): who moved which customer from
         // where, and into which repository. History, like the audit log, so a

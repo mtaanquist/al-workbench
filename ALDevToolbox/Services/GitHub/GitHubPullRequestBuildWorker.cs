@@ -69,7 +69,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         GitHubPullRequestJob pr => $"{pr.RepositoryFullName}#{pr.PullRequestNumber}@{pr.HeadSha}",
         GitHubPushJob push => $"{push.RepositoryFullName}:{push.Branch}@{push.HeadSha}",
         GitHubMergedPullRequestJob merged => $"{merged.RepositoryFullName}#{merged.Number} merged",
-        _ => job.RepositoryFullName,
+        GitHubClosedPullRequestJob closed => $"{closed.RepositoryFullName}#{closed.Number} closed",
     };
 
     /// <summary>
@@ -128,16 +128,14 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         }
     }
 
-    private async Task RunDeliveryAsync(GitHubWebhookJob job, CancellationToken ct)
+    // An expression over the closed job hierarchy, so a new kind of delivery that is
+    // routed nowhere fails the build (#1751).
+    private Task RunDeliveryAsync(GitHubWebhookJob job, CancellationToken ct) => job switch
     {
-        if (job is not GitHubPullRequestJob pullRequest)
-        {
-            await RecordBranchActivityAsync(job, ct).ConfigureAwait(false);
-            return;
-        }
-
-        await BuildPullRequestAsync(pullRequest, ct).ConfigureAwait(false);
-    }
+        GitHubPullRequestJob pullRequest => BuildThenCountAsync(pullRequest, ct),
+        GitHubPushJob or GitHubMergedPullRequestJob => RecordBranchActivityAsync(job, ct),
+        GitHubClosedPullRequestJob closed => FollowClosedPullRequestAsync(closed, ct),
+    };
 
     /// <summary>
     /// Records a push or a merged pull request for the organisation that connected
@@ -166,7 +164,10 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         {
             GitHubPushJob push => await activity.RecordPushAsync(push, ct).ConfigureAwait(false),
             GitHubMergedPullRequestJob merged => await activity.RecordMergedPullRequestAsync(merged, ct).ConfigureAwait(false),
-            _ => 0,
+            // RunDeliveryAsync sends an open pull request to the build, and a closed one
+            // to the follow-up, never here.
+            GitHubPullRequestJob or GitHubClosedPullRequestJob => throw new System.Diagnostics.UnreachableException(
+                "Only a push or a merged pull request is recorded as branch activity."),
         };
         if (matched == 0)
         {
@@ -188,7 +189,126 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         {
             await RefreshModulesAsync(pushed, ct).ConfigureAwait(false);
         }
+
+        // A branch created or deleted changes the Repositories list's branch count (#1944).
+        if (job is GitHubPushJob branchPush && (branchPush.Deleted || IsCreated(branchPush)))
+        {
+            await RecountAsync(branchPush, scope, ct).ConfigureAwait(false);
+        }
+
+        // A workbench pull request that merged stops showing as waiting on the
+        // Repositories list (#1942). Whether or not a solution's row matched: the
+        // list follows the repository, not the solution.
+        if (job is GitHubMergedPullRequestJob landed)
+        {
+            await RefreshRepositoryAfterCloseAsync(landed.RepositoryFullName, landed.Number, landed, scope, ct).ConfigureAwait(false);
+        }
     }
+
+    /// <summary>
+    /// A pull request closed without merging: nothing landed, so nothing is recorded
+    /// about the branch, but one the workbench opened stops showing as waiting (#1942).
+    /// </summary>
+    private async Task FollowClosedPullRequestAsync(GitHubClosedPullRequestJob closed, CancellationToken ct)
+    {
+        var resolved = await ResolveOrganizationAsync(closed.InstallationId, ct).ConfigureAwait(false);
+        if (resolved is null)
+        {
+            _logger.LogDebug(
+                "Dropped a delivery for {Repository}: no organisation on this deployment has connected installation {InstallationId}.",
+                closed.RepositoryFullName, closed.InstallationId);
+            return;
+        }
+
+        using var orgScope = AmbientOrganizationScope.Enter(resolved.Value.Identity);
+        await using var scope = _services.CreateAsyncScope();
+        await RefreshRepositoryAfterCloseAsync(closed.RepositoryFullName, closed.Number, closed, scope, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Brings the Repositories list's row for the repository up to date after one of
+    /// the workbench's own pull requests merged or closed. A failure is logged and goes
+    /// no further: the row keeps what it had, and the nightly check reads it again.
+    /// </summary>
+    private async Task RefreshRepositoryAfterCloseAsync(
+        string repository, int number, GitHubWebhookJob job, AsyncServiceScope orgScope, CancellationToken ct)
+    {
+        try
+        {
+            var files = orgScope.ServiceProvider.GetRequiredService<RepositoryFilesService>();
+            await files.RefreshAfterPullRequestClosedAsync(repository, number, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not check {Job} again on the Repositories list.", Describe(job));
+        }
+
+        // Anyone's pull request closing changes the open count (#1944). Counted even
+        // after the follow-up above, which may have stepped aside or failed: it is
+        // two calls.
+        await RecountAsync(job, orgScope, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Builds an open pull request, then, when the delivery opened or reopened it,
+    /// updates the Repositories list's open pull request count (#1944).
+    /// </summary>
+    private async Task BuildThenCountAsync(GitHubPullRequestJob job, CancellationToken ct)
+    {
+        try
+        {
+            await BuildPullRequestAsync(job, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Counted whether or not the build could start: the pull request is open either way.
+            if (job.IsOpened && !ct.IsCancellationRequested)
+            {
+                await CountOpenedAsync(job, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs in the build's <c>finally</c>, so it never throws: a failure here must not
+    /// hide the build's own.
+    /// </summary>
+    private async Task CountOpenedAsync(GitHubPullRequestJob job, CancellationToken ct)
+    {
+        try
+        {
+            var resolved = await ResolveOrganizationAsync(job.InstallationId, ct).ConfigureAwait(false);
+            if (resolved is null) return;
+            using var orgScope = AmbientOrganizationScope.Enter(resolved.Value.Identity);
+            await using var scope = _services.CreateAsyncScope();
+            await RecountAsync(job, scope, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not count the pull requests after {Job}.", Describe(job));
+        }
+    }
+
+    /// <summary>
+    /// Reads the repository's open pull request and branch counts again for the
+    /// Repositories list. Best-effort: a failure is logged, and the next check counts.
+    /// </summary>
+    private async Task RecountAsync(GitHubWebhookJob job, AsyncServiceScope orgScope, CancellationToken ct)
+    {
+        try
+        {
+            var files = orgScope.ServiceProvider.GetRequiredService<RepositoryFilesService>();
+            await files.RecountAsync(job.RepositoryFullName, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not count the pull requests and branches after {Job}.", Describe(job));
+        }
+    }
+
+    /// <summary>A push that created its branch: GitHub sends an all-zero "before".</summary>
+    private static bool IsCreated(GitHubPushJob push) =>
+        push.BeforeSha.Length > 0 && push.BeforeSha.All(c => c == '0');
 
     /// <summary>
     /// Refreshes the organisation's modules copied from the pushed branch, in a
@@ -325,6 +445,9 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
             // One solution, one build, even when it lists the repository twice.
             .GroupBy(r => r.ProjectId)
             .Select(g => g.First())
+            // Oldest solution first: it is the one whose run carries the fixed
+            // check name (#1940), so it must not depend on row order.
+            .OrderBy(r => r.ProjectId)
             .ToList();
 
         if (matches.Count == 0)
@@ -340,11 +463,12 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
 
         foreach (var match in matches)
         {
+            var primary = match.ProjectId == matches[0].ProjectId;
             long? checkRunId = null;
             try
             {
                 checkRunId = await checks.OpenAsync(
-                    job.InstallationId, job.RepositoryFullName, match.ProjectName, job.HeadSha, match.ProjectId, ct)
+                    job.InstallationId, job.RepositoryFullName, match.ProjectName, job.HeadSha, match.ProjectId, primary, ct)
                     .ConfigureAwait(false);
 
                 await importer.StartPullRequestBuildAsync(

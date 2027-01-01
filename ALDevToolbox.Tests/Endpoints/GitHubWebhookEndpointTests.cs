@@ -366,7 +366,6 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
     }
 
     [Theory]
-    [InlineData("closed")]
     [InlineData("labeled")]
     [InlineData("assigned")]
     public async Task A_pull_request_action_that_is_not_a_new_head_is_ignored(string action)
@@ -394,7 +393,9 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
 
         response.StatusCode.Should().Be(HttpStatusCode.Accepted);
         _factory.Services.GetRequiredService<GitHubWebhookQueue>()
-            .Reader.TryRead(out _).Should().BeTrue();
+            .Reader.TryRead(out var job).Should().BeTrue();
+        // Opening and reopening change the Repositories list's open count; a push does not (#1944).
+        job.Should().BeOfType<GitHubPullRequestJob>().Which.IsOpened.Should().Be(action != "synchronize");
     }
 
     [Fact]
@@ -1036,15 +1037,18 @@ public sealed class GitHubWebhookEndpointTests : IClassFixture<GitHubWebhookEndp
     }
 
     [Fact]
-    public async Task A_pull_request_closed_without_merging_is_not_recorded()
+    public async Task A_pull_request_closed_without_merging_is_queued_as_closed_not_as_a_merge()
     {
+        // Nothing landed, so nothing is recorded about the branch, but a workbench
+        // pull request that was closed stops showing as waiting (#1942).
         await StoreSecretAsync();
         using var client = _factory.CreateClient();
 
         using var response = await client.SendAsync(Delivery(GitHubWebhookPayloads.MergedPullRequest(merged: false), Secret));
 
-        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        _factory.Services.GetRequiredService<GitHubWebhookQueue>().Reader.TryRead(out _).Should().BeFalse();
+        response.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        _factory.Services.GetRequiredService<GitHubWebhookQueue>().Reader.TryRead(out var job).Should().BeTrue();
+        job.Should().BeOfType<GitHubClosedPullRequestJob>().Which.Number.Should().Be(12);
     }
 
     [Fact]

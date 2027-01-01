@@ -139,6 +139,16 @@
                         <span class="btn__label">@(_settingBusy == "copy" ? "Starting the copy" : "Copy environment...")</span>
                     </button>
                 }
+                @* Sandbox only: Business Central offers it for nothing else (#1837). *@
+                @if (_canManage && !Row.IsSoftDeleted && !Row.IsOnPremises && BcEnvironmentTypes.IsSandbox(Row.EnvironmentType))
+                {
+                    <button type="button" class="btn btn--sm @(_settingBusy is "match-check" or "match" ? "btn--loading" : "")"
+                            @onclick="MatchProductionAsync" disabled="@_settingSaving"
+                            title="Give this sandbox a production environment's database configuration for a few days">
+                        <Icon Name="database" Width="14" Height="14" />
+                        <span class="btn__label">@(_settingBusy switch { "match-check" => "Checking", "match" => "Starting", _ => "Match production..." })</span>
+                    </button>
+                }
             </div>
         </div>
 
@@ -284,6 +294,7 @@
                 {
                     <OnPremisesEnvironmentSections Row="Row" ShowApps="@(_tab == Section.Apps)" Apps="_onPremisesApps"
                                                    ShowSettings="@(_tab == Section.Settings)" Settings="_serverSettings"
+                                                   SettingChanges="_settingChanges" OnChangeSetting="ChangeSettingAsync"
                                                    ShowSessions="@(_tab == Section.Sessions)" Sessions="_onPremisesSessions"
                                                    DeliveryWindow="@DeliveryWindowText()" CanSeeGateway="_canSeeGateway"
                                                    CanManage="_canManage" Licence="_licence" LicenceError="@_licenceError"
@@ -1208,6 +1219,7 @@
 
 <UploadLicenceDialog @ref="_licenceDialog" />
 <ServiceTierActionDialog @ref="_tierActionDialog" />
+<ServerSettingChangeDialog @ref="_settingChangeDialog" />
 
 @* Its own dialog because it asks a question the others do not: when. It asks it the
    way the upload dialog does, because both are bookings the workbench sends at the
@@ -1253,6 +1265,7 @@
 <OnPremisesUploadDialog @ref="_onPremisesUploadDialog" />
 <RescheduleDeploymentDialog @ref="_rescheduleDialog" OnRescheduled="OnPipelineRescheduledAsync" />
 <CopyEnvironmentDialog @ref="_copyDialog" />
+<MatchProductionDialog @ref="_matchDialog" />
 
 @code {
     /// <summary>The numeric address, /environments/42. Still served, and forwarded to the readable one.</summary>
@@ -1311,6 +1324,7 @@
     private UploadAppDialog? _uploadDialog;
     private OnPremisesUploadDialog? _onPremisesUploadDialog;
     private CopyEnvironmentDialog? _copyDialog;
+    private MatchProductionDialog? _matchDialog;
 
     /// <summary>What the app in the update dialog waits for, and so what moves with it. Empty for a ready app.</summary>
     private IReadOnlyList<BcAppUpdateRequirement> _updateAlongside = Array.Empty<BcAppUpdateRequirement>();
@@ -1544,6 +1558,7 @@
                 _onPremisesApps = await Read(ct => Fleet.ListInstalledAppsAsync(Id, ct)) ?? [];
                 _serverSettings = await Read(ct => Fleet.GetServerSettingsAsync(Id, ct))
                     ?? new ServerSettingsView(false, [], null);
+                await LoadSettingChangesAsync();
                 _onPremisesSessions = await Read(ct => Fleet.GetOnPremisesSessionsAsync(Id, ct))
                     ?? new OnPremisesSessionsView(null, null, null);
                 _canSeeGateway = await Read(ct => OnPremisesLinks.CanLinkAsync(ct));
@@ -2408,9 +2423,11 @@
     /// Re-reads the licence and the service tier actions every few seconds while a licence
     /// is being imported or a restart, stop or start is with the gateway (#1371), so the
     /// cards say how it went without a reload. Stops when the import ends, when the
-    /// page is left, when the page moves on to another environment (which starts its own
-    /// watch if it needs one), or after 30 minutes - a restart group of slow tiers is the
-    /// long case.
+    /// page is left, or when the page moves on to another environment (which starts its own
+    /// watch if it needs one). After 30 minutes it reads once a minute instead (a restart
+    /// group of slow tiers is the long case), rather than giving up and leaving "Running"
+    /// on the page until a reload (#1846). Every command ends in time, since the gateway's
+    /// sweep fails one nobody reports on, so the day's cap is only a backstop.
     /// </summary>
     private void WatchLicenceImport()
     {
@@ -2420,12 +2437,14 @@
         _licenceWatch = watch;
         _ = Task.Run(async () =>
         {
-            var until = DateTime.UtcNow.AddMinutes(30);
+            var started = DateTime.UtcNow;
+            var slowFrom = started.AddMinutes(30);
+            var until = started.AddDays(1);
             try
             {
                 while (!watch.IsCancellationRequested && DateTime.UtcNow < until)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(5), watch.Token);
+                    await Task.Delay(DateTime.UtcNow < slowFrom ? TimeSpan.FromSeconds(5) : TimeSpan.FromMinutes(1), watch.Token);
                     var pending = true;
                     await InvokeAsync(async () =>
                     {
@@ -2600,6 +2619,69 @@
         }
         _activity = await Read(ct => UpgradeActions.ListEnvironmentActivityAsync(Row.ProjectId, Id, ct));
         await LoadTierActionsAsync();
+    }
+
+    // ── Changing a server setting (#1796) ────────────────────────────────
+
+    private ServerSettingChangeDialog? _settingChangeDialog;
+    private ServerSettingChangeView? _settingChanges;
+
+    private async Task LoadSettingChangesAsync()
+    {
+        try
+        {
+            _settingChanges = await Read(ct => TierActions.GetSettingChangeViewAsync(Id, ct));
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            _settingChanges = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The list still shows; it simply offers no changes.
+            Log.LogError(ex, "Reading which server settings can be changed for environment {EnvId} failed.", Id);
+            _settingChanges = null;
+        }
+    }
+
+    private async Task ChangeSettingAsync(ServerSettingRow setting)
+    {
+        if (_settingChangeDialog is null || _tierActionBusy is not null) return;
+        var tierName = _tierActions?.TierName ?? Row.EnvironmentName;
+        var chosen = await _settingChangeDialog.OpenAsync(Id, tierName, setting.Key, setting.Value);
+        if (chosen is not { } change) return;
+
+        _settingError = null;
+        _settingDone = null;
+        _settingDoneLink = null;
+        StateHasChanged();
+        try
+        {
+            await Write(() => TierActions.RequestSettingChangeAsync(Id, setting.Key, setting.Value ?? string.Empty, change.Value, change.Restart));
+            _settingDone = $"The change to {setting.Key} was sent to the gateway. Workbench history shows how it goes.";
+        }
+        catch (PlanValidationException ex)
+        {
+            _settingError = ex.Errors.Values.FirstOrDefault() ?? "Couldn't send that to the gateway.";
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _settingError = ex.Message;
+        }
+        catch (OperationCanceledException) when (_calls.IsGone)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "Sending a change of {Setting} for environment {EnvId} failed.", setting.Key, Id);
+            _settingError = "Couldn't send that to the gateway. Try again; if it keeps failing, check the gateway under Administration → Gateways.";
+        }
+        _activity = await Read(ct => UpgradeActions.ListEnvironmentActivityAsync(Row.ProjectId, Id, ct));
+        await LoadTierActionsAsync();
+        await LoadSettingChangesAsync();
+        // The value as last read, so a refusal for a value that moved shows the new one.
+        _serverSettings = await Read(ct => Fleet.GetServerSettingsAsync(Id, ct)) ?? _serverSettings;
     }
 
     // ── Booking a restart for later (#1788) ──────────────────────────────
@@ -2915,6 +2997,67 @@
         if (made)
         {
             // The copy outlives this page load, so the notice says where to watch it.
+            _settingDoneLink = (Row.Href("operations"), "Open the Operations tab");
+        }
+    }
+
+    // ── Matching production ─────────────────────────────────────────────
+
+    /// <summary>
+    /// Gives this sandbox production's database configuration for a while (#1837). Reads
+    /// the allowance and who is signed in first, so the confirm can say whether it can be
+    /// done and who the restart reaches; the service refuses the write for anyone who does
+    /// not manage the solution, whatever this page offered.
+    /// </summary>
+    private async Task MatchProductionAsync()
+    {
+        if (_matchDialog is null) return;
+
+        ProductionMatchPreview preview;
+        // Saving as well as busy, so no other write starts under the read.
+        _settingSaving = true;
+        _settingBusy = "match-check";
+        _settingError = null;
+        _settingDone = null;
+        _settingDoneLink = null;
+        try
+        {
+            preview = await Read(ct => Connection.GetProductionMatchPreviewAsync(Row.ProjectId, Id, ct));
+        }
+        catch (PlanValidationException ex)
+        {
+            _settingError = ex.Errors.Values.FirstOrDefault() ?? "Couldn't ask Business Central about this sandbox.";
+            return;
+        }
+        catch (ProjectAccessDeniedException ex)
+        {
+            _settingError = ex.Message;
+            return;
+        }
+        catch (OperationCanceledException) when (_calls.IsGone)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "Reading the production match allowance failed for {EnvId}.", Id);
+            _settingError = "Something went wrong at our end while asking Business Central. Try again in a moment.";
+            return;
+        }
+        finally
+        {
+            _settingSaving = false;
+            _settingBusy = null;
+        }
+
+        if (!await _matchDialog.OpenAsync(Row.ProjectName, Row.EnvironmentName, preview)) return;
+
+        var started = await RunSettingWriteAsync("match",
+            () => Connection.MatchProductionConfigurationAsync(Row.ProjectId, Id),
+            $"Couldn't start it on {Row.EnvironmentName}. Check AL Workbench still has admin access in the customer's Business Central admin centre, then try again.",
+            () => MatchProductionDialog.DoneMessage(Row.EnvironmentName));
+        if (started)
+        {
             _settingDoneLink = (Row.Href("operations"), "Open the Operations tab");
         }
     }

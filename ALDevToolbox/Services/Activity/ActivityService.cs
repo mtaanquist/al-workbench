@@ -59,7 +59,7 @@ public sealed class ActivityService
         // Waits for a flush that has already locked this row FOR SHARE to commit, so
         // the delete below sees the per-person rows it inserted; a flush that comes
         // later waits for this one and then reads "off" (ActivityWriter.FlushAsync).
-        await _db.Database.ExecuteSqlInterpolatedAsync(
+        await _db.Database.ExecuteSqlAsync(
             $"SELECT 1 FROM organization_settings WHERE organization_id = {orgId} FOR UPDATE", ct);
         var row = await _db.OrganizationSettings.FirstOrDefaultAsync(s => s.OrganizationId == orgId, ct);
         if (row is null)

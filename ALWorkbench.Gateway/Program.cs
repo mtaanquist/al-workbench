@@ -384,7 +384,7 @@ internal static class GatewayProgram
             throw new UsageException("check takes one option: --inventory <folder>.");
         }
         var options = GatewayWorker.PolicyOptions();
-        var source = new GatewayPolicySource(options, new WindowsFileAccessCheck(), SystemGatewayClock.Instance, TimeZoneInfo.Local, NullLogger.Instance);
+        var source = new GatewayPolicySource(options, new WindowsFileAccessCheck(), SystemGatewayClock.Instance, LocalTimeZone.Read, NullLogger.Instance);
         source.Refresh();
         var report = source.FullReport;
 
@@ -397,6 +397,9 @@ internal static class GatewayProgram
             _ => "Someone other than administrators can change the gateway's files, so the gateway will not run:",
         });
         foreach (var problem in report.Problems) Console.WriteLine("  - " + problem);
+        Console.WriteLine(source.InForce.ReportMetrics
+            ? "Readings of this computer (processor, memory, disk space) are sent to AL Workbench. Set report_metrics = false under [gateway] to stop them."
+            : "Readings of this computer are not sent ([gateway] report_metrics = false).");
         Console.WriteLine();
 
         // This check runs as you, an administrator, so its reads below succeed even when

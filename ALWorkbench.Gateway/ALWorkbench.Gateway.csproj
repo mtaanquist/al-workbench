@@ -8,7 +8,7 @@
        job's work (#1363). See .design/on-prem-gateway.md. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -37,7 +37,7 @@
 
   <ItemGroup>
     <!-- Microsoft first-party, approved in #1362. Kept in step with the app's
-         10.0.x packages. -->
+         11.0.x packages. -->
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="11.0.1" />
   </ItemGroup>

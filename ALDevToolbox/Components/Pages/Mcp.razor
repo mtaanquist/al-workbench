@@ -472,7 +472,6 @@
 
         await Task.Delay(CopiedLabelMs);
         _copied = false;
-        StateHasChanged();
     }
 
     private string CurrentSnippet => _selectedTab switch

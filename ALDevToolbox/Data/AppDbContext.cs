@@ -155,6 +155,7 @@ public class AppDbContext : DbContext
     public DbSet<Gateway> Gateways => Set<Gateway>();
     public DbSet<GatewayRegistrationCode> GatewayRegistrationCodes => Set<GatewayRegistrationCode>();
     public DbSet<GatewaySeenToken> GatewaySeenTokens => Set<GatewaySeenToken>();
+    public DbSet<GatewayMetricSample> GatewayMetricSamples => Set<GatewayMetricSample>();
     // The command queue (#1361): org-scoped like the rest, and nothing on it crosses
     // the filter - the sweep visits one organisation at a time.
     public DbSet<GatewayCommand> GatewayCommands => Set<GatewayCommand>();
@@ -216,6 +217,7 @@ public class AppDbContext : DbContext
     // Every Business Central update pull request the workbench opened, so the
     // automatic run never offers a closed one again (#1104).
     public DbSet<GitHubUpdatePullRequest> GitHubUpdatePullRequests => Set<GitHubUpdatePullRequest>();
+    public DbSet<GitHubWorkbenchBranchHead> GitHubWorkbenchBranchHeads => Set<GitHubWorkbenchBranchHead>();
     // Object Explorer (.app ingest) — see .design/object-explorer.md.
     public DbSet<OeRelease> OeReleases => Set<OeRelease>();
     // Vendor Releases a pipeline build resolved symbols from (#901).
@@ -259,6 +261,7 @@ public class AppDbContext : DbContext
     public DbSet<OeProjectBuildCommit> OeProjectBuildCommits => Set<OeProjectBuildCommit>();
     public DbSet<OeProjectBuildArtifact> OeProjectBuildArtifacts => Set<OeProjectBuildArtifact>();
     public DbSet<OeProjectBuildDependency> OeProjectBuildDependencies => Set<OeProjectBuildDependency>();
+    public DbSet<OeProjectBuildArtifactSource> OeProjectBuildArtifactSources => Set<OeProjectBuildArtifactSource>();
     public DbSet<OeProjectBuildLog> OeProjectBuildLogs => Set<OeProjectBuildLog>();
     public DbSet<OeProjectBuildDiagnostic> OeProjectBuildDiagnostics => Set<OeProjectBuildDiagnostic>();
     // Branch watching (#963): where each solution repository's branches point, and
@@ -366,6 +369,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<GitHubRepositoryCheck>(modelBuilder);
         ScopeToOrganization<GitHubRepositoryFileCheck>(modelBuilder);
         ScopeToOrganization<GitHubUpdatePullRequest>(modelBuilder);
+        ScopeToOrganization<GitHubWorkbenchBranchHead>(modelBuilder);
         ScopeToOrganization<OeRelease>(modelBuilder);
         ScopeToOrganization<OeReleaseDependency>(modelBuilder);
         ScopeToOrganization<OeModule>(modelBuilder);
@@ -401,6 +405,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<OeProjectBuildCommit>(modelBuilder);
         ScopeToOrganization<OeProjectBuildArtifact>(modelBuilder);
         ScopeToOrganization<OeProjectBuildDependency>(modelBuilder);
+        ScopeToOrganization<OeProjectBuildArtifactSource>(modelBuilder);
         ScopeToOrganization<OeProjectBuildLog>(modelBuilder);
         ScopeToOrganization<OeProjectBuildDiagnostic>(modelBuilder);
         ScopeToOrganization<OeRepositoryBranchHead>(modelBuilder);
@@ -439,6 +444,7 @@ public class AppDbContext : DbContext
         ScopeToOrganization<Gateway>(modelBuilder);
         ScopeToOrganization<GatewayRegistrationCode>(modelBuilder);
         ScopeToOrganization<GatewaySeenToken>(modelBuilder);
+        ScopeToOrganization<GatewayMetricSample>(modelBuilder);
         ScopeToOrganization<GatewayCommand>(modelBuilder);
         ScopeToOrganization<GatewayCommandFile>(modelBuilder);
         ScopeToOrganization<GatewayInstance>(modelBuilder);

@@ -513,6 +513,49 @@ public sealed class GatewayCommandServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_command_that_touches_tiers_is_queued_under_the_tier_action_lock()
+    {
+        var gateway = await GatewayAsync();
+        // A restart deciding under the gateway's lock, in another request.
+        await using var holder = _db.NewContext();
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        await GatewayCommandService.LockTierActionsAsync(holder, gateway, CancellationToken.None);
+
+        Task read = EnqueueAsync(gateway, GatewayVerb.RefreshInventory);
+        (await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(30)))).Should().BeSameAs(read, "reading the inventory stops no tier");
+        var stop = EnqueueAsync(gateway, GatewayVerb.StopInstance);
+        (await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(1)))).Should().NotBeSameAs(stop,
+            "a stop waits until the restart that holds the lock has committed, so the restart's check could not miss it");
+
+        await tx.CommitAsync();
+        (await LoadAsync(await stop)).Status.Should().Be(GatewayCommandStatus.Queued);
+    }
+
+    [Fact]
+    public async Task A_command_queued_as_the_gateway_was_revoked_fails_as_revoked_not_offline()
+    {
+        var gateway = await GatewayAsync();
+        var id = await EnqueueAsync(gateway);
+        // The revoke's save has landed but its own pass over the open commands ran before
+        // this command was queued: only the revoked stamp is set.
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.Gateways.Where(g => g.Id == gateway)
+                .ExecuteUpdateAsync(s => s.SetProperty(g => g.RevokedAt, Now));
+        }
+        _clock.Advance(TimeSpan.FromSeconds(30));
+        await using var sweepCtx = _db.NewContext();
+
+        var result = await Service(sweepCtx).SweepAsync();
+
+        result.FailedRevoked.Should().Be(1);
+        result.Expired.Should().Be(0);
+        var row = await LoadAsync(id);
+        row.Status.Should().Be(GatewayCommandStatus.Failed);
+        row.FailureMessage.Should().Be("The gateway was revoked.");
+    }
+
+    [Fact]
     public async Task Silence_is_counted_only_from_when_the_app_started_listening()
     {
         // After a deploy or an outage longer than the limit every report is old, yet the

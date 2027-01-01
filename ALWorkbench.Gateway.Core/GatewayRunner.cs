@@ -79,6 +79,8 @@ public sealed class GatewayRunner
     private readonly Random? _random;
     private readonly GatewayInventory? _inventory;
     private readonly RestartGroup.StoppedTierRecovery? _recovery;
+    private readonly Metrics.MetricsCollector? _metrics;
+    private Task? _samplingTask;
 
     private readonly Lock _lock = new();
     private readonly HashSet<long> _running = [];
@@ -110,9 +112,11 @@ public sealed class GatewayRunner
         GatewayRunnerOptions options,
         Random? random = null,
         GatewayInventory? inventory = null,
-        RestartGroup.StoppedTierRecovery? recovery = null)
+        RestartGroup.StoppedTierRecovery? recovery = null,
+        Metrics.MetricsCollector? metrics = null)
     {
         _recovery = recovery;
+        _metrics = metrics;
         _http = http;
         _settings = settings;
         _keys = keys;
@@ -134,9 +138,11 @@ public sealed class GatewayRunner
     /// </summary>
     public async Task<GatewayRunOutcome> RunAsync(CancellationToken ct)
     {
+        // Sampling stops with the loop, however the loop ends.
+        using var sampling = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
-            return await RunCoreAsync(ct).ConfigureAwait(false);
+            return await RunCoreAsync(sampling.Token, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -147,9 +153,16 @@ public sealed class GatewayRunner
             _logger.Failed(ex, ex.Message);
             return GatewayRunOutcome.Failed;
         }
+        finally
+        {
+            await sampling.CancelAsync().ConfigureAwait(false);
+            // Waited for, so a reading still in progress never overlaps the next run's.
+            if (_samplingTask is { } running) await running.ConfigureAwait(false);
+            _samplingTask = null;
+        }
     }
 
-    private async Task<GatewayRunOutcome> RunCoreAsync(CancellationToken ct)
+    private async Task<GatewayRunOutcome> RunCoreAsync(CancellationToken samplingToken, CancellationToken ct)
     {
         var settings = _settings.Load();
         if (settings is null || settings.GatewayId == 0 || string.IsNullOrEmpty(settings.KeyName))
@@ -164,6 +177,8 @@ public sealed class GatewayRunner
         // Service tiers a restart group stopped and the last run never started again
         // (#1368): started before any command, and their command reported as failed.
         if (_recovery is not null) await _recovery.RecoverAsync(_policy.InForce).ConfigureAwait(false);
+        // Readings of this computer for the heartbeat (#1809), on their own 15-second beat.
+        if (_metrics is not null) _samplingTask = Task.Run(() => _metrics.RunAsync(samplingToken), CancellationToken.None);
         // Results that finished before the last stop but never arrived: listed as
         // running until they are posted, not reported as interrupted.
         var savedResults = _runOnce.PendingResults();
@@ -349,6 +364,8 @@ public sealed class GatewayRunner
             RunningCommandIds = running,
             InterruptedCommandIds = interrupted,
             Policy = sendPolicy ? policy.Report : null,
+            // The collector stops summing when report_metrics is off, so this is null then.
+            Metrics = _metrics?.Take(),
         }, ct).ConfigureAwait(false);
         // AL Workbench keeps a pending gateway's policy out of what Admins build settings
         // from, so it is sent again with every heartbeat until one is answered as approved.

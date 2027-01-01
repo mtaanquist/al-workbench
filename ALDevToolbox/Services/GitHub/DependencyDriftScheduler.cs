@@ -65,6 +65,8 @@ public sealed class DependencyDriftScheduler : PolledScheduler
 
     protected override async Task TickAsync(CancellationToken ct)
     {
+        await CheckDeferredRepositoriesAsync(ct).ConfigureAwait(false);
+
         var nowUtc = _clock.GetUtcNow().UtcDateTime;
         if (!IsDue(nowUtc, _lastSweptUtcDate)) return;
 
@@ -172,6 +174,39 @@ public sealed class DependencyDriftScheduler : PolledScheduler
             await SetBlockedAsync(db, solution.Id, blocked, ct).ConfigureAwait(false);
         }
         return opened;
+    }
+
+    /// <summary>
+    /// Reads again the repositories a merged or closed pull request left for later because a
+    /// check of their organisation was running (<see cref="DeferredRepositoryRechecks"/>,
+    /// #1942). Runs every poll, not only in the sweep hour: the point is to catch up within
+    /// minutes of that check finishing. One whose organisation is still being checked stays
+    /// for the next poll; one that fails is logged and dropped, as the webhook worker would
+    /// have. Internal so a test can drive it.
+    /// </summary>
+    internal async Task CheckDeferredRepositoriesAsync(CancellationToken ct)
+    {
+        var deferred = _services.GetService<DeferredRepositoryRechecks>();
+        if (deferred is null || deferred.Count == 0) return;
+
+        foreach (var entry in deferred.Snapshot())
+        {
+            var (identity, repository) = (entry.Identity, entry.Repository);
+            using var ambient = AmbientOrganizationScope.Enter(identity);
+            await using var scope = _services.CreateAsyncScope();
+            try
+            {
+                var files = scope.ServiceProvider.GetRequiredService<RepositoryFilesService>();
+                if (!await files.CheckAgainIfFreeAsync(repository, ct).ConfigureAwait(false)) continue;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex,
+                    "DependencyDriftScheduler could not read {RepoFullName} again for org {OrgId}; the next check reads it.",
+                    repository, identity.OrganizationId);
+            }
+            deferred.Remove(entry);
+        }
     }
 
     private async Task CheckWorkspaceFilesAsync(IServiceProvider services, int orgId, CancellationToken ct)

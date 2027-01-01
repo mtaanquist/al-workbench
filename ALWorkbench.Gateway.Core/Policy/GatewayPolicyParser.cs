@@ -35,12 +35,13 @@ public static partial class GatewayPolicyParser
     public const int MaxTextLength = 260;
 
     private static readonly string[] InstanceKeys =
-        ["machine", "name", "environment", "allow", "change_hours", "tenants", "publishers", "allow_unsigned", "signers", "allow_force_sync", "scope", "powershell"];
+        ["machine", "name", "environment", "allow", "change_hours", "tenants", "publishers", "allow_unsigned", "signers", "allow_force_sync", "change_settings", "scope", "powershell"];
     private static readonly string[] DatabaseKeys =
         ["name", "publish_on", "restart", "restart_mode", "shared_restart", "licence_target", "before", "after"];
     private static readonly string[] MachineKeys = ["name", "method"];
     private static readonly string[] DefaultsKeys = ["allow", "change_hours"];
     private static readonly string[] TierKeys = ["machine", "instance"];
+    private static readonly string[] GatewayKeys = ["report_metrics"];
 
     // No [ or ] (PowerShell reads them as a pattern, which could pick another file than
     // the one checked) and no : after the drive (an alternate data stream).
@@ -66,6 +67,8 @@ public static partial class GatewayPolicyParser
         private readonly List<RawInstance> _instances = [];
         private readonly List<RawDatabase> _databases = [];
         private readonly List<(int Line, PolicyMachine Machine)> _machines = [];
+        private bool _gatewaySeen;
+        private bool _reportMetrics = true;
 
         public Reader(string localMachine) => _localMachine = localMachine;
 
@@ -130,6 +133,9 @@ public static partial class GatewayPolicyParser
                 case ["instance" or "database" or "machine"]:
                     Error(table, $"Write [[{name}]] with double brackets: each one is its own [[{name}]] section.");
                     return;
+                case ["gateway"] when !isArray:
+                    ReadGateway(table);
+                    return;
                 case ["defaults", var kind] when !isArray:
                     ReadDefaults(table, kind);
                     return;
@@ -140,9 +146,26 @@ public static partial class GatewayPolicyParser
                     }
                     return;
                 default:
-                    Error(table, $"[{(isArray ? "[" : "")}{name}{(isArray ? "]" : "")}] is not a section this file knows. The sections are [[instance]], [[database]], [[machine]] and [defaults.production], [defaults.test] and [defaults.development].");
+                    Error(table, $"[{(isArray ? "[" : "")}{name}{(isArray ? "]" : "")}] is not a section this file knows. The sections are [gateway], [[instance]], [[database]], [[machine]] and [defaults.production], [defaults.test] and [defaults.development].");
                     return;
             }
+        }
+
+        /// <summary>
+        /// The gateway's own settings, about this computer rather than a tier: for now only
+        /// whether it reports the computer's processor, memory and disks (#1809), on unless
+        /// turned off.
+        /// </summary>
+        private void ReadGateway(TableSyntaxBase table)
+        {
+            if (_gatewaySeen)
+            {
+                Error(table, "[gateway] appears twice. Keep one.");
+                return;
+            }
+            _gatewaySeen = true;
+            var values = Settings(table, GatewayKeys, "[gateway]");
+            _reportMetrics = ReadBool(values, "report_metrics") ?? true;
         }
 
         private void ReadDefaults(TableSyntaxBase table, string kind)
@@ -188,7 +211,9 @@ public static partial class GatewayPolicyParser
                 ReadWord(values, "scope", PolicyWords.Scopes) ?? PublishScope.Tenant,
                 ReadWord(values, "powershell", PolicyWords.PowerShellEditions),
                 ReadTextList(values, "signers", allowEmpty: false),
-                ReadBool(values, "allow_force_sync") ?? false));
+                ReadBool(values, "allow_force_sync") ?? false,
+                ReadSettingKeys(values),
+                values.TryGetValue("change_settings", out var changeLine) ? Line(changeLine) : Line(table)));
         }
 
         private void ReadDatabase(TableSyntaxBase table)
@@ -295,7 +320,14 @@ public static partial class GatewayPolicyParser
                 {
                     Signers = raw.Signers,
                     AllowForceSync = raw.AllowForceSync,
+                    ChangeSettings = raw.ChangeSettings ?? [],
                 });
+                // Changing a setting starts from the value AL Workbench read, so the tier has to share them.
+                if (raw.ChangeSettings is { Count: > 0 } && !allow.Contains(PolicyPermission.ServerSettings))
+                {
+                    Error(raw.ChangeSettingsLine,
+                        $"{raw.Tier} lists change_settings but does not allow \"server_settings\". Add \"server_settings\" to its allow list, so AL Workbench can show the current values, or remove change_settings.");
+                }
             }
 
             var databases = new List<PolicyDatabase>();
@@ -331,7 +363,7 @@ public static partial class GatewayPolicyParser
                 if (ok) databases.Add(database);
             }
 
-            return new GatewayPolicy(instances, databases, machines);
+            return new GatewayPolicy(instances, databases, machines) { ReportMetrics = _reportMetrics };
         }
 
         // ------------------------------------------------------------ values
@@ -432,6 +464,35 @@ public static partial class GatewayPolicyParser
             }
             if (list.Count > MaxListItems) Error(kv, $"{key} lists more than {MaxListItems} entries.");
             return list;
+        }
+
+        /// <summary>
+        /// <c>change_settings</c> (#1796): Business Central setting keys, letters and digits only,
+        /// and never one that holds a secret: those are withheld from AL Workbench, so it could
+        /// never show the value it would be changing.
+        /// </summary>
+        private List<string>? ReadSettingKeys(Dictionary<string, KeyValueSyntax> values)
+        {
+            var keys = ReadTextList(values, "change_settings", allowEmpty: false);
+            if (keys is null) return null;
+            var kv = values["change_settings"];
+            var kept = new List<string>();
+            foreach (var key in keys)
+            {
+                if (key.Length > ALWorkbench.Gateway.Contracts.GatewayServerSettingParameters.MaxKeyChars || !key.All(char.IsAsciiLetterOrDigit) || !char.IsAsciiLetter(key[0]))
+                {
+                    Error(kv, $"change_settings: \"{key}\" is not a server setting's name. Write the key as Business Central spells it, for example \"EnableTaskScheduler\".");
+                }
+                else if (ALWorkbench.Gateway.Contracts.GatewayServerSettingSecrets.IsSecret(key))
+                {
+                    Error(kv, $"change_settings: {key} holds a secret, and AL Workbench never changes secrets. Remove it from the list.");
+                }
+                else
+                {
+                    kept.Add(key);
+                }
+            }
+            return kept;
         }
 
         private IReadOnlySet<PolicyPermission>? ReadAllow(Dictionary<string, KeyValueSyntax> values)
@@ -569,7 +630,9 @@ public static partial class GatewayPolicyParser
         PublishScope Scope,
         PowerShellEdition? PowerShell,
         List<string>? Signers,
-        bool AllowForceSync)
+        bool AllowForceSync,
+        List<string>? ChangeSettings,
+        int ChangeSettingsLine)
     {
         /// <summary>Whether the tier set its own change_hours, which then replaces the default.</summary>
         public bool HoursSet => Hours is not null;

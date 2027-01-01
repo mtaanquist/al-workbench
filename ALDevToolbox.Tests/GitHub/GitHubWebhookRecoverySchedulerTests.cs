@@ -419,6 +419,22 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_refused_close_is_resent_without_asking_whether_its_head_is_current()
+    {
+        // A close is the end of the pull request, so its head is never "current"; the
+        // worker's close handling reads GitHub afresh and is safe to receive late or twice.
+        await ConfigureDeploymentAsync();
+        var api = ApiWithLog(
+            Delivery(3, "guid-closed", DateTime.UtcNow.AddMinutes(-10), 503, "pull_request", action: "closed"));
+
+        await using var provider = BuildProvider(api);
+        (await NewScheduler(provider).RedeliverFailedAsync(CancellationToken.None)).Should().Be(1);
+
+        RedeliveredIds(api).Should().Equal([3]);
+        api.Calls.Should().NotContain(c => c.Contains("/pulls/"));
+    }
+
+    [Fact]
     public async Task A_pull_request_delivery_whose_head_has_moved_on_is_not_resent()
     {
         // Resending it would make the endpoint take the older head as the newest,

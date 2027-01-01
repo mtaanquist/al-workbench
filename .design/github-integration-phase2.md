@@ -600,12 +600,16 @@ on every pull request, inline in the Files tab.
   else is 204. Since #963 it also takes `push`, and a `pull_request` `closed` with
   `merged: true`: both are parsed, enqueued and answered 202 behind exactly the same
   secret, size and signature checks, and neither builds anything (see **Branch
-  watching** below). A tag push, or a pull request closed without merging, is 204.
+  watching** below). A tag push is 204. A pull request closed without merging is
+  enqueued too (#1942), and only followed up: see **Workspace files** below.
 - **The org is resolved from `installation.id` inside the worker**, by the per-org
   ambient loop (no `IgnoreQueryFilters()`). The repository is matched to
   `oe_project_repositories` rows by normalised clone URL under that org's filter; every
-  solution that tracks it gets a build and a check run named
-  "AL Workbench / {solution}".
+  solution that tracks it gets a build and a check run named "AL Workbench / Build"
+  (#1940): fixed, so one organisation ruleset can require it on every repository. A
+  repository still shared by two solutions from before #1200 gives the oldest solution
+  that name and the others "AL Workbench / Build ({solution})"; if the oldest is deleted,
+  the next one takes the name.
 - **The clone uses the installation token** (`x-access-token:<token>` in the same
   `http.extraHeader` shape as a PAT). A webhook has no user, and the check runs as the
   App - the honest model the issue names. Manual builds keep the user's PAT; nothing
@@ -1349,7 +1353,35 @@ Business Central, the way Dependabot does it, instead of remembering to press th
   closed with a comment naming the new one, since both edit the same lines. A pull request
   a person opened is theirs to close.
 - **Left out.** No email or in-app notification: GitHub already tells the people watching
-  the repository. No auto-merge.
+  the repository. Auto-merge came later, as an organisation setting (#1938, below).
+
+### Merging the workbench's own pull requests (#1938)
+
+Named user: an organisation admin tired of clicking merge on the routine pull requests the
+workbench opens. Administration -> Repositories has "Merge the workbench's pull requests
+automatically", with one switch for Business Central version updates (`aldt/bump-bc-*`)
+and one for workspace file updates (`aldt/workspace-files`). Both off by default.
+
+- **When.** Straight after the workbench's pull-request build of the pull request passes
+  (#627), and again every five minutes from `WorkbenchPullRequestMergeScheduler` for the
+  ones left open, because a repository's own workflows often finish later. Opt out of the
+  second with `DISABLE_WORKBENCH_PR_MERGE_SCHEDULER=1`.
+- **Conditions.** Open, from the repository itself (not a fork), into the default branch;
+  GitHub says it merges without conflicts and its `mergeable_state` is not `blocked`; every
+  check run on the commit has finished as success, neutral or skipped, including the
+  workbench's own; any commit status is success. The merge names the head commit, so
+  GitHub refuses it if the branch moved.
+- **Only the workbench's own commits.** The merge uses the installation token, and the
+  app may be on a ruleset's bypass list (#628), so a merge it makes could get past
+  required reviews. `github_workbench_branch_heads` records the commit the workbench last
+  pushed to each of its branches; a branch counts only while every push built on the
+  previous recorded one, from a branch created off the default branch. A person's commit
+  on the branch, under or over the workbench's, leaves it for a person to merge. Honouring
+  `blocked` keeps required reviews and checks in force as well.
+- **Merge method.** Squash when the repository allows it, else a merge commit, else rebase.
+- **Left out.** GitHub's native auto-merge and required status checks: both need a
+  ruleset per repository. Pull requests opened before the setting existed have no
+  recorded commit and are not merged until the workbench pushes to them again.
 
 ### The Repositories list (#1719)
 
@@ -1363,6 +1395,19 @@ than `/solutions/repositories`, which `/solutions/{slug}` would have claimed.
 - **One row per repository on a solution the viewer may see**, any provider: repository,
   solution, last build, BC version, app.json, and a row menu. A Private solution the viewer
   is not on contributes nothing. `RepositoryListService.GetAsync` reads the database only.
+- **Open pull requests and branches (#1944)** sit beside the name as a glyph and a number
+  each, linking to the repository's `/pulls` and `/branches` on GitHub; a dash when there is
+  no count, labelled "Not on GitHub", "Not checked" (no check row, which a repository the
+  App cannot read never gets) or "Not counted". Both are stored on the workspace files check
+  row (`open_pull_request_count`, `branch_count`), read with every check of it, and recounted
+  by the webhook worker when a pull request opens, reopens or closes, or a branch is
+  created or deleted. A count GitHub refuses leaves the check standing with the last count
+  it gave (or unknown, if it never gave one). Each count is one call asking for one item a
+  page: the `rel="last"` link's page number is the count, and with no `Link` header the
+  body's length (0 or 1) is, so there is no cap. A pull request from a non-member's
+  fork is not delivered to the worker when it opens, so it is counted at the next check;
+  a whole-organisation check can write back counts it read before a recount, until the
+  next delivery or check.
 - **Last build** is the newest build that recorded a commit of that repository
   (`oe_project_build_repo_commits`), leaving out pull-request builds and preview checks:
   the column answers "does the branch build".
@@ -1414,8 +1459,23 @@ organisation has them now. `RepositoryFilesService` owns it.
   nightly pass of `DependencyDriftScheduler`. When an always-included file, a template or a standard was saved
   after the oldest stored check, the Repositories page says so above "Check all again",
   so a newly added file does not go unnoticed.
+- **A workbench pull request that merges or closes is followed up from the webhook
+  (#1942).** When the `pull_request` `closed` delivery (merged or not) names a pull request
+  the workbench recorded - the workspace files one on this row, or an update pull request
+  in `github_update_pull_requests` - the worker marks it closed and reads the repository
+  again as Check again would, both the workspace files and the app.json drift, under the
+  organisation that connected the installation and with no person in scope. If a check of
+  that organisation is already running, the read waits for it, because that check may have
+  read the repository before the close and would write the open pull request back - but not
+  in the webhook worker, which has every other delivery behind it: the repository is parked
+  in memory and `DependencyDriftScheduler` reads it on its first five-minute poll that finds
+  the check finished. A restart drops what is parked; the nightly pass reads it anyway. Any
+  other pull request is left to the nightly pass.
 - **The pull request** is opened with the person's own account on `aldt/workspace-files`,
-  added to while open, and started again from the default branch once merged or closed. It
+  added to while open, and started again from the default branch once merged or closed. A
+  branch of that name with no pull request open is stepped past to `-2`, `-3`..., and when
+  the workbench merges its own pull request it deletes the branch, so the next one starts on
+  the plain name again. It
   writes only the files that differ.
 - **Changing a repository's template** ("Change template" in the row's menu, #1913) goes
   through the same pull request: it rewrites only the `template = "..."` line of the

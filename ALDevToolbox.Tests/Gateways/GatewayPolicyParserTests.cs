@@ -1,3 +1,4 @@
+using ALWorkbench.Gateway.Contracts;
 using ALWorkbench.Gateway.Core.Policy;
 using AwesomeAssertions;
 
@@ -227,6 +228,44 @@ public sealed class GatewayPolicyParserTests
     }
 
     [Fact]
+    public void Change_settings_is_read_reported_and_dropped_when_read_only()
+    {
+        var policy = Valid("""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "BC140"
+            allow = ["inventory", "server_settings"]
+            change_settings = ["SqlCommandTimeout", "EnableTaskScheduler", "sqlcommandtimeout"]
+            """);
+
+        var tier = policy.Instances.Single();
+        tier.ChangeSettings.Should().Equal("SqlCommandTimeout", "EnableTaskScheduler");
+        tier.AllowsChangeOf("SQLCOMMANDTIMEOUT").Should().BeTrue();
+        tier.AllowsChangeOf("DatabaseName").Should().BeFalse();
+        tier.ToReport().ChangeSettings.Should().Equal("SqlCommandTimeout", "EnableTaskScheduler");
+        policy.ReadOnly().Instances.Single().ChangeSettings.Should().BeEmpty("a file with mistakes changes nothing");
+        Valid("""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "BC140"
+            """).Instances.Single().ToReport().ChangeSettings.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("change_settings = [\"DatabasePassword\"]\nallow = [\"server_settings\"]", "change_settings: DatabasePassword holds a secret, and AL Workbench never changes secrets. Remove it from the list.")]
+    [InlineData("change_settings = [\"Sql Command\"]\nallow = [\"server_settings\"]", "change_settings: \"Sql Command\" is not a server setting's name. Write the key as Business Central spells it, for example \"EnableTaskScheduler\".")]
+    [InlineData("change_settings = [\"SqlCommandTimeout\"]\nallow = [\"inventory\"]", "CRONUS-BC01 / BC140 lists change_settings but does not allow \"server_settings\". Add \"server_settings\" to its allow list, so AL Workbench can show the current values, or remove change_settings.")]
+    public void Change_settings_mistakes_are_named(string lines, string mistake)
+    {
+        Errors($"""
+            [[instance]]
+            machine = "CRONUS-BC01"
+            name = "BC140"
+            {lines}
+            """).Should().ContainSingle().Which.Should().EndWith(mistake);
+    }
+
+    [Fact]
     public void A_file_kept_in_force_read_only_keeps_its_signers()
     {
         var policy = Valid("""
@@ -351,7 +390,7 @@ public sealed class GatewayPolicyParserTests
         var errors = Errors("""
             change_hours = "20:00-06:00"
 
-            [gateway]
+            [server]
             change_hours = "20:00-06:00"
 
             [instance]
@@ -360,7 +399,7 @@ public sealed class GatewayPolicyParserTests
 
         errors.Should().HaveCount(3);
         errors[0].Should().StartWith("Line 1: 'change_hours' is outside any section");
-        errors[1].Should().StartWith("Line 3: [gateway] is not a section this file knows");
+        errors[1].Should().StartWith("Line 3: [server] is not a section this file knows");
         errors[2].Should().StartWith("Line 6: Write [[instance]] with double brackets");
     }
 
@@ -577,5 +616,26 @@ public sealed class GatewayPolicyParserTests
             """);
 
         errors.Should().Contain(e => e.Contains("without wildcards", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Machine_readings_are_on_unless_the_gateway_section_turns_them_off()
+    {
+        Valid(DesignExample).ReportMetrics.Should().BeTrue();
+        Valid(DesignExample + "\n[gateway]\nreport_metrics = true\n").ReportMetrics.Should().BeTrue();
+        var off = Valid(DesignExample + "\n[gateway]\nreport_metrics = false\n");
+        off.ReportMetrics.Should().BeFalse();
+        off.ToReport(GatewayPolicyStates.Valid, []).ReportMetrics.Should().BeFalse("AL Workbench says so on the gateway's page");
+        off.ReadOnly().ReportMetrics.Should().BeFalse("a file with mistakes keeps the choice of the last correct one");
+    }
+
+    [Fact]
+    public void The_gateway_section_twice_or_a_wrong_value_is_a_mistake()
+    {
+        Errors(DesignExample + "\n[gateway]\nreport_metrics = false\n[gateway]\nreport_metrics = true\n")
+            .Should().Contain(e => e.Contains("gateway"));
+        Errors(DesignExample + "\n[gateway]\nreport_on = false\n")
+            .Should().Contain(e => e.Contains("The settings are: report_metrics."));
+        Errors(DesignExample + "\n[gateway]\nreport_metrics = \"no\"\n").Should().NotBeEmpty();
     }
 }

@@ -66,6 +66,8 @@ public sealed class DeliverTools
     private const string FleetLimitDescription = "How many to return. At least 1, at most 50; pass a filter to narrow the list rather than raising it.";
     private const int MaxCheckNoteLength = 300;
 
+    private readonly Gateways.GatewayMetricsService? _metrics;
+
     public DeliverTools(
         ProjectService projects,
         ProjectCustomerInfoService customerInfo,
@@ -78,8 +80,11 @@ public sealed class DeliverTools
         Gateways.OnPremisesLicenceService licences,
         ProjectAccess access,
         IOrganizationContext orgContext,
-        ILogger<DeliverTools> logger)
+        ILogger<DeliverTools> logger,
+        // Optional so the tests that build it by hand keep compiling; DI always supplies it.
+        Gateways.GatewayMetricsService? metrics = null)
     {
+        _metrics = metrics;
         _projects = projects;
         _customerInfo = customerInfo;
         _connections = connections;
@@ -185,7 +190,7 @@ public sealed class DeliverTools
     }
 
     [McpServerTool(Name = "get_environment", ReadOnly = true)]
-    [Description("Returns one Business Central environment in full, online or a linked on-premises service tier (onPremises = true, with the gateway's online state in onPremisesTier): everything list_environments gives, plus its country and Azure region, the window our own deliveries prefer (its hours, and in days the weekdays it opens on - null days means every day; a window past midnight belongs to the day it opens), how AppSource apps update, the apps Business Central last reported installed (name, publisher, version, and whether this workbench has delivered it), and the latest few lines of its Workbench history (on premises, its service tier restarts, stops and starts included). For an on-premises service tier it also gives the Business Central licence the tier runs (licensee, serial number, expiry date and licensed object ranges, as the gateway last read it) and the last licence file uploaded to it in this workbench (who, when, and how its import went); licences are uploaded on the environment page, not here. With includeServerSettings it also gives the tier's server settings (Business Central's own keys, as Get-NAVServerConfiguration reports them; passwords and keys are withheld): serverSettingsShared is false when the customer's gateway settings do not share them, and serverSettingsReadAt says when the gateway last read the tier (an empty list means it has not read them yet). All of it is the workbench's mirror as of the nightly sweep or the last Refresh, not a live read - installedAppsReadAt says when the app list was read, and is null when it never has been. Business Central's own operations log and who is signed in are live reads and are not available here; list_environment_history has the full Workbench history. Microsoft's own apps (Base Application, System Application and the rest) are left out of installedApps unless includeMicrosoftApps is true; microsoftAppsLeftOut says how many were.")]
+    [Description("Returns one Business Central environment in full, online or a linked on-premises service tier (onPremises = true, with the gateway's online state in onPremisesTier): everything list_environments gives, plus its country and Azure region, the window our own deliveries prefer (its hours, and in days the weekdays it opens on - null days means every day; a window past midnight belongs to the day it opens), how AppSource apps update, the apps Business Central last reported installed (name, publisher, version, and whether this workbench has delivered it), and the latest few lines of its Workbench history (on premises, its service tier restarts, stops and starts included). For an on-premises service tier it also gives the Business Central licence the tier runs (licensee, serial number, expiry date and licensed object ranges, as the gateway last read it) and the last licence file uploaded to it in this workbench (who, when, and how its import went); licences are uploaded on the environment page, not here. With includeServerSettings it also gives the tier's server settings (Business Central's own keys, as Get-NAVServerConfiguration reports them; passwords and keys are withheld): serverSettingsShared is false when the customer's gateway settings do not share them, and serverSettingsReadAt says when the gateway last read the tier (an empty list means it has not read them yet). serviceTierLoad gives how busy the tier's server process has been over the last 24 hours (processor as a share of the whole server, memory in bytes), null when the customer's gateway sends no readings. All of it is the workbench's mirror as of the nightly sweep or the last Refresh, not a live read - installedAppsReadAt says when the app list was read, and is null when it never has been. Business Central's own operations log and who is signed in are live reads and are not available here; list_environment_history has the full Workbench history. Microsoft's own apps (Base Application, System Application and the rest) are left out of installedApps unless includeMicrosoftApps is true; microsoftAppsLeftOut says how many were.")]
     public async Task<EnvironmentDetail> GetEnvironmentAsync(
         [Description("Environment id (from list_environments or get_solution).")] int environmentId,
         [Description("Also list the apps Microsoft publishes. Default false: the environment's version already says which Microsoft release it runs.")] bool includeMicrosoftApps = false,
@@ -201,6 +206,9 @@ public sealed class DeliverTools
             : null;
         var settings = row.Fleet.IsOnPremises && includeServerSettings
             ? await _fleet.GetServerSettingsAsync(environmentId, ct)
+            : null;
+        var load = row.Fleet.OnPremises is { } tier && _metrics is not null
+            ? ToLoad(await _metrics.GetTierAsync(tier.GatewayId, tier.Machine, tier.InstanceName, Gateways.GatewayMetricRange.Day, ct))
             : null;
 
         return new EnvironmentDetail(
@@ -220,7 +228,24 @@ public sealed class DeliverTools
             settings is { Shared: true } shared
                 ? shared.Settings.Select(x => new ServerSetting(x.Key, x.Value, x.Withheld)).ToList()
                 : null,
-            settings is { Shared: true } read ? read.ReadAt : null);
+            settings is { Shared: true } read ? read.ReadAt : null,
+            load);
+    }
+
+    /// <summary>A day of one tier's readings in four numbers; null when the gateway sent none.</summary>
+    private static ServiceTierLoad? ToLoad(List<Gateways.GatewayTierPoint> points)
+    {
+        if (points.Count == 0) return null;
+        var running = points.Where(p => p.Running).ToList();
+        var last = points[^1];
+        return new ServiceTierLoad(
+            last.At,
+            last.Running,
+            last.Running ? last.CpuAverage : null,
+            last.Running ? last.MemoryAverage : null,
+            running.Count == 0 ? null : Math.Round(running.Average(p => p.CpuAverage), 1),
+            running.Count == 0 ? null : running.Max(p => p.CpuPeak),
+            running.Count == 0 ? null : running.Max(p => p.MemoryPeak));
     }
 
     private static OnPremisesLicenceDetail ToLicence(Gateways.OnPremisesLicenceView view) => new(
@@ -879,7 +904,24 @@ public sealed record EnvironmentDetail(
     OnPremisesLicenceDetail? Licence = null,
     bool? ServerSettingsShared = null,
     IReadOnlyList<ServerSetting>? ServerSettings = null,
-    DateTime? ServerSettingsReadAt = null);
+    DateTime? ServerSettingsReadAt = null,
+    ServiceTierLoad? ServiceTierLoad = null);
+
+/// <summary>
+/// How busy an on-premises service tier's server process has been (#1809), from the gateway's
+/// readings over the last 24 hours. Processor is the share of the whole server, 0 to 100;
+/// memory is in bytes.
+/// </summary>
+/// <param name="ReadAt">The minute of the newest reading, UTC.</param>
+/// <param name="Running">Whether the tier was running at the newest reading.</param>
+public sealed record ServiceTierLoad(
+    DateTime ReadAt,
+    bool Running,
+    double? CpuPercentNow,
+    long? MemoryBytesNow,
+    double? CpuPercentAverage24h,
+    double? CpuPercentPeak24h,
+    long? MemoryBytesPeak24h);
 
 /// <summary>One server setting of an on-premises service tier (#1795). Withheld: it holds a secret, so no value.</summary>
 public sealed record ServerSetting(string Key, string? Value, bool Withheld);
@@ -916,7 +958,7 @@ public sealed record LicenceUploadSummary(
 public sealed record InstalledApp(Guid AppId, string Name, string Publisher, string Version, bool DeliveredFromWorkbench);
 
 /// <summary>One line of an environment's Workbench history.</summary>
-/// <param name="Action">'PushDateToLatest', 'RunNow', 'SelectVersion', 'UpdateApp', 'UploadApp', 'RecoverEnvironment', 'CopyEnvironment' or 'CancelSession'; on an on-premises environment also 'RestartServiceTier', 'RestartServiceTiers' (every tier on the database), 'StopServiceTier' or 'StartServiceTier' (#1371).</param>
+/// <param name="Action">'PushDateToLatest', 'RunNow', 'SelectVersion', 'UpdateApp', 'UploadApp', 'RecoverEnvironment', 'CopyEnvironment', 'MatchProductionConfiguration' or 'CancelSession'; on an on-premises environment also 'RestartServiceTier', 'RestartServiceTiers' (every tier on the database), 'StopServiceTier', 'StartServiceTier' (#1371) or 'ChangeServerSetting' (#1796).</param>
 /// <param name="IsBooking">True when it was booked for a later slot (ExecuteAfter) rather than done there and then.</param>
 /// <param name="Automatic">True for a date move the workbench booked itself after an update it started finished; RequestedBy is then whoever started that update. One that ends 'Cancelled' with no CancelledBy found nothing to move, or its upgrade was marked done first - Outcome says which.</param>
 /// <param name="ServiceTier">The on-premises service tier a service tier action named, SERVER / INSTANCE; null for every other action.</param>

@@ -1,6 +1,7 @@
 @page "/repositories"
 @attribute [Microsoft.AspNetCore.Authorization.Authorize]
 @rendermode InteractiveServer
+@implements IAsyncDisposable
 @inject IServiceScopeFactory Scopes
 @inject ILogger<RepositoriesList> Logger
 @using ALDevToolbox.Components.Pages.Projects
@@ -126,10 +127,10 @@
         <table class="data-table">
             <thead>
                 <tr>
-                    <th>Repository</th><th>Solution</th><th>Template</th><th>Last build</th><th>BC version</th><th>app.json</th><th>Workspace files</th><th class="data-table__actions">Actions</th>
+                    <th>Repository</th><th class="repos__count-col"><span class="u-sr-only">Open pull requests</span></th><th class="repos__count-col"><span class="u-sr-only">Branches</span></th><th>Solution</th><th>Template</th><th>Last build</th><th>BC version</th><th>app.json</th><th>Workspace files</th><th class="data-table__actions">Actions</th>
                 </tr>
             </thead>
-            <tbody><TableSkeletonRows Columns="8" StateColumn="false" /></tbody>
+            <tbody><TableSkeletonRows Columns="10" StateColumn="false" /></tbody>
         </table>
         <LoadingBlock Text="Loading repositories..." UnderTable="true" />
     </Loading>
@@ -241,6 +242,12 @@
                         </th>
                     }
                     <th scope="col">Repository</th>
+                    <th scope="col" class="u-num repos__count-col" title="Open pull requests">
+                        <Icon Name="git-pull-request" Width="14" Height="14" /><span class="u-sr-only">Open pull requests</span>
+                    </th>
+                    <th scope="col" class="u-num repos__count-col" title="Branches">
+                        <Icon Name="git-branch" Width="14" Height="14" /><span class="u-sr-only">Branches</span>
+                    </th>
                     <th scope="col">Solution</th>
                     <th scope="col">Template</th>
                     <th scope="col" class="repos__build-col">Last build</th>
@@ -290,6 +297,12 @@
                                 }
                             </span>
                         </td>
+                        <td class="u-num repos__count-col">
+                            @CountCell(row, row.Files?.OpenPullRequestCount, "pulls", "git-pull-request", "open pull request", "open pull requests")
+                        </td>
+                        <td class="u-num repos__count-col">
+                            @CountCell(row, row.Files?.BranchCount, "branches", "git-branch", "branch", "branches")
+                        </td>
                         <td>
                             <a href="@row.SolutionHref">@row.SolutionName</a>
                             @if (row.SolutionShortName is { } shortName)
@@ -305,7 +318,13 @@
                             @TemplateCell(row)
                         </td>
                         <td class="repos__build-col">
-                            @if (row.LastBuild is { } build)
+                            @if (row.LastBuild is { } live && _progress.GetValueOrDefault(live.Id) is { } running)
+                            {
+                                <a class="repos__build repos__build--running" href="@live.Href" title="Open the build">
+                                    <BuildProgressLine Progress="@running" ShowIcon="@true" />
+                                </a>
+                            }
+                            else if (row.LastBuild is { } build)
                             {
                                 <a class="@(build.Status == ProjectBuildStatus.Ready ? "repos__build repos__build--ready" : build.Status == ProjectBuildStatus.Failed ? "repos__build repos__build--failed" : "repos__build")" href="@build.Href">
                                     <Icon Name="@BuildIcon(build.Status)" Width="14" Height="14" />
@@ -595,6 +614,7 @@
 
     private async Task LoadAsync()
     {
+        _loadVersion++;
         _loadFailed = false;
         try
         {
@@ -602,6 +622,7 @@
             var services = scope.ServiceProvider;
             var list = services.GetRequiredService<RepositoryListService>();
             _rows = await list.GetAsync();
+            _progress = await services.GetRequiredService<BuildProgressService>().GetAsync(RunningBuildIds(_rows));
             _selected.RemoveWhere(id => !_rows.Any(r => r.RepositoryId == id));
             _shared = (await services.GetRequiredService<ArtifactService>().ListProjectsAsync())
                 .Where(p => p.Kind == ProjectKind.SharedExtension)
@@ -616,6 +637,109 @@
             _rows ??= [];
             _loadFailed = true;
         }
+        EnsurePolling();
+    }
+
+    // ── Live "Last build" ────────────────────────────────────────────────────
+    //
+    // While a build of a listed repository is queued or running, the column is read
+    // again every few seconds (#1939), so it shows the build's progress and then its
+    // result without a reload. Only the column is read, not the GitHub checks.
+
+    internal static readonly TimeSpan BuildPollInterval = TimeSpan.FromSeconds(5);
+
+    private PeriodicTimer? _poll;
+    private CancellationTokenSource? _pollCts;
+    private readonly PageCalls _calls = new();
+
+    /// <summary>Counts the page's own loads, so a tick read before one of them is thrown away.</summary>
+    private int _loadVersion;
+
+    /// <summary>The progress of each queued or running build in the column, by build id.</summary>
+    private Dictionary<int, BuildProgress> _progress = new();
+
+    private static List<int> RunningBuildIds(IEnumerable<RepositoryListRow> rows) => rows
+        .Select(r => r.LastBuild)
+        .Where(b => b?.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)
+        .Select(b => b!.Id)
+        .Distinct()
+        .ToList();
+
+    private void EnsurePolling()
+    {
+        // A load that comes back after the page has gone must not start a timer.
+        if (_poll is not null || _calls.IsGone) return;
+        // Only builds found running by the Build button's test: a build row whose job was
+        // lost still reads "building" and must not keep the page polling.
+        if (_progress.Count == 0) return;
+        _pollCts = new CancellationTokenSource();
+        _poll = new PeriodicTimer(BuildPollInterval);
+        _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
+    }
+
+    private async Task PollLoopAsync(PeriodicTimer timer, CancellationToken token)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                var version = _loadVersion;
+                Dictionary<int, RepositoryListBuild> builds;
+                Dictionary<int, BuildProgress> progress;
+                await using (var scope = Scopes.CreateAsyncScope())
+                {
+                    builds = await scope.ServiceProvider.GetRequiredService<RepositoryListService>().GetLastBuildsAsync(token);
+                    progress = await scope.ServiceProvider.GetRequiredService<BuildProgressService>()
+                        .GetAsync(builds.Values.Where(b => b.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)
+                            .Select(b => b.Id).Distinct().ToList(), token);
+                }
+
+                if (token.IsCancellationRequested) break;
+                var stillRunning = true;
+                await InvokeAsync(() =>
+                {
+                    // A load meanwhile (a rename, Try again) is newer than this read, and its
+                    // own EnsurePolling decides whether to keep going.
+                    if (_rows is null || version != _loadVersion) return;
+                    _rows = _rows.Select(r => r with { LastBuild = builds.GetValueOrDefault(r.RepositoryId) }).ToList();
+                    _progress = progress;
+                    stillRunning = progress.Count > 0;
+                    StateHasChanged();
+                });
+                if (!stillRunning) break;
+            }
+        }
+        catch (OperationCanceledException) { /* navigating away */ }
+        catch (ObjectDisposedException) when (token.IsCancellationRequested) { /* torn down mid-poll */ }
+        catch (Exception ex)
+        {
+            // The column stays as it was; a reload reads it again.
+            Logger.LogWarning(ex, "Could not refresh the repositories' last builds.");
+        }
+        finally
+        {
+            StopPoll();
+        }
+    }
+
+    /// <summary>
+    /// Idempotent, single-shot teardown: disposal (renderer thread) and the poll loop's
+    /// finally (thread pool) both call this, so the fields are claimed atomically.
+    /// </summary>
+    private void StopPoll()
+    {
+        var cts = Interlocked.Exchange(ref _pollCts, null);
+        var timer = Interlocked.Exchange(ref _poll, null);
+        cts?.Cancel();
+        cts?.Dispose();
+        timer?.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        StopPoll();
+        // Wait for a tick already on its way to the database.
+        await _calls.LeaveAsync();
     }
 
     /// <summary>
@@ -743,6 +867,33 @@
             <span class="u-muted" title="Not made or migrated with AL Workbench as a workspace">None</span>
         }
     };
+
+    /// <summary>
+    /// A glyph and a number linking to that page of the repository on GitHub (#1944),
+    /// or a dash when there is no count. The dash's label promises no later count: a
+    /// repository GitHub will not let the workbench read is never checked at all.
+    /// </summary>
+    private RenderFragment CountCell(RepositoryListRow row, int? count, string page, string icon, string one, string many) => __builder =>
+    {
+        if (row.FullName is null || count is not { } value)
+        {
+            var why = row.FullName is null ? "Not on GitHub" : row.Files is null ? "Not checked" : "Not counted";
+            <span class="u-muted" title="@why" aria-hidden="true">-</span>
+            <span class="u-sr-only">@why</span>
+        }
+        else
+        {
+            var label = $"{value} {(value == 1 ? one : many)}";
+            <a class="@CountClass(count.GetValueOrDefault())" href="@($"{row.HtmlUrl}/{page}")" target="_blank" rel="noopener"
+               title="@label" aria-label="@($"{label} on {row.Repository}")">
+                <Icon Name="@icon" Width="13" Height="13" />
+                <span>@value</span>
+            </a>
+        }
+    };
+
+    /// <summary>A zero reads quieter than a count worth a look.</summary>
+    private static string CountClass(int count) => count == 0 ? "repos__count u-muted" : "repos__count";
 
     private RenderFragment FilesCell(RepositoryListRow row) => __builder =>
     {
@@ -959,7 +1110,6 @@
         _checkingAll = true;
         _error = null;
         _results.Clear();
-        StateHasChanged();
         try
         {
             await using var scope = Scopes.CreateAsyncScope();

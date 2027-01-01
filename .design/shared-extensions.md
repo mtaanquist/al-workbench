@@ -1,13 +1,13 @@
 # Shared extensions
 
-Status: in progress on `staging/shared-extensions` (#1868).
+Status: shipped (#1868); copying into new workspaces added in #1921.
 
 ## The problem
 
 Some extensions are used by many customers (a profiles extension, a Markdown editor, a
-SharePoint connector). Each lives in its own repository. Customer apps depend on them through a
-normal `app.json` dependency, not a copy of the code: a copy per customer drifts, and moving away
-from that drift is the point.
+SharePoint connector). Each lives in its own repository and is built once, in its own solution.
+Existing customer apps depend on them through a normal `app.json` dependency; a new workspace
+takes a copy of the code instead (see "Offering them in New Workspace and New Extension").
 
 ## A kind of solution, not a fake customer
 
@@ -59,7 +59,7 @@ marked `is_shared_extension` on its result row with the artifact it came from
 What it deliberately does not do:
 
 - It never installs a newer version than the build compiled against. Moving every environment to a
-  new version of a shared extension is a roll-out, which is #1874.
+  new version of a shared extension was #1874, closed in favour of copying (#1921).
 - A shared row is treated like an app carried over unchanged from an earlier build: if the live
   check at run time finds the environment already has it at that version or newer, it is skipped
   rather than refused.
@@ -88,22 +88,59 @@ the current Business Central, which is the build a deployment would take:
 - A customer's Repositories tab lists the shared extensions that build used, with the version.
   Nothing is drawn when it used none.
 - A shared extension has a "Used by" tab listing the solutions the caller can see whose newest
-  build used it.
+  build used it. The command palette offers it among the shared extension's tabs (#1894).
 
 A dependency in app.json that no solution builds shows up where it always has: the build fails
 naming it.
 
 ## Offering them in New Workspace and New Extension
 
-Both forms offer the apps of every shared extension's newest successful build (#1872). New
-Extension shows them as their own group in the dependency picker; New Workspace has a "Shared
-extensions" section that adds the picked ones to the first extension the template generates.
-Either way only an app.json dependency at that build's version is written. A copy was considered
-and set aside: it would keep the original's app id and clash with it in any environment, and
-copying code into a workspace is what catalogue modules are for. New Workspace's generation looks
-each picked app up again rather than trusting the version the page showed; New Extension writes
-the version the picker showed, which the person can edit there. The MCP twin is
-`list_shared_extensions`, plus `sharedExtensionAppIds` on `generate_workspace`.
+Both forms offer the apps of every shared extension's newest successful build (#1872).
+
+**New Workspace copies them in** (#1921, Mads, 2026-12-31). Rolling a new shared-extension
+version out to every customer was not wanted (#1874, closed), so a workspace takes a copy of the
+code instead, almost as if the version were pinned, and the customer's repository can change its
+copy without changing it for anyone else. Each picked app becomes its own extension folder in the
+workspace, holding the files its newest build compiled, and the workspace's first extension
+depends on the copy at the version its app.json gives. Only copying is offered: one way of doing
+it.
+
+- **The copy keeps the shared extension's app id** (Mads, 2026-12-31). It is that extension,
+  pinned: an environment that already has it upgrades in place, and a new id would clash with
+  the original on object ids and names wherever both were installed. Its object ids are kept as
+  well, so generation refuses a workspace whose own ranges overlap the copy's and says to move
+  them or leave the copy out.
+- **Where the code comes from.** Generation never calls GitHub, so a shared extension's pipeline
+  build keeps each app's folder, as committed, as a zip in `oe_project_build_artifact_sources`
+  beside its `.app` (`SharedExtensionSource`). Symbol packages, compiled apps, caches, links
+  and other apps' folders nested inside are left out, and a folder over 5,000 files or 50 MB
+  keeps nothing, with a line in the build log. A build from before this existed kept nothing,
+  so the form shows that app as needing its solution built again, and generation refuses it.
+- **The folder** is named after the one the app had in its own repository, or after the app
+  when it sat at the root, in a folder whose name says nothing (`App`, `src`), or in one whose
+  name another extension of the workspace already has. An app at its repository's root leaves
+  the repository's own set-up (`.github`, `.AL-Go`, the `.code-workspace`) behind, and any
+  subfolder with an `app.json` of its own (a test app) is left out. `workspace.aldt.toml` records it with kind `shared` and the
+  repository and commit it was copied from, the same record a module copied from GitHub
+  carries.
+- **Building and delivering the copy.** The customer's build compiles the copy like any of its
+  own extensions, so it never takes that app from the shared extension's build, never records
+  a link to it, and a delivery never installs the shared one in its place. The other way round,
+  another solution that depends on the app is never resolved from a customer's copy, which may
+  have been changed: when a shared extension builds an app, only its builds (and the solution's
+  own) are candidates for it.
+- **What it deliberately does not do.** The shared extension's "Used by" tab lists only
+  solutions that depend on it, not ones that hold a copy. A customer pipeline that numbers its
+  apps gives the copy the customer's build number, which can sort below a version of the shared
+  extension an environment already has; the copy's version is the customer's to manage.
+
+**New Extension adds a dependency.** It shows them as their own group in the dependency picker
+and writes an app.json dependency at the version the picker showed, which the person can edit
+there. A shared extension copied into a workspace is not pre-selected as a dependency of a new
+extension added to it, and its ids don't move where the next extension's range starts.
+
+The MCP twin is `list_shared_extensions` (with `canCopy`), plus `sharedExtensionAppIds` on
+`generate_workspace`.
 
 ## Download symbols
 
@@ -119,4 +156,5 @@ sign-in.
 
 ## Still to come
 
-Rolling a new version out to every environment that has it (#1874).
+Nothing planned. Rolling a new version out to every environment that has it (#1874) was closed
+in favour of copying (#1921).

@@ -72,6 +72,8 @@ public sealed class RepositoriesListTests : IDisposable
         _ctx.Services.AddScoped<ProjectDiscoveryService>();
         _ctx.Services.AddScoped<ProjectService>();
         _ctx.Services.AddScoped<ArtifactService>();
+        _ctx.Services.AddSingleton(new ALDevToolbox.Services.ObjectExplorer.Import.ProjectBuildQueue());
+        _ctx.Services.AddScoped<BuildProgressService>();
         _ctx.Services.AddScoped(sp => _db.NewQuotaGuard(sp.GetRequiredService<ALDevToolbox.Data.AppDbContext>()));
         _db.AddRepositoryReadProbe(_ctx.Services);
         _db.AddStorageServices(_ctx.Services);
@@ -160,6 +162,41 @@ public sealed class RepositoriesListTests : IDisposable
     }
 
     [Fact]
+    public async Task A_build_waiting_to_start_shows_in_last_build_and_follows_it_to_its_result()
+    {
+        // #1939: a queued build has not cloned yet, so it used to be invisible here.
+        await ReadyAsync();
+        await SeedAsync();
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+        int buildId;
+        await using (var ctx = _db.NewContext())
+        {
+            var projectId = await ctx.OeProjects.Where(p => p.Name == "CRONUS A/S payments").Select(p => p.Id).SingleAsync();
+            buildId = await ALDevToolbox.Tests.Infrastructure.FreshnessSeed.AddRunningBuildAsync(
+                _db, projectId, pipelineId: null, ProjectBuildStatus.Queued);
+        }
+
+        var cut = _ctx.Render<RepositoriesList>();
+        cut.WaitForAssertion(() =>
+            cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
+                .QuerySelector("[data-build-progress]")!.TextContent.Should().Contain("Waiting"), WaitTimeout);
+
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjectBuilds.Where(b => b.Id == buildId).ExecuteUpdateAsync(u => u
+                .SetProperty(b => b.Status, ProjectBuildStatus.Failed)
+                .SetProperty(b => b.FinishedAt, DateTime.UtcNow));
+        }
+
+        // The page reads the column again by itself while a build is in flight.
+        cut.WaitForAssertion(() =>
+        {
+            var row = cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"));
+            row.QuerySelector("[data-build-progress]").Should().BeNull();
+        }, TimeSpan.FromSeconds(15));
+    }
+
+    [Fact]
     public async Task Updates_available_shows_only_the_repositories_that_are_behind()
     {
         await ReadyAsync();
@@ -187,6 +224,35 @@ public sealed class RepositoriesListTests : IDisposable
         cut.WaitForAssertion(
             () => cut.Markup.Should().Contain("Pull request opened").And.Contain($"https://github.com/{RepoA}/pull/77"),
             WaitTimeout);
+    }
+
+    [Fact]
+    public async Task A_count_shows_as_a_number_and_a_missing_one_does_not_promise_a_later_count()
+    {
+        // RepoB has no check row: GitHub may never let it be read, so "Not checked",
+        // never "yet". RepoA was checked but GitHub refused the branch count.
+        await ReadyAsync();
+        await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+            {
+                OrganizationId = TestDb.DefaultOrgId, Repository = RepoA, CheckedAt = DateTime.UtcNow,
+                OpenPullRequestCount = 1234, BranchCount = null,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+
+        var counted = cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"));
+        counted.QuerySelector("a.repos__count")!.GetAttribute("title").Should().Be("1234 open pull requests");
+        counted.QuerySelectorAll(".u-sr-only").Select(s => s.TextContent).Should().Contain("Not counted");
+        var notChecked = cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("warehouse-ext"));
+        notChecked.QuerySelectorAll(".u-sr-only").Select(s => s.TextContent).Should().Contain("Not checked");
+        cut.Markup.Should().NotContain("Not counted yet");
     }
 
     [Fact]

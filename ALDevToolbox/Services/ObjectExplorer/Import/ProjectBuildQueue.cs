@@ -108,6 +108,55 @@ public sealed class ProjectBuildQueue
     }
 
     /// <summary>
+    /// For each waiting build, by release id, how many waiting builds a worker would hand
+    /// out before it. A build that is running, finished or was never queued in this process
+    /// is not in the answer. Replays the hand-out rule of <see cref="NextStartable"/> over
+    /// the waiting builds as they stand, so it is the line's order now: a build queued later
+    /// with a better priority can still move ahead. A build held back by a running build of
+    /// its own pipeline stays held back for the whole replay, so it counts everything else
+    /// as ahead of it; so does one behind a build of its pipeline the replay placed first. Counts every organisation's builds, since they share the machine;
+    /// only the numbers leave this class. One call answers every build, so the lock is
+    /// taken once per read.
+    /// </summary>
+    public Dictionary<int, int> WaitingPositions()
+    {
+        lock (_lock)
+        {
+            var epoch = CurrentEpoch;
+            var remaining = _waiting
+                .Where(w => w.Epoch == epoch && !_runningByRelease.ContainsKey(w.Job.ReleaseId))
+                .OrderBy(w => w.Sequence)
+                .ToList();
+            var positions = new Dictionary<int, int>(remaining.Count);
+            var ahead = 0;
+            // A build placed in the replay is handed out, so from then on it holds its
+            // pipeline exactly as a running build does.
+            var held = new HashSet<string>(_runningKeys);
+            while (remaining.Count > 0)
+            {
+                Waiting? best = null;
+                var passed = new HashSet<string>(held);
+                foreach (var w in remaining)
+                {
+                    if (w.Order.SerialKey is { } key && !passed.Add(key)) continue;
+                    if (best is null || w.Order.Priority < best.Order.Priority) best = w;
+                }
+                // Everything left waits on a running build of its own pipeline: it goes after
+                // the rest, in queue order.
+                if (best is null)
+                {
+                    foreach (var w in remaining) positions.TryAdd(w.Job.ReleaseId, ahead++);
+                    break;
+                }
+                positions.TryAdd(best.Job.ReleaseId, ahead++);
+                if (best.Order.SerialKey is { } placed) held.Add(placed);
+                remaining.Remove(best);
+            }
+            return positions;
+        }
+    }
+
+    /// <summary>
     /// Builds that stood aside, finished their wait, and are waiting for a place again.
     /// For tests, which need to know a build is on its way back before they act.
     /// </summary>

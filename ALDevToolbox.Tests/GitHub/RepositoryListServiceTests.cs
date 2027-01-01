@@ -157,6 +157,35 @@ public sealed class RepositoryListServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_build_still_waiting_to_clone_is_the_last_build_of_every_repository_of_its_solution()
+    {
+        // A queued build has recorded no commits yet, so it is found by its solution (#1939).
+        var (projectId, repositoryId) = await SeedSolutionAsync(RepoA, "CRONUS A/S payments", production: null);
+        await SeedBuildAsync(projectId, repositoryId, ProjectBuildStatus.Ready, startedAt: DateTime.UtcNow.AddHours(-2));
+        var queued = await SeedRunningBuildAsync(projectId, ProjectBuildStatus.Queued);
+
+        var row = (await ListAsync()).Should().ContainSingle().Subject;
+
+        row.LastBuild!.Id.Should().Be(queued);
+        row.LastBuild.Status.Should().Be(ProjectBuildStatus.Queued);
+        (await LastBuildsAsync()).Should().ContainKey(repositoryId).WhoseValue.Should().Be(row.LastBuild);
+    }
+
+    [Fact]
+    public async Task A_lost_build_or_a_pull_request_check_in_flight_does_not_replace_the_last_build()
+    {
+        var (projectId, repositoryId) = await SeedSolutionAsync(RepoA, "CRONUS A/S payments", production: null);
+        var built = await SeedBuildAsync(projectId, repositoryId, ProjectBuildStatus.Ready, startedAt: DateTime.UtcNow.AddHours(-2));
+        // Nothing resets a build row whose job was lost; the startup sweep fails its release.
+        await SeedRunningBuildAsync(projectId, ProjectBuildStatus.Building, releaseStatus: "failed");
+        await SeedRunningBuildAsync(projectId, ProjectBuildStatus.Queued, trigger: ProjectBuildTrigger.PullRequest);
+
+        var row = (await ListAsync()).Should().ContainSingle().Subject;
+
+        row.LastBuild!.Id.Should().Be(built);
+    }
+
+    [Fact]
     public async Task The_template_a_repository_is_on_shows_by_its_name()
     {
         await using (var ctx = _db.NewContext())
@@ -276,6 +305,51 @@ public sealed class RepositoryListServiceTests : IDisposable
             new CatalogService(ctx, NullLogger<CatalogService>.Instance, _db.OrgContext),
             _db.OrgContext);
         return await service.GetAsync();
+    }
+
+    private async Task<Dictionary<int, RepositoryListBuild>> LastBuildsAsync()
+    {
+        await using var ctx = _db.NewContext();
+        var client = _db.NewGitHubAppClient(ctx, new FakeGitHubApi());
+        var access = _db.NewGitHubAccessService(ctx, client);
+        var drift = _db.NewDependencyDriftService(ctx, client, access);
+        var service = new RepositoryListService(
+            ctx,
+            new ALDevToolbox.Services.ObjectExplorer.ProjectAccess(ctx, _db.OrgContext),
+            drift,
+            new CatalogService(ctx, NullLogger<CatalogService>.Instance, _db.OrgContext),
+            _db.OrgContext);
+        return await service.GetLastBuildsAsync();
+    }
+
+    private async Task<int> SeedRunningBuildAsync(
+        int projectId, string status, string trigger = ProjectBuildTrigger.Push, string releaseStatus = "ingesting")
+    {
+        await using var ctx = _db.NewContext();
+        var release = new OeRelease
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            Label = "CRONUS " + Guid.NewGuid().ToString("N"),
+            Kind = "project",
+            Status = releaseStatus,
+            ImportedAt = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        };
+        ctx.OeReleases.Add(release);
+        await ctx.SaveChangesAsync();
+        var build = new OeProjectBuild
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            ProjectId = projectId,
+            ReleaseId = release.Id,
+            Status = status,
+            Trigger = trigger,
+            StartedAt = DateTime.UtcNow,
+        };
+        ctx.OeProjectBuilds.Add(build);
+        await ctx.SaveChangesAsync();
+        return build.Id;
     }
 
     private async Task<bool> FilesChangedAsync()

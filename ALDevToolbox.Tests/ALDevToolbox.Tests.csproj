@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
@@ -14,6 +14,10 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <!-- Nullable warnings as errors — see issue #396 and the app csproj. -->
     <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <!-- Test-only analyzer exceptions (#1928). BL0006: the component tests drive Blazor's
+         renderer directly, which is what the RenderTree types are for. BL0016: the tests'
+         fake JS runtimes are called straight, with no circuit that could disconnect. -->
+    <NoWarn>$(NoWarn);BL0006;BL0016</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -38,16 +42,16 @@
          against the same EF Core version as the main app. Npgsql's provider
          pulls EF Core transitively at a lower version, so we reference it
          directly (direct refs win over transitive). These used to float on
-         10.*, but two projects floating independently can resolve to different
-         patches when a new 10.0.x releases mid-restore -> CS1705. Keep this in
+         11.*, but two projects floating independently can resolve to different
+         patches when a new 11.0.x releases mid-restore -> CS1705. Keep this in
          lockstep with Microsoft.EntityFrameworkCore.Design in ALDevToolbox.csproj. -->
-    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
     <!-- WebApplicationFactory boots Program.cs end-to-end so the routing layer
          is exercised. Used by Routing/EndpointAmbiguityTests to detect route
          collisions at build time instead of at request time. -->
-    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.1" />
     <!-- bUnit renders Blazor components without a browser. Issue #72:
          pins the three-state-list and primary-button invariants from
          CLAUDE.md that the service-layer tests can't see. -->

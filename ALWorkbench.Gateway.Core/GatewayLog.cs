@@ -23,6 +23,7 @@ public static partial class GatewayLog
     public const int TiersLeftStoppedId = 1010;
     public const int TierStartedAgainId = 1011;
     public const int TierNotStartedAgainId = 1012;
+    public const int MetricsFailedId = 1013;
     public const int RegisteredId = 2000;
     public const int WaitingForApprovalId = 2001;
     public const int ApprovedId = 2002;
@@ -145,4 +146,8 @@ public static partial class GatewayLog
     [LoggerMessage(EventId = FolderLoosenedId, Level = LogLevel.Critical,
         Message = "The gateway will not run: the access rights on its data folder {Folder} are not the ones it set. {Problems} Someone other than an administrator may have changed its settings or files. Check the folder, then run 'ALWorkbench.Gateway install' again as an administrator to put the rights back.")]
     public static partial void FolderLoosened(this ILogger logger, string folder, string problems);
+
+    [LoggerMessage(EventId = MetricsFailedId, Level = LogLevel.Warning,
+        Message = "The gateway could not read this computer's processor, memory or disk use, so AL Workbench shows no readings for it: {Reason} Everything else keeps working. To stop trying, set report_metrics = false under [gateway] in gateway.toml.")]
+    public static partial void MetricsFailed(this ILogger logger, string reason);
 }

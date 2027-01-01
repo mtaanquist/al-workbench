@@ -88,17 +88,22 @@
         // sees nothing and renders the "can only be shown immediately"
         // error over the codes the user briefly saw. PersistentComponentState
         // carries the codes across the boundary. See issue #177.
+        //
+        // The same callback, registered again in the circuit, carries them
+        // across a deploy too: the circuit persists its state when shutdown
+        // pauses it and the new process restores it on resume (#1936).
         if (PersistentState.TryTakeFromJson<string[]>(StateKey, out var restored) && restored is { Length: > 0 })
         {
             ApplyCodes(restored);
-            return;
         }
-
-        var ctx = Http.HttpContext;
-        if (ctx is null) return;
-        var codes = EndpointHelpers.ReadAndClearOneShotRecoveryCodesCookie(ctx, Protection);
-        if (codes is null) return;
-        ApplyCodes(codes);
+        else
+        {
+            var ctx = Http.HttpContext;
+            if (ctx is null) return;
+            var codes = EndpointHelpers.ReadAndClearOneShotRecoveryCodesCookie(ctx, Protection);
+            if (codes is null) return;
+            ApplyCodes(codes);
+        }
         _persistingSubscription = PersistentState.RegisterOnPersisting(() =>
         {
             PersistentState.PersistAsJson(StateKey, _codes);
@@ -116,13 +121,26 @@
 
     private async Task CopyAsync()
     {
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", _codesText);
-        _copied = true;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _codesText);
+            _copied = true;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to show anything on.
+        }
     }
 
     private async Task DownloadAsync()
     {
         var name = $"aldt-recovery-codes-{DateTime.UtcNow:yyyyMMdd}.txt";
-        await JS.InvokeVoidAsync("aldtDownload.text", name, _codesText);
+        try
+        {
+            await JS.InvokeVoidAsync("aldtDownload.text", name, _codesText);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
     }
 }

@@ -25,6 +25,7 @@ namespace ALDevToolbox.Tests.Components;
 public sealed class GatewaySetupDocsTests : IDisposable
 {
     private static readonly string Hash = "0123456789abcdef".PadRight(64, 'e');
+    private static readonly string SetupHash = "fedcba9876543210".PadRight(64, 'c');
 
     private readonly BunitContext _ctx = new();
 
@@ -49,6 +50,7 @@ public sealed class GatewaySetupDocsTests : IDisposable
     [InlineData("gs-instance", "[[instance]]")]
     [InlineData("gs-database", "[[database]]")]
     [InlineData("gs-machine", "[[machine]]")]
+    [InlineData("gs-gateway", "[gateway]")]
     public void Each_settings_table_lists_exactly_the_settings_the_parser_knows(string heading, string section)
     {
         var page = Render();
@@ -101,13 +103,14 @@ public sealed class GatewaySetupDocsTests : IDisposable
     [Fact]
     public void An_unsigned_release_says_plainly_that_it_is_not_code_signed_and_shows_the_hash()
     {
-        var page = Render(new GatewayBuild("12.1.0", Hash, signed: false));
+        var page = Render(new GatewayBuild("12.1.0", Hash, signed: false, SetupHash));
 
         // The download block is the Gateways page's own, so it reads the same in both places.
         page.Find(".gs-download").TextContent.Should().Contain("not code-signed yet").And.Contain("Get-FileHash");
-        page.Find("#gs-sha256").TextContent.Should().Be(Hash.ToUpperInvariant());
-        page.Find(".gs-article").TextContent.Should().Contain("ALWorkbench.Gateway.exe.sha256");
+        page.Find("#gs-sha256").TextContent.Should().Be(SetupHash.ToUpperInvariant());
+        page.Find(".gs-article").TextContent.Should().Contain("ALWorkbench.Gateway.Setup.exe.sha256");
         page.FindAll("#gs-signature-command").Should().BeEmpty("there is no signature to check");
+        page.Find("#gs-program-sha256").TextContent.Should().Be(Hash.ToUpperInvariant(), "installing by hand checks the program's own hash");
     }
 
     [Fact]
@@ -115,7 +118,7 @@ public sealed class GatewaySetupDocsTests : IDisposable
     {
         var page = Render(new GatewayBuild("12.1.0", Hash, signed: true));
 
-        page.Find("#gs-signature-command").TextContent.Should().Contain("Get-AuthenticodeSignature");
+        page.Find("#gs-signature-command").TextContent.Should().Contain("Get-AuthenticodeSignature .\\ALWorkbench.Gateway.Setup.exe");
         page.Markup.Should().NotContain("not code-signed yet");
     }
 

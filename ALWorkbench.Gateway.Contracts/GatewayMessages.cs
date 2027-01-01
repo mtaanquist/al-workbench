@@ -92,6 +92,14 @@ public sealed record GatewayHeartbeatRequest
     /// </summary>
     [JsonPropertyName("policy")]
     public GatewayPolicyReport? Policy { get; init; }
+
+    /// <summary>
+    /// How busy the gateway's computer was since the last heartbeat (#1809). Null when
+    /// customer IT turned reporting off, when no sample was taken yet, and from an older
+    /// gateway.
+    /// </summary>
+    [JsonPropertyName("metrics")]
+    public GatewayMachineMetrics? Metrics { get; init; }
 }
 
 /// <summary>Answer to a heartbeat.</summary>

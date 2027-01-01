@@ -250,8 +250,15 @@
         if (!_pasteBound && _form is not null)
         {
             _selfRef ??= DotNetObjectReference.Create(this);
-            await JS.InvokeVoidAsync("aldt.registerGridPaste", _editorRef, _selfRef);
-            _pasteBound = true;
+            try
+            {
+                await JS.InvokeVoidAsync("aldt.registerGridPaste", _editorRef, _selfRef);
+                _pasteBound = true;
+            }
+            catch (JSDisconnectedException)
+            {
+                // The circuit is gone, so there is no page left to bind to.
+            }
         }
     }
 
@@ -294,8 +301,13 @@
         if (_form is null) return;
         EnsureTrailingBlank();
         _selected = _form.Entries[^1];
-        StateHasChanged();
-        await JS.InvokeVoidAsync("aldt.focusGridCell", _editorRef, _form.Entries.Count - 1, 0);
+        try
+        {
+            await JS.InvokeVoidAsync("aldt.focusGridCell", _editorRef, _form.Entries.Count - 1, 0);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
     }
 
     private void RemoveEntry(int index)

@@ -777,7 +777,14 @@
         var url = $"/object-explorer/release/{ReleaseId}";
         if (parts.Count > 0) url += "?" + string.Join("&", parts);
 
-        await JS.InvokeVoidAsync("history.replaceState", null, string.Empty, url);
+        try
+        {
+            await JS.InvokeVoidAsync("history.replaceState", null, string.Empty, url);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no address bar left to update.
+        }
     }
 
     private bool _isInteractive;
@@ -786,55 +793,62 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender)
+        try
         {
-            _isInteractive = true;
-
-            // PageTitle alone doesn't update the head on this page because we
-            // render with `prerender: false` - the initial response has no
-            // <title>, and the interactive PageTitle update doesn't reach the
-            // static-SSR HeadOutlet. Set document.title explicitly via JS now
-            // that the circuit is connected and the release has loaded.
-            if (_release is not null)
+            if (firstRender)
             {
-                await JS.InvokeVoidAsync("aldt.setTitle", $"{_release.Label} · AL Workbench");
+                _isInteractive = true;
+
+                // PageTitle alone doesn't update the head on this page because we
+                // render with `prerender: false` - the initial response has no
+                // <title>, and the interactive PageTitle update doesn't reach the
+                // static-SSR HeadOutlet. Set document.title explicitly via JS now
+                // that the circuit is connected and the release has loaded.
+                if (_release is not null)
+                {
+                    await JS.InvokeVoidAsync("aldt.setTitle", $"{_release.Label} · AL Workbench");
+                }
+
+                // Park focus in the search box on first render so a keyboard-first
+                // user can land on the page and start typing. Compare mode doesn't
+                // render a search input, so skip it there.
+                if (_scope != SearchScope.Compare)
+                {
+                    try { await _searchInputRef.FocusAsync(); }
+                    catch { /* input was removed before focus landed */ }
+                }
+
+                // Wire the document-level Alt+1..Alt+4 scope keybinds and Esc for the filter
+                // panels. F3 is the shell's now (wwwroot/search-shortcut.js), via data-page-search.
+                _keybindModule = await JS.InvokeAsync<IJSObjectReference>(
+                    "import", "./Components/Pages/ObjectExplorer/OeReleaseDetail.razor.js");
+                _selfRef = DotNetObjectReference.Create(this);
+                await _keybindModule.InvokeVoidAsync("init", _selfRef);
             }
 
-            // Park focus in the search box on first render so a keyboard-first
-            // user can land on the page and start typing. Compare mode doesn't
-            // render a search input, so skip it there.
-            if (_scope != SearchScope.Compare)
+            // Re-seed the uncontrolled text inputs from the URL-hydrated filter
+            // state on every render, not just first render: returning to this page
+            // via Blazor's enhanced navigation (e.g. browser-back from the
+            // source viewer) leaves `?search=...` in the URL but blanks the input
+            // node, so a once-only seed leaves the box empty. seedInput only
+            // writes when the box is empty, so this re-asserts the value after a
+            // nav diff without ever clobbering an in-progress query. After a Reset
+            // `_search`/`_namespace` are empty, so this is a no-op there.
+            if (_isInteractive && _scope != SearchScope.Compare)
             {
-                try { await _searchInputRef.FocusAsync(); }
-                catch { /* input was removed before focus landed */ }
+                if (!string.IsNullOrEmpty(_search))
+                {
+                    await JS.InvokeVoidAsync("aldt.seedInput", _searchInputRef, _search);
+                }
+                if (_scope == SearchScope.Objects && !string.IsNullOrEmpty(_namespace))
+                {
+                    await JS.InvokeVoidAsync("aldt.seedInput", _namespaceInputRef, _namespace);
+                }
             }
-
-            // Wire the document-level Alt+1..Alt+4 scope keybinds and Esc for the filter
-            // panels. F3 is the shell's now (wwwroot/search-shortcut.js), via data-page-search.
-            _keybindModule = await JS.InvokeAsync<IJSObjectReference>(
-                "import", "./Components/Pages/ObjectExplorer/OeReleaseDetail.razor.js");
-            _selfRef = DotNetObjectReference.Create(this);
-            await _keybindModule.InvokeVoidAsync("init", _selfRef);
         }
-
-        // Re-seed the uncontrolled text inputs from the URL-hydrated filter
-        // state on every render, not just first render: returning to this page
-        // via Blazor's enhanced navigation (e.g. browser-back from the
-        // source viewer) leaves `?search=...` in the URL but blanks the input
-        // node, so a once-only seed leaves the box empty. seedInput only
-        // writes when the box is empty, so this re-asserts the value after a
-        // nav diff without ever clobbering an in-progress query. After a Reset
-        // `_search`/`_namespace` are empty, so this is a no-op there.
-        if (_isInteractive && _scope != SearchScope.Compare)
+        catch (JSDisconnectedException)
         {
-            if (!string.IsNullOrEmpty(_search))
-            {
-                await JS.InvokeVoidAsync("aldt.seedInput", _searchInputRef, _search);
-            }
-            if (_scope == SearchScope.Objects && !string.IsNullOrEmpty(_namespace))
-            {
-                await JS.InvokeVoidAsync("aldt.seedInput", _namespaceInputRef, _namespace);
-            }
+            return;
         }
 
         // Re-point the infinite-scroll observer at the current sentinel after
@@ -941,7 +955,6 @@
         {
             var otherLabel = picked?.Label ?? "That release";
             _rowCompareNotice = $"{otherLabel} doesn't contain {row.Kind.ToLowerInvariant()} {row.Name}, so there's nothing to compare against.";
-            StateHasChanged();
             return;
         }
 
@@ -1224,14 +1237,20 @@
             // unconditional setter - seedInput refuses to overwrite a non-empty
             // box, so it can't wipe text the user typed. The search box renders
             // in every non-Compare scope; the namespace box only in Objects.
-            await JS.InvokeVoidAsync("aldt.setInputValue", _searchInputRef, string.Empty);
-            if (_scope == SearchScope.Objects)
+            try
             {
-                await JS.InvokeVoidAsync("aldt.setInputValue", _namespaceInputRef, string.Empty);
+                await JS.InvokeVoidAsync("aldt.setInputValue", _searchInputRef, string.Empty);
+                if (_scope == SearchScope.Objects)
+                {
+                    await JS.InvokeVoidAsync("aldt.setInputValue", _namespaceInputRef, string.Empty);
+                }
+            }
+            catch (JSDisconnectedException)
+            {
+                return;
             }
         }
         await ReloadAsync();
-        StateHasChanged();
     }
 
     /// <summary>
@@ -1255,7 +1274,6 @@
             _sortDescending = false;
         }
         await ReloadAsync();
-        StateHasChanged();
     }
 
     private async Task OnKindToggled(string kind, ChangeEventArgs e)
@@ -1277,7 +1295,6 @@
         if (_selectedKinds.Count == 0) return;
         _selectedKinds.Clear();
         await ReloadAsync();
-        StateHasChanged();
     }
 
     /// <summary>

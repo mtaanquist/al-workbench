@@ -31,6 +31,10 @@ public sealed class RepositoryFilesServiceTests : IDisposable
     private const string CodeWorkspace = "cronus.code-workspace";
 
     private readonly TestDb _db = new();
+    private readonly DeferredRepositoryRechecks _deferred = new();
+
+    /// <summary>The organisation's scan gate, this class's own: other classes act as the same organisation.</summary>
+    private readonly ALDevToolbox.Services.Workers.KeyedGate<int> _gate = new();
 
     public RepositoryFilesServiceTests()
     {
@@ -413,6 +417,10 @@ public sealed class RepositoryFilesServiceTests : IDisposable
 
         await using var read = _db.NewContext();
         (await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync()).PullRequestNumber.Should().Be(31);
+        // The commit is remembered as the workbench's own, so it can be merged for the
+        // organisation later (#1938).
+        var head = await read.GitHubWorkbenchBranchHeads.AsNoTracking().SingleAsync();
+        (head.Branch, head.PullRequestNumber, head.Trusted).Should().Be((RepositoryFilesService.Branch, 31, true));
     }
 
     [Fact]
@@ -528,6 +536,283 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         await act.Should().ThrowAsync<GitHubApiException>();
     }
 
+    // ── Following a pull request that merged or closed (#1942) ────────────
+
+    [Fact]
+    public async Task A_workbench_pull_request_that_closes_is_read_again_with_no_person_in_scope()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        _db.OrgContext.CurrentUserId = null;
+
+        (await service.RefreshAfterPullRequestClosedAsync(Repo, 31)).Should().BeTrue();
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.PullRequestNumber.Should().BeNull();
+        check.MissingPaths.Should().NotBeEquivalentTo(["stale.txt"], "the repository was read again");
+        api.Calls.Should().Contain(c => c.Contains($"/repos/{Repo}/contents/"));
+    }
+
+    [Fact]
+    public async Task An_update_pull_request_that_closes_is_no_longer_shown_as_open()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await using (var seed = _db.NewContext())
+        {
+            seed.GitHubUpdatePullRequests.Add(new GitHubUpdatePullRequest
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                Repository = Repo,
+                Version = "27.1",
+                PullRequestNumber = 40,
+                HtmlUrl = $"https://github.com/{Repo}/pull/40",
+                OpenedAt = DateTime.UtcNow,
+            });
+            await seed.SaveChangesAsync();
+        }
+        var (service, ctx) = NewService(RepositoryApi());
+        await using var _ = ctx;
+
+        (await service.RefreshAfterPullRequestClosedAsync(Repo, 40)).Should().BeTrue();
+
+        await using var read = _db.NewContext();
+        (await read.GitHubUpdatePullRequests.AsNoTracking().SingleAsync()).SupersededAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_pull_request_the_workbench_did_not_open_changes_nothing_and_asks_GitHub_nothing()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.RefreshAfterPullRequestClosedAsync(Repo, 99)).Should().BeFalse();
+
+        await using var read = _db.NewContext();
+        (await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync()).PullRequestNumber.Should().Be(31);
+        api.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_close_during_a_running_check_does_not_wait_and_leaves_the_read_for_later()
+    {
+        // The webhook worker is one drain loop for every delivery: waiting here for the
+        // nightly pass would hold all of them up.
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        using (await _gate.EnterAsync(TestDb.DefaultOrgId))
+        {
+            var refresh = service.RefreshAfterPullRequestClosedAsync(Repo, 31);
+            (await refresh.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeTrue();
+            (await service.CheckAgainIfFreeAsync(Repo)).Should().BeFalse("the other check still holds the organisation");
+        }
+
+        await using (var read = _db.NewContext())
+        {
+            var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+            check.PullRequestNumber.Should().BeNull("the pull request is marked closed straight away");
+            check.MissingPaths.Should().Equal(["stale.txt"]);
+        }
+        api.Calls.Should().BeEmpty();
+        _deferred.Snapshot().Should().ContainSingle().Which.Repository.Should().Be(Repo);
+    }
+
+    [Fact]
+    public async Task A_read_left_for_later_reads_the_repository_once_the_check_has_finished()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckAgainIfFreeAsync(Repo)).Should().BeTrue();
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.MissingPaths.Should().NotEqual(["stale.txt"], "the repository was read again");
+        api.Calls.Should().Contain(c => c.Contains($"/repos/{Repo}/contents/"));
+    }
+
+    // ── Open pull request and branch counts (#1944) ──────────────────────
+
+    [Fact]
+    public async Task A_check_counts_the_open_pull_requests_and_branches()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = RepositoryApi()
+            .On(HttpMethod.Get, $"/repos/{Repo}/pulls", HttpStatusCode.OK, "[{\"number\":4},{\"number\":5},{\"number\":6}]")
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.OK, "[{\"name\":\"main\"},{\"name\":\"test\"}]");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckRepositoryAsync(Repo)).Should().Be(RepositoryCheckOutcome.Checked);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.OpenPullRequestCount.Should().Be(3);
+        check.BranchCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_count_GitHub_refuses_leaves_the_check_standing_with_the_count_unknown()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = RepositoryApi()
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.InternalServerError, "{\"message\":\"boom\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckRepositoryAsync(Repo)).Should().Be(RepositoryCheckOutcome.Checked);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.BranchCount.Should().BeNull();
+        check.OpenPullRequestCount.Should().Be(0, "the count GitHub did answer is kept");
+        check.MissingPaths.Should().NotBeEmpty("the files were still compared");
+    }
+
+    [Fact]
+    public async Task A_recount_updates_only_the_counts_with_no_person_in_scope()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31);
+        var api = RepositoryApi()
+            .On(HttpMethod.Get, $"/repos/{Repo}/pulls", HttpStatusCode.OK, "[{\"number\":31}]")
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.OK, "[{\"name\":\"main\"}]");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        _db.OrgContext.CurrentUserId = null;
+
+        await service.RecountAsync(Repo);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.OpenPullRequestCount.Should().Be(1);
+        check.BranchCount.Should().Be(1);
+        check.MissingPaths.Should().Equal(["stale.txt"], "a recount leaves what the last check found");
+        check.PullRequestNumber.Should().Be(31);
+    }
+
+    [Fact]
+    public async Task A_recount_of_a_repository_never_checked_asks_GitHub_nothing()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = RepositoryApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        await service.RecountAsync(Repo);
+
+        api.Calls.Should().BeEmpty();
+        await using var read = _db.NewContext();
+        (await read.GitHubRepositoryFileChecks.AsNoTracking().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_check_of_every_repository_keeps_the_last_counts_when_GitHub_will_not_count_this_time()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        await SeedFileCheckAsync(pullRequestNumber: 31, openPullRequests: 4, branches: 9);
+        var api = RepositoryApi()
+            .OnWithHeaders(HttpMethod.Get, $"/repos/{Repo}/pulls", request => IsCount(request)
+                ? (HttpStatusCode.Forbidden, "{\"message\":\"API rate limit exceeded\"}", [("x-ratelimit-remaining", "0")])
+                : (HttpStatusCode.OK, "[]", []))
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.InternalServerError, "{\"message\":\"boom\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckAllAsync()).Should().Be(1);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.MissingPaths.Should().NotEqual(["stale.txt"], "the rest of the row was read again");
+        check.OpenPullRequestCount.Should().Be(4, "a refused count is no reason to forget the last one");
+        check.BranchCount.Should().Be(9);
+    }
+
+    [Fact]
+    public async Task A_count_is_read_from_the_last_page_GitHub_names_in_one_call()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync();
+        var api = RepositoryApi()
+            .OnWithHeaders(HttpMethod.Get, $"/repos/{Repo}/pulls", request => IsCount(request)
+                ? (HttpStatusCode.OK, "[{\"number\":4}]",
+                [
+                    ("Link", "<https://api.github.com/repositories/1/pulls?state=open&per_page=1&page=2>; rel=\"next\", "
+                             + "<https://api.github.com/repositories/1/pulls?state=open&per_page=1&page=2345>; rel=\"last\""),
+                ])
+                : (HttpStatusCode.OK, "[]", []))
+            .On(HttpMethod.Get, $"/repos/{Repo}/branches", HttpStatusCode.OK, "[{\"name\":\"main\"}]");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.CheckRepositoryAsync(Repo)).Should().Be(RepositoryCheckOutcome.Checked);
+
+        await using var read = _db.NewContext();
+        var check = await read.GitHubRepositoryFileChecks.AsNoTracking().SingleAsync();
+        check.OpenPullRequestCount.Should().Be(2345, "no cap: the last page's number is the count");
+        check.BranchCount.Should().Be(1, "a single page carries no Link header, so its body is the count");
+        api.Calls.Where(c => c.Contains("/pulls?") && !c.Contains("head=")).Should().ContainSingle()
+            .Which.Should().Contain("per_page=1");
+        api.Calls.Where(c => c.Contains("/branches")).Should().ContainSingle()
+            .Which.Should().Contain("per_page=1");
+    }
+
+    [Theory]
+    [InlineData("<https://api.github.com/repositories/1/branches?per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/1/branches?per_page=1&page=17>; rel=\"last\"", 17)]
+    [InlineData("<https://api.github.com/repositories/1/pulls?page=3&state=open&per_page=1>; rel=\"last\"", 3)]
+    [InlineData("<https://api.github.com/repositories/1/pulls?per_page=1&page=1>; rel=\"prev\", <https://api.github.com/repositories/1/pulls?per_page=1&page=1>; rel=\"first\"", null)]
+    [InlineData("<https://api.github.com/repositories/1/pulls?per_page=1>; rel=\"last\"", null)]
+    [InlineData("", null)]
+    public void The_last_page_is_read_from_the_link_header(string header, int? expected)
+    {
+        GitHubAppClient.LastPage(header).Should().Be(expected);
+    }
+
+    /// <summary>The open pull request count, as against the search for the workbench's own branch.</summary>
+    private static bool IsCount(HttpRequestMessage request) =>
+        !(request.RequestUri?.Query.Contains("head=", StringComparison.Ordinal) ?? false);
+
+    private async Task SeedFileCheckAsync(int pullRequestNumber, int? openPullRequests = null, int? branches = null)
+    {
+        await using var ctx = _db.NewContext();
+        ctx.GitHubRepositoryFileChecks.Add(new GitHubRepositoryFileCheck
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            Repository = Repo,
+            MissingPaths = ["stale.txt"],
+            PullRequestNumber = pullRequestNumber,
+            PullRequestUrl = $"https://github.com/{Repo}/pull/{pullRequestNumber}",
+            TemplateKey = string.Empty,
+            CheckedAt = DateTime.UtcNow.AddDays(-1),
+            OpenPullRequestCount = openPullRequests,
+            BranchCount = branches,
+        });
+        await ctx.SaveChangesAsync();
+    }
+
     // ── Fixtures ─────────────────────────────────────────────────────────
 
     private (RepositoryFilesService Service, AppDbContext Context) NewService(FakeGitHubApi api)
@@ -544,7 +829,11 @@ public sealed class RepositoryFilesServiceTests : IDisposable
             _db.NewGenerationService(ctx),
             _db.OrgContext,
             TimeProvider.System,
-            NullLogger<RepositoryFilesService>.Instance);
+            _deferred,
+            NullLogger<RepositoryFilesService>.Instance)
+        {
+            ScanGate = _gate,
+        };
         return (service, ctx);
     }
 

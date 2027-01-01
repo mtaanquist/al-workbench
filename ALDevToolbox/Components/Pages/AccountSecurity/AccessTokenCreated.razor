@@ -128,6 +128,10 @@
         // state, the interactive pass sees nothing and renders the
         // "tokens can only be shown immediately" error over the token
         // the user briefly saw. See issue #177.
+        //
+        // The same callback, registered again in the circuit, carries the
+        // token across a deploy too: the circuit persists its state when
+        // shutdown pauses it and the new process restores it on resume (#1936).
         if (PersistentState.TryTakeFromJson<EndpointHelpers.OneShotPat>(TokenStateKey, out var restoredToken)
             && restoredToken is not null)
         {
@@ -137,14 +141,15 @@
             {
                 _serverUrl = restoredUrl;
             }
-            return;
         }
-
-        var ctx = Http.HttpContext;
-        if (ctx is null) return;
-        _token = EndpointHelpers.ReadAndClearOneShotPatCookie(ctx, Protection);
-        _serverUrl = $"{ctx.Request.Scheme}://{ctx.Request.Host}/mcp";
-        if (_token is null) return;
+        else
+        {
+            var ctx = Http.HttpContext;
+            if (ctx is null) return;
+            _token = EndpointHelpers.ReadAndClearOneShotPatCookie(ctx, Protection);
+            _serverUrl = $"{ctx.Request.Scheme}://{ctx.Request.Host}/mcp";
+            if (_token is null) return;
+        }
         _persistingSubscription = PersistentState.RegisterOnPersisting(() =>
         {
             PersistentState.PersistAsJson(TokenStateKey, _token);
@@ -183,14 +188,27 @@
     private async Task CopyTokenAsync()
     {
         if (_token is null) return;
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", _token.Plaintext);
-        _copiedToken = true;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _token.Plaintext);
+            _copiedToken = true;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone, so there is no page left to show anything on.
+        }
     }
 
     private async Task CopySnippetAsync()
     {
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", CurrentSnippet);
-        _copiedSnippet = true;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", CurrentSnippet);
+            _copiedSnippet = true;
+        }
+        catch (JSDisconnectedException)
+        {
+        }
     }
 
     private static string VsCodeSnippet(string url, string token) => $$"""

@@ -1,0 +1,101 @@
+.metric-chart {
+    margin: 0;
+    min-width: 0;
+}
+
+.metric-chart__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.metric-chart__title {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.metric-chart__latest {
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+}
+
+.metric-chart__empty {
+    font-size: var(--text-sm);
+    margin: 12px 0;
+}
+
+.metric-chart__plot {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+}
+
+.metric-chart__grid {
+    stroke: var(--border);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+.metric-chart__axis {
+    fill: var(--ink-3);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.metric-chart__line {
+    fill: none;
+    stroke: var(--chart-1);
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
+.metric-chart__dot {
+    fill: var(--chart-1);
+}
+
+.metric-chart__hit {
+    fill: transparent;
+}
+
+.metric-chart__hit:hover {
+    fill: var(--surface-sunken);
+    opacity: 0.6;
+}
+
+.metric-chart__band {
+    fill: var(--chart-1);
+    opacity: 0.18;
+}
+
+.metric-chart__key {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--text-xs);
+    margin: 4px 0 0;
+}
+
+.metric-chart__key-line {
+    display: inline-block;
+    width: 14px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--chart-1);
+}
+
+.metric-chart__key-band {
+    display: inline-block;
+    width: 14px;
+    height: 8px;
+    margin-left: 8px;
+    border-radius: 2px;
+    background: var(--chart-1);
+    opacity: 0.18;
+}

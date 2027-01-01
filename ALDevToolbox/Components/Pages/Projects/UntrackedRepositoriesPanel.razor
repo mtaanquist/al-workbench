@@ -258,7 +258,9 @@
     {
         _loading = true;
         _failed = false;
+#pragma warning disable BL0012 // OnAfterRenderAsync and other methods' continuations call this too, where nothing renders for them
         StateHasChanged();
+#pragma warning restore BL0012
         try
         {
             var view = await ReadAsync(s => s.ListUntrackedAsync(_gone.Token));
@@ -279,7 +281,9 @@
         finally
         {
             _loading = false;
+#pragma warning disable BL0012 // As above: a call from OnAfterRenderAsync gets no automatic render
             StateHasChanged();
+#pragma warning restore BL0012
         }
     }
 
@@ -292,7 +296,6 @@
     {
         _busy = true;
         _checking = true;
-        StateHasChanged();
         try
         {
             await ReadAsync(async s =>
@@ -313,7 +316,6 @@
             _checking = false;
         }
         if (!_failed) await ReloadAsync();
-        else StateHasChanged();
     }
 
     private void StartTracking(UntrackedRepositoryRow row, ProjectKind kind)

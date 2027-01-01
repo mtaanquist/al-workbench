@@ -523,6 +523,12 @@ public record WorkspaceExtensionIdentity(
 
     /// <summary>An extension moved in from another repository by Migrate Repositories (#1700).</summary>
     public const string MigratedKind = "migrated";
+
+    /// <summary>
+    /// A shared extension copied in by New Workspace (#1921). It keeps the shared extension's
+    /// app id; <c>SourceRepository</c> and <c>SourceCommit</c> say which build's code it started from.
+    /// </summary>
+    public const string SharedKind = "shared";
 }
 
 /// <summary>

@@ -169,6 +169,25 @@ public interface IBcAdminClient
         string newEnvironmentName, string newEnvironmentType, CancellationToken ct = default);
 
     /// <summary>
+    /// Reads a sandbox's allowance for matching production: how many requests the tenant
+    /// has left this month, and why one can't be made now when it can't. Consumes nothing.
+    /// Throws <see cref="BcApiException"/> on a refusal, a 404 included.
+    /// </summary>
+    Task<BcProductionMatchMetrics> GetProductionMatchMetricsAsync(
+        string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default);
+
+    /// <summary>
+    /// Gives a sandbox a production environment's database configuration for the period
+    /// Microsoft sets (72 hours), then Business Central puts it back on its own. A write to
+    /// the customer's tenant that <b>restarts the environment</b> and uses one of the
+    /// tenant's monthly requests, so callers confirm first. Business Central rechecks the
+    /// allowance itself; a refusal comes back as a <see cref="BcApiException"/> whose
+    /// message is already a sentence.
+    /// </summary>
+    Task<BcProductionMatchStart> MatchProductionConfigurationAsync(
+        string accessToken, string? applicationFamily, string environmentName, CancellationToken ct = default);
+
+    /// <summary>
     /// Reads the environment's <em>Microsoft platform-update window</em>
     /// (<c>settings/upgrade</c>) — mirrored as context beside the workbench's own delivery
     /// slot, never as a source for it. Returns <c>null</c> when the environment has no

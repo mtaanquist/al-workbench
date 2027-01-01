@@ -13,7 +13,7 @@ The repo ships a working `Dockerfile` at the root; that's the canonical build. K
 - The image carries the application binaries and embedded `Resources/` only. There is no on-disk seed directory — the singleton system org owns the canonical templates at runtime.
 - The app reads `ConnectionStrings__DefaultConnection` to find the database. There is no on-disk DB; persistence is the sibling `db` compose service backed by the `pg-data` named volume.
 - Port 8080 inside the container, mapped however the host wants.
-- Both base images are pinned by digest (`FROM ...@sha256:...`, with the tag they were resolved from in the comment above each `FROM`), so a rebuild of a given commit produces the same image. Bump them deliberately with `docker buildx imagetools inspect mcr.microsoft.com/dotnet/aspnet:10.0`.
+- Both base images are pinned by digest (`FROM ...@sha256:...`, with the tag they were resolved from in the comment above each `FROM`), so a rebuild of a given commit produces the same image. Bump them deliberately with `docker buildx imagetools inspect mcr.microsoft.com/dotnet/aspnet:11.0`.
 - **The app runs as the non-root `app` user** shipped by the `mcr.microsoft.com/dotnet/aspnet` images. This container clones customer repositories, provisions the AL compiler from NuGet and runs it over that source, and holds the database credentials in its environment, so it does not run as uid 0. The Dockerfile creates and `chown`s the three volume mount points (`/var/lib/aldevtoolbox/{dp-keys,backups,altool}`) before the `USER` line so Docker seeds freshly created named volumes with the right ownership. The compose service additionally drops all Linux capabilities and sets `no-new-privileges`. `read_only: true` is *not* set: the build pipeline stages repository clones and multi-GB `.app` / DVD downloads under `/tmp`, and a tmpfs there would charge all of that to RAM. Existing installs whose volumes were created by the old root image need a one-off `chown` — see *Upgrades* below.
 
 ## docker-compose example
@@ -73,6 +73,8 @@ Standard:
 1. Build new image.
 2. Stop container.
 3. Start new container against the same volume.
+
+Open pages ride through it. When the app is told to stop it asks every open interactive page to pause (`CircuitShutdownPause`, up to five seconds, inside Docker's ten-second stop grace). A paused page shows "AL Workbench is restarting" and, for about two minutes, keeps trying to resume once `/readyz` answers again. The page then picks up on the new container at the same address without a full reload; its components start fresh, so anything typed and not saved is lost, as it would be with a reload. Resuming needs the Data Protection key ring that paused the page, so it depends on `app-keys` surviving the upgrade like everything else does. A page that could not pause in time, or did not come back within the two minutes, falls back to the reconnect dialog or the Resume button, as before (#1763).
 
 ### Upgrading an install that ran as root (one-off)
 

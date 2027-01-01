@@ -83,7 +83,7 @@ public sealed record GatewayCommandProgress(
 }
 
 /// <summary>What one sweep of one organisation did.</summary>
-public sealed record GatewayCommandSweepResult(int Expired, int FailedRekeyed, int FailedSilent, int TokensRemoved);
+public sealed record GatewayCommandSweepResult(int Expired, int FailedRekeyed, int FailedSilent, int TokensRemoved, int FailedRevoked = 0);
 
 /// <summary>
 /// The on-premises gateway command queue: queueing a command, handing it to its
@@ -307,18 +307,65 @@ public sealed class GatewayCommandService
                 ProjectBuildArtifactId = file.ArtifactId,
             });
         }
+        // A command that stops, starts or restarts tiers is queued under the gateway's
+        // tier-action lock, the one a restart, stop or start decides under, so the two
+        // cannot both pass while neither sees the other (#1846). Without a caller's
+        // transaction the lock needs one of its own to last until the row is saved.
+        var touchesTiers = TierVerbs.Contains(request.Verb);
+        var callersTransaction = _db.Database.CurrentTransaction is not null;
+        await using var ownTransaction = touchesTiers && !callersTransaction
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null;
+        if (touchesTiers) await LockTierActionsAsync(_db, request.GatewayId, ct);
+
         _db.GatewayCommands.Add(command);
-        await _db.SaveChangesAsync(ct);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            if (ownTransaction is not null) await ownTransaction.CommitAsync(ct);
+        }
+        catch when (ownTransaction is not null)
+        {
+            // Rolled back with the transaction, so the tracked row must not look saved to
+            // the next call on this (circuit-long) context.
+            _db.Entry(command).State = EntityState.Detached;
+            foreach (var file in command.Files) _db.Entry(file).State = EntityState.Detached;
+            throw;
+        }
 
         // Inside the caller's transaction (a deployment recording the command it queued,
         // #1367) the row is not visible to the gateway until the caller commits, so waking
         // it now would only send it back to sleep: the caller wakes it after the commit.
-        if (_db.Database.CurrentTransaction is null) _signal.Notify(request.GatewayId);
+        if (!callersTransaction) _signal.Notify(request.GatewayId);
         _logger.LogInformation(
             "Queued gateway command {CommandId} ({Verb}) for gateway {GatewayId} with {FileCount} file(s), due {DueAt}, expires {ExpiresAt}.",
             command.Id, GatewayVerbs.ToWire(request.Verb), request.GatewayId, files.Count, due, expires);
         return command.Id;
     }
+
+    /// <summary>The verbs that stop, start or restart tiers, and so overlap with one another.</summary>
+    internal static readonly GatewayVerb[] TierVerbs =
+    [
+        GatewayVerb.PublishInstall, GatewayVerb.ImportLicence, GatewayVerb.RestartGroup,
+        GatewayVerb.RestartInstance, GatewayVerb.StopInstance, GatewayVerb.StartInstance,
+        GatewayVerb.ChangeServerSetting,
+    ];
+
+    /// <summary>
+    /// The first key of the transaction lock that lets one request at a time per gateway
+    /// decide whether something else is already working on its tiers ("STAC").
+    /// </summary>
+    private const int TierActionLockClass = 0x53_54_41_43;
+
+    /// <summary>
+    /// Takes the gateway's tier-action lock for the rest of the transaction: sending and
+    /// booking a tier action decide under it, and every command in <see cref="TierVerbs"/>
+    /// is queued under it, so two people at once end with one restart or one booking, and
+    /// a restart never misses a deployment queued in the same moment. Keyed on the id of
+    /// a gateway already read through the query filter; reads and writes no rows.
+    /// </summary>
+    internal static Task LockTierActionsAsync(AppDbContext db, int gatewayId, CancellationToken ct) =>
+        db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({TierActionLockClass}, {gatewayId})", ct);
 
     /// <summary>
     /// Wakes <paramref name="gatewayId"/>'s long poll, for a caller that queued a command
@@ -790,6 +837,19 @@ public sealed class GatewayCommandService
         RequireOrganizationId();
         var now = Now;
 
+        // A command queued in the moment between a revoke's save and its own pass over the
+        // open commands is not failed by that pass (#1846). Nothing can collect it, so it
+        // fails here as revoked, before the expiry below could call the gateway offline.
+        var revoked = await _db.GatewayCommands
+            .Where(c => (c.Status == GatewayCommandStatus.Queued
+                         || c.Status == GatewayCommandStatus.Claimed
+                         || c.Status == GatewayCommandStatus.Running)
+                        && c.Gateway!.RevokedAt != null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(c => c.Status, GatewayCommandStatus.Failed)
+                .SetProperty(c => c.FinishedAt, now)
+                .SetProperty(c => c.FailureMessage, RevokedMessage), ct);
+
         var expired = await _db.GatewayCommands
             .Where(c => c.Status == GatewayCommandStatus.Queued && c.ExpiresAt <= now)
             .ExecuteUpdateAsync(s => s
@@ -849,12 +909,12 @@ public sealed class GatewayCommandService
             .Where(t => t.ExpiresAt < now)
             .ExecuteDeleteAsync(ct);
 
-        if (expired + rekeyed + gatewaySilent + commandSilent > 0)
+        if (expired + rekeyed + gatewaySilent + commandSilent + revoked > 0)
         {
             _logger.LogWarning(
-                "Gateway command sweep for organisation {OrganizationId}: {Expired} expired uncollected, {Rekeyed} failed after a gateway was re-keyed, {Silent} failed after the gateway went quiet.",
-                _orgContext.CurrentOrganizationId, expired, rekeyed, gatewaySilent + commandSilent);
+                "Gateway command sweep for organisation {OrganizationId}: {Expired} expired uncollected, {Rekeyed} failed after a gateway was re-keyed, {Silent} failed after the gateway went quiet, {Revoked} failed on a revoked gateway.",
+                _orgContext.CurrentOrganizationId, expired, rekeyed, gatewaySilent + commandSilent, revoked);
         }
-        return new GatewayCommandSweepResult(expired, rekeyed, gatewaySilent + commandSilent, tokens);
+        return new GatewayCommandSweepResult(expired, rekeyed, gatewaySilent + commandSilent, tokens, revoked);
     }
 }
