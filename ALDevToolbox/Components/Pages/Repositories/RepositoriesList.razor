@@ -731,6 +731,19 @@
     /// <summary>Reads the rows again, as the page's own load does, in a scope of its own.</summary>
     private async Task RefreshRowsAsync(int version, CancellationToken token)
     {
+        if (_loadFailed)
+        {
+            // The first load failed part-way, so whether the GitHub actions show was never
+            // worked out: load the page again in full, as Try again would.
+            await InvokeAsync(async () =>
+            {
+                if (version != _loadVersion || _busy || !_loadFailed) return;
+                await LoadAsync();
+                StateHasChanged();
+            });
+            return;
+        }
+
         List<RepositoryListRow> rows;
         Dictionary<int, BuildProgress> progress;
         List<ProjectArtifactsRow> shared;
@@ -761,7 +774,6 @@
             _shared = shared;
             _sharedIds = shared.Select(p => p.Id).ToHashSet();
             _filesChanged = filesChanged;
-            _loadFailed = false;
             StateHasChanged();
         });
     }
@@ -1362,6 +1374,10 @@
             targets.Count == 1 ? "Open pull request" : $"Open {targets.Count} pull requests", "btn--primary", "git-pull-request");
         _templateBulkCount = 1;
         if (!opened) return;
+        // The list refreshes while the dialog is open: leave out a repository that has
+        // left it meanwhile.
+        targets = SelectedRows();
+        if (targets.Count == 0) return;
 
         var key = _templateDraft;
         var name = _templateChoices.FirstOrDefault(c => c.Key == key)?.Name ?? key;
