@@ -11,6 +11,7 @@
 @inject PublicOrigin Origin
 @inject NavigationManager Nav
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject TimeProvider Clock
 @inject ILogger<AdminAdministrationGateways> Log
 
@@ -377,6 +378,8 @@
     // neither setup nor install puts the program folder on PATH.
     private string RegisterCommand => $"\"C:\\Program Files\\AL Workbench Gateway\\ALWorkbench.Gateway.exe\" register --url {WorkbenchUrl} --code {_issued?.Code}";
 
+    protected override void OnInitialized() => _identity = AmbientOrganizationScope.Capture(OrgContext);
+
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
     private async Task LoadAsync() => _gateways = await Gateways.ListAsync();
@@ -470,8 +473,14 @@
         _keysWhenIssued = (_gateways ?? []).ToDictionary(g => g.Id, g => g.KeyRegisteredAt);
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        _ = WatchAsync(_poll, _issued!.ExpiresAt, _issuedForId, _pollCts.Token);
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
+        {
+            _ = WatchAsync(_poll, _issued!.ExpiresAt, _issuedForId, _pollCts.Token);
+        }
     }
+
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
 
     private async Task WatchAsync(PeriodicTimer timer, DateTime expiresAt, int? rotatingId, CancellationToken token)
     {

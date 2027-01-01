@@ -10,6 +10,7 @@
 @inject NavigationManager Nav
 @inject ILogger<PipelineEdit> Log
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject ALDevToolbox.Services.Organizations.DisplayTimeZone Zone
 @using Microsoft.Extensions.DependencyInjection
 @using ALDevToolbox.Services.ObjectExplorer.Delivery
@@ -440,6 +441,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         await Zone.EnsureLoadedAsync();
         if (PipelineId is { } id)
         {
@@ -665,13 +667,19 @@
         }
     }
 
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
+
     private void StartPoll()
     {
         // A load that comes back after the page has gone must not start a timer.
         if (_poll is not null || _calls.IsGone) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        _ = _calls.Track(PollLoopAsync(_poll, _projectId, _pollCts.Token));
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
+        {
+            _ = _calls.Track(PollLoopAsync(_poll, _projectId, _pollCts.Token));
+        }
     }
 
     private async Task PollLoopAsync(PeriodicTimer timer, int projectId, CancellationToken token)

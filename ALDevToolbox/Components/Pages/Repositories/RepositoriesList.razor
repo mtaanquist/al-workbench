@@ -3,6 +3,7 @@
 @rendermode InteractiveServer
 @implements IAsyncDisposable
 @inject IServiceScopeFactory Scopes
+@inject IOrganizationContext OrgContext
 @inject ILogger<RepositoriesList> Logger
 @inject TimeProvider Clock
 @using ALDevToolbox.Components.Pages.Projects
@@ -613,6 +614,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         var user = AuthState is null ? null : (await AuthState).User;
         _canRename = user is not null
             && (user.IsInRole(HttpOrganizationContext.AdminRole) || user.IsInRole(HttpOrganizationContext.EditorRole)
@@ -663,6 +665,9 @@
 
     private PeriodicTimer? _poll;
     private CancellationTokenSource? _pollCts;
+
+    /// <summary>Who opened the page, put back for the ticks (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
     private readonly PageCalls _calls = new();
 
     /// <summary>Counts the page's loads, so a tick read before one of them is thrown away.</summary>
@@ -689,6 +694,8 @@
 
     private async Task PollLoopAsync(PeriodicTimer timer, CancellationToken token)
     {
+        // The ticks can outlive the connection the page was opened on.
+        using var identity = AmbientOrganizationScope.EnterIfAny(_identity);
         var ticks = 0;
         var seenVersion = _loadVersion;
         try

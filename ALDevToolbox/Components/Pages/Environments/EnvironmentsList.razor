@@ -7,6 +7,7 @@
 @inject ILogger<EnvironmentsList> Log
 @inject ALDevToolbox.Services.Organizations.DisplayTimeZone Zone
 @inject IServiceScopeFactory ScopeFactory
+@inject IOrganizationContext OrgContext
 @inject TimeProvider Clock
 @using ALDevToolbox.Components.Shared
 @using ALDevToolbox.Domain.ValueObjects
@@ -606,6 +607,8 @@
 
     // Tracked, like the click's refresh below: both read with the page's token, and a
     // cancelled query still unwinding has to be waited for on the way out.
+    protected override void OnInitialized() => _identity = AmbientOrganizationScope.Capture(OrgContext);
+
     protected override Task OnInitializedAsync() => _calls.Track(LoadAsync());
 
     /// <summary>Counts the listings started, so an earlier one finishing late doesn't overwrite a later one.</summary>
@@ -749,6 +752,9 @@
     /// <summary>Whether the re-read timer is running, for the tests of leaving the page.</summary>
     internal bool IsPolling => _poll is not null;
 
+    /// <summary>Who opened the page, put back for its timers (<see cref="AmbientOrganizationScope.Capture"/>).</summary>
+    private AmbientOrganizationScope.OrganizationIdentity? _identity;
+
     /// <summary>Internal so the tests of leaving the page can start it late; the page calls it after a refresh request.</summary>
     internal void StartPolling()
     {
@@ -756,7 +762,10 @@
         if (_calls.IsGone) return;
         _poll?.Dispose();
         _pollUntilUtc = Clock.GetUtcNow().UtcDateTime.Add(PollFor);
-        _poll = Clock.CreateTimer(_ => _ = _calls.Track(PollTickAsync()), null, PollEvery, PollEvery);
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
+        {
+            _poll = Clock.CreateTimer(_ => _ = _calls.Track(PollTickAsync()), null, PollEvery, PollEvery);
+        }
     }
 
     /// <summary>One re-read. Internal so a test can drive it without waiting on the timer.</summary>
@@ -853,6 +862,7 @@
         _autoTimer?.Dispose();
         _autoRefresh = true;
         _autoUntilUtc = Clock.GetUtcNow().UtcDateTime.Add(AutoRefreshFor);
+        using var identity = AmbientOrganizationScope.EnterIfAny(_identity);
         _autoTimer = Clock.CreateTimer(
             _ => _ = _calls.Track(InvokeAsync(async () =>
             {

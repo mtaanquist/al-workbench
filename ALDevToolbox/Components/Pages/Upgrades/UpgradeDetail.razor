@@ -641,7 +641,8 @@
         _watch = new UpdateWatch(Connection, Log, InvokeAsync,
             paused: () => _working || Running || DialogOpen || _denied,
             find: FindRow, replace: ReplaceRow, afterTick: AfterWatchTickAsync,
-            restartHint: "Reload the page to start again.", gate: _gate);
+            restartHint: "Reload the page to start again.", gate: _gate,
+            identity: AmbientOrganizationScope.Capture(Org));
         _people = await CustomerInfo.ListAssignableUsersAsync();
         await LoadAsync();
         _loading = false;
