@@ -93,7 +93,7 @@ public sealed class ReleasesBrowserViewTests : IDisposable
         cut.WaitForAssertion(() =>
         {
             var row = cut.Find("table.oe-solutions tbody tr");
-            row.TextContent.Should().Contain("CRONUS Denmark").And.Contain("main");
+            row.TextContent.Should().Contain("CRONUS Denmark").And.Contain("28.1");
             cut.Markup.Should().NotContain("Continia Banking");
         });
     }
@@ -153,9 +153,10 @@ public sealed class ReleasesBrowserViewTests : IDisposable
     }
 
     [Fact]
-    public async Task A_solution_is_named_once_however_many_pipelines_it_has()
+    public async Task A_row_links_to_its_solution_and_names_the_pipeline_only_when_there_are_several()
     {
         await SeedPipelineBuildAsync("CRONUS Denmark", "staging", "main");
+        await SeedPipelineBuildAsync("CRONUS Sweden", "Default branch");
 
         var cut = _ctx.Render<ReleasesBrowserView>();
         cut.WaitForAssertion(() => cut.FindAll(".pill-tab").Should().NotBeEmpty());
@@ -164,12 +165,33 @@ public sealed class ReleasesBrowserViewTests : IDisposable
         cut.WaitForAssertion(() =>
         {
             var rows = cut.FindAll("table.oe-solutions tbody tr");
-            rows.Should().HaveCount(2);
-            rows[0].QuerySelector("a")!.TextContent.Should().Be("main");
-            rows[0].QuerySelector("strong")!.TextContent.Should().Be("CRONUS Denmark");
-            rows[1].QuerySelector("a")!.TextContent.Should().Be("staging");
-            rows[1].QuerySelector("strong").Should().BeNull("the name is shown once per solution");
+            rows.Should().HaveCount(3);
+            rows[0].QuerySelector("a.oe-solutions__name")!.GetAttribute("href").Should().StartWith("/solutions/");
+            rows[0].TextContent.Should().Contain("main");
+            rows[1].TextContent.Should().Contain("staging");
+            rows[2].TextContent.Should().Contain("CRONUS Sweden").And.NotContain("Default branch",
+                "a solution with one listed pipeline needs no pipeline name");
+            rows[2].QuerySelector("a.oe-solutions__link")!.GetAttribute("href").Should().StartWith("/object-explorer/release/");
+            cut.FindAll("table.oe-solutions strong").Should().BeEmpty("the solution name is not bold");
         });
+    }
+
+    [Fact]
+    public async Task Shared_extensions_have_their_own_tab_after_Solutions()
+    {
+        await SeedAsync("Continia Banking 28.6.0.0", files: 4, dedupKey: null);
+        await SeedPipelineBuildAsync("CRONUS Denmark", "main");
+        await SeedPipelineBuildAsync("Markdown Editor", ProjectKind.SharedExtension, "main");
+
+        var cut = _ctx.Render<ReleasesBrowserView>();
+        cut.WaitForAssertion(() => cut.FindAll(".pill-tab").Select(t => t.QuerySelector("span")!.TextContent)
+            .Should().StartWith(new[] { "Microsoft", "Solutions", "Shared extensions", "Third-party" }));
+
+        cut.FindAll(".pill-tab").First(t => t.TextContent.Contains("Solutions")).Click();
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("CRONUS Denmark").And.NotContain("Markdown Editor"));
+
+        cut.FindAll(".pill-tab").First(t => t.TextContent.Contains("Shared extensions")).Click();
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Markdown Editor").And.NotContain("CRONUS Denmark"));
     }
 
     [Fact]
@@ -184,13 +206,17 @@ public sealed class ReleasesBrowserViewTests : IDisposable
             .Should().Equal("Microsoft", "Third-party");
     }
 
-    private async Task SeedPipelineBuildAsync(string solution, params string[] pipelineNames)
+    private Task SeedPipelineBuildAsync(string solution, params string[] pipelineNames) =>
+        SeedPipelineBuildAsync(solution, ProjectKind.Customer, pipelineNames);
+
+    private async Task SeedPipelineBuildAsync(string solution, ProjectKind kind, params string[] pipelineNames)
     {
         await using var db = _db.NewContext();
         var project = new OeProject
         {
             OrganizationId = TestDb.DefaultOrgId,
             Name = solution,
+            Kind = kind,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
         };
