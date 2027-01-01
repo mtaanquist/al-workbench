@@ -99,3 +99,31 @@
 .repos__build--running:hover {
     text-decoration: none;
 }
+
+.repos__pulls {
+    border: 0;
+    margin: 0 0 var(--space-3);
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+    max-height: 50vh;
+    overflow-y: auto;
+}
+
+.repos__pull {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+}
+
+.repos__pulls legend { margin-bottom: var(--space-1); }
+
+.repos__pull input { margin-top: 3px; }
+
+.repos__pull-text { display: grid; gap: 2px; min-width: 0; }
+
+.repos__pull-title { font-weight: 600; overflow-wrap: anywhere; }
+
+.repos__pull-sub { color: var(--ink-3); font-size: var(--text-xs); }

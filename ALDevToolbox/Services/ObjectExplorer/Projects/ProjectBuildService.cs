@@ -1271,17 +1271,41 @@ public sealed class ProjectBuildService
 
     /// <summary>
     /// Flips the build that produced <paramref name="releaseId"/> to <c>ready</c>,
-    /// stamping its BC version and finish time. No-op when the release has no
-    /// <see cref="OeProjectBuild"/> (legacy / synthetic). Mirrors the Release flip.
+    /// stamping its BC version and finish time. Mirrors the Release flip. Answers false,
+    /// and changes nothing, when the release has no <see cref="OeProjectBuild"/> (legacy
+    /// / synthetic) or the build is no longer queued or building: something else closed
+    /// it meanwhile (the sweep that gives up on stuck pull-request builds, see
+    /// <c>GitHubWebhookRecoveryScheduler</c>), and that answer stands.
     /// </summary>
-    public async Task MarkBuildReadyAsync(int releaseId, string? bcVersion, CancellationToken ct = default)
+    public async Task<bool> MarkBuildReadyAsync(int releaseId, string? bcVersion, CancellationToken ct = default)
     {
-        var build = await _db.OeProjectBuilds.FirstOrDefaultAsync(b => b.ReleaseId == releaseId, ct);
-        if (build is null) return;
-        build.Status = ProjectBuildStatus.Ready;
-        build.BcVersion = bcVersion ?? build.BcVersion;
-        build.FinishedAt = _clock.GetUtcNow().UtcDateTime;
-        await _db.SaveChangesAsync(ct);
+        var now = _clock.GetUtcNow().UtcDateTime;
+        return await FinishOpenBuildAsync(releaseId, ct, set => set
+            .SetProperty(b => b.Status, ProjectBuildStatus.Ready)
+            .SetProperty(b => b.BcVersion, b => bcVersion ?? b.BcVersion)
+            .SetProperty(b => b.FinishedAt, now));
+    }
+
+    /// <summary>
+    /// Writes a build's finish in one conditional statement, so a build two writers
+    /// finish at once (the run and the stuck-build sweep) ends as whichever got there
+    /// first rather than as the last one to save. A tracked copy of the row is reloaded
+    /// so later reads in this scope see the finish.
+    /// </summary>
+    private async Task<bool> FinishOpenBuildAsync(
+        int releaseId,
+        CancellationToken ct,
+        Action<Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<OeProjectBuild>> set)
+    {
+        var changed = await _db.OeProjectBuilds
+            .Where(b => b.ReleaseId == releaseId
+                        && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
+            .ExecuteUpdateAsync(set, ct);
+        foreach (var tracked in _db.ChangeTracker.Entries<OeProjectBuild>().Where(e => e.Entity.ReleaseId == releaseId).ToList())
+        {
+            await tracked.ReloadAsync(ct);
+        }
+        return changed > 0;
     }
 
     /// <summary>
@@ -1417,17 +1441,43 @@ public sealed class ProjectBuildService
 
     /// <summary>
     /// Flips the build that produced <paramref name="releaseId"/> to <c>failed</c>
-    /// with <paramref name="message"/> and a finish time. No-op when the release
-    /// has no <see cref="OeProjectBuild"/>.
+    /// with <paramref name="message"/> and a finish time. Like
+    /// <see cref="MarkBuildReadyAsync"/>, answers false and changes nothing when there
+    /// is no such build or it is already finished.
     /// </summary>
-    public async Task MarkBuildFailedAsync(int releaseId, string message, CancellationToken ct = default)
+    public async Task<bool> MarkBuildFailedAsync(int releaseId, string message, CancellationToken ct = default)
     {
-        var build = await _db.OeProjectBuilds.FirstOrDefaultAsync(b => b.ReleaseId == releaseId, ct);
-        if (build is null) return;
-        build.Status = ProjectBuildStatus.Failed;
-        build.FailureMessage = Truncate(message, 2000);
-        build.FinishedAt = _clock.GetUtcNow().UtcDateTime;
-        await _db.SaveChangesAsync(ct);
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var truncated = Truncate(message, 2000);
+        return await FinishOpenBuildAsync(releaseId, ct, set => set
+            .SetProperty(b => b.Status, ProjectBuildStatus.Failed)
+            .SetProperty(b => b.FailureMessage, truncated)
+            .SetProperty(b => b.FinishedAt, now));
+    }
+
+    /// <summary>
+    /// Where pull-request build <paramref name="releaseId"/> stands before a worker runs
+    /// it, or after its run was stopped: whether something else already closed it (the
+    /// restart clean-up, or the sweep that stops builds running far past their time, see
+    /// <c>GitHubWebhookRecoveryScheduler</c>), and whether a newer build of the same
+    /// commit was asked for since (a Re-run on GitHub, or "Build again"). Null when
+    /// there is no such build.
+    /// </summary>
+    public async Task<PullRequestBuildStanding?> GetPullRequestBuildStandingAsync(int releaseId, CancellationToken ct = default)
+    {
+        var build = await _db.OeProjectBuilds.AsNoTracking()
+            .Where(b => b.ReleaseId == releaseId)
+            .Select(b => new { b.Id, b.ProjectId, b.Status, b.PullRequestNumber, b.HeadSha, b.CheckRunId, b.FailureMessage })
+            .FirstOrDefaultAsync(ct);
+        if (build is null) return null;
+        var closed = build.Status is not (ProjectBuildStatus.Queued or ProjectBuildStatus.Building);
+        var replaced = !closed && await _db.OeProjectBuilds.AsNoTracking()
+            .AnyAsync(b => b.Id > build.Id
+                           && b.ProjectId == build.ProjectId
+                           && b.Trigger == ProjectBuildTrigger.PullRequest
+                           && b.PullRequestNumber == build.PullRequestNumber
+                           && b.HeadSha == build.HeadSha, ct);
+        return new PullRequestBuildStanding(closed, replaced, build.CheckRunId, build.FailureMessage);
     }
 
     // ── ProjectBuild provenance (repo commit set + changelog) ───────────────
@@ -3568,3 +3618,9 @@ public sealed record ProjectBuildOutcome(
 
 /// <summary>One parsed changelog commit (short hash, author, committer date, subject).</summary>
 public sealed record ChangelogEntry(string ShortHash, string Author, DateTime? CommittedAt, string Subject, string? AuthorEmail = null);
+
+/// <summary>What <see cref="ProjectBuildService.GetPullRequestBuildStandingAsync"/> found.</summary>
+/// <param name="Closed">Something else already finished the build and answered its check run.</param>
+/// <param name="Replaced">A newer build of the same pull request and commit exists, which owns the pull request's check now.</param>
+/// <param name="FailureMessage">What the build says, when it failed.</param>
+public sealed record PullRequestBuildStanding(bool Closed, bool Replaced, long? CheckRunId, string? FailureMessage);

@@ -388,6 +388,12 @@
                                         <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
                                                 @onclick="() => ChangeTemplateAsync(row)">Change template</button>
                                     }
+                                    @if (_canUseGitHub && row.FullName is not null && row.Files?.OpenPullRequestCount is not 0
+                                         && _rebuildable.Contains(row.RepositoryId))
+                                    {
+                                        <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
+                                                @onclick="() => RebuildAsync(row)">Build a pull request again</button>
+                                    }
                                     @if (_canRename && _canUseGitHub && row.FullName is not null)
                                     {
                                         <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
@@ -493,6 +499,34 @@
     </div>
 </ConfirmDialog>
 
+@* For a pull request whose check never finished on GitHub, so nobody has to push an
+   empty commit or merge past a required check to get it built. *@
+<ConfirmDialog @ref="_rebuildDialog" Title="Build a pull request again" ConfirmLabel="Build again"
+               ConfirmButtonClass="btn--primary" ConfirmIcon="refresh-cw" HeadIcon="git-pull-request" Wide="true"
+               ConfirmDisabled="@(_rebuildPick is null)">
+    <fieldset class="repos__pulls">
+        <legend class="field__label">Pull request</legend>
+        @foreach (var pull in _rebuildChoices)
+        {
+            <label class="repos__pull">
+                <input type="radio" name="rebuild-pull" checked="@(_rebuildPick == pull.Number)"
+                       @onchange="() => _rebuildPick = pull.Number" />
+                <span class="repos__pull-text">
+                    <span class="repos__pull-title">#@pull.Number @pull.Title</span>
+                    <span class="repos__pull-sub">
+                        @if (pull.AuthorLogin.Length > 0)
+                        {
+                            <text>@pull.AuthorLogin - </text>
+                        }
+                        @RebuildStatus(pull)
+                    </span>
+                </span>
+            </label>
+        }
+    </fieldset>
+    <p class="field__hint">Stops any build of it that is still running and builds its newest commit. The AL Workbench / Build check on GitHub updates when it finishes.</p>
+</ConfirmDialog>
+
 @code {
     [CascadingParameter] private Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState>? AuthState { get; set; }
 
@@ -504,6 +538,8 @@
     private string _renameFrom = string.Empty;
     private bool _loadFailed;
     private bool _canUseGitHub;
+    /// <summary>Rows on solutions the user manages, which may offer "Build a pull request again".</summary>
+    private HashSet<int> _rebuildable = [];
     private bool _filesChanged;
     private GitHubRepositoryReadiness? _readiness;
     private bool _busy;
@@ -640,6 +676,10 @@
             _sharedIds = _shared.Select(p => p.Id).ToHashSet();
             _filesChanged = await list.WorkspaceFilesChangedSinceCheckAsync();
             _canUseGitHub = await CanUseGitHubAsync(services);
+            _rebuildable = _canUseGitHub
+                ? await services.GetRequiredService<PullRequestRebuildService>()
+                    .RebuildableRepositoryIdsAsync(_rows.Select(r => r.RepositoryId).ToList())
+                : [];
         }
         catch (Exception ex)
         {
@@ -1503,6 +1543,97 @@
         }
         await ReloadKeepingResultsAsync();
     }
+
+    // Build a pull request again: the dialog, the open pull requests it offers, and the pick.
+    private ConfirmDialog? _rebuildDialog;
+    private List<RebuildablePullRequest> _rebuildChoices = new();
+    private int? _rebuildPick;
+
+    private async Task RebuildAsync(RepositoryListRow row)
+    {
+        if (_rebuildDialog is null) return;
+        _busy = true;
+        _error = null;
+        _results[row.RepositoryId] = new RowResult("Reading the open pull requests...", null, IsProblem: false);
+        StateHasChanged();
+        try
+        {
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                _rebuildChoices = await scope.ServiceProvider.GetRequiredService<PullRequestRebuildService>().ListOpenAsync(row.RepositoryId);
+            }
+            _results.Remove(row.RepositoryId);
+            if (_rebuildChoices.Count == 0)
+            {
+                _results[row.RepositoryId] = new RowResult("This repository has no open pull requests.", null, IsProblem: false);
+                return;
+            }
+            // The one most likely stuck is picked to start with: a build still waiting or running.
+            _rebuildPick = _rebuildChoices.Count == 1
+                ? _rebuildChoices[0].Number
+                : _rebuildChoices.FirstOrDefault(p => p.LastBuild?.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)?.Number;
+            _busy = false;
+            if (!await _rebuildDialog.OpenAsync($"Build a pull request of {ShortName(row)} again", string.Empty, "Build again", "btn--primary", "refresh-cw")) return;
+            if (_rebuildPick is not int number) return;
+
+            _busy = true;
+            StateHasChanged();
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                await scope.ServiceProvider.GetRequiredService<PullRequestRebuildService>().RebuildAsync(row.RepositoryId, number);
+            }
+            _results[row.RepositoryId] = new RowResult(
+                $"Pull request #{number} is building again. The AL Workbench / Build check on GitHub updates when it finishes.", null, IsProblem: false);
+        }
+        catch (PlanValidationException ex)
+        {
+            _results[row.RepositoryId] = new RowResult(ex.Errors.Values.First(), null, IsProblem: true);
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            _results[row.RepositoryId] = new RowResult(
+                "Not started: only people who manage this solution can build it.", null, IsProblem: true);
+        }
+        catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not build a pull request of {Repository} again.", row.FullName);
+            _results[row.RepositoryId] = new RowResult("Could not reach GitHub just now. Try again in a moment.", null, IsProblem: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogError(ex, "Building a pull request of {Repository} again failed.", row.FullName);
+            _results[row.RepositoryId] = new RowResult("Something went wrong, so nothing was started. Try again in a moment.", null, IsProblem: true);
+        }
+        finally
+        {
+            _busy = false;
+        }
+        await ReloadKeepingResultsAsync();
+    }
+
+    /// <summary>How the pull request's newest build here went, as the dialog says it.</summary>
+    private static RenderFragment RebuildStatus(RebuildablePullRequest pull) => __builder =>
+    {
+        var earlier = pull.LastBuild is { IsCurrentCommit: false } ? ", on an older commit" : string.Empty;
+        switch (pull.LastBuild)
+        {
+            case null:
+                <text>not built yet</text>
+                break;
+            case { Status: ProjectBuildStatus.Queued } b:
+                <text>waiting to build, asked for <Timestamp Value="@b.StartedAt" Relative="true" /></text>
+                break;
+            case { Status: ProjectBuildStatus.Building } b:
+                <text>still building, started <Timestamp Value="@(b.BuildingStartedAt ?? b.StartedAt)" Relative="true" /></text>
+                break;
+            case { Status: ProjectBuildStatus.Ready }:
+                <text>built@(earlier)</text>
+                break;
+            default:
+                <text>last build failed@(earlier)</text>
+                break;
+        }
+    };
 
     private async Task ReloadKeepingResultsAsync()
     {

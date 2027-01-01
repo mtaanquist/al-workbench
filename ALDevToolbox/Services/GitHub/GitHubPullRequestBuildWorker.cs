@@ -71,6 +71,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         GitHubPushJob push => $"{push.RepositoryFullName}:{push.Branch}@{push.HeadSha}",
         GitHubMergedPullRequestJob merged => $"{merged.RepositoryFullName}#{merged.Number} merged",
         GitHubClosedPullRequestJob closed => $"{closed.RepositoryFullName}#{closed.Number} closed",
+        GitHubRerunRequestJob rerun => $"{rerun.RepositoryFullName}@{rerun.HeadSha} re-run",
     };
 
     /// <summary>
@@ -136,6 +137,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         GitHubPullRequestJob pullRequest => BuildThenCountAsync(pullRequest, ct),
         GitHubPushJob or GitHubMergedPullRequestJob => RecordBranchActivityAsync(job, ct),
         GitHubClosedPullRequestJob closed => FollowClosedPullRequestAsync(closed, ct),
+        GitHubRerunRequestJob rerun => RebuildRequestedAsync(rerun, ct),
     };
 
     /// <summary>
@@ -167,7 +169,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
             GitHubMergedPullRequestJob merged => await activity.RecordMergedPullRequestAsync(merged, ct).ConfigureAwait(false),
             // RunDeliveryAsync sends an open pull request to the build, and a closed one
             // to the follow-up, never here.
-            GitHubPullRequestJob or GitHubClosedPullRequestJob => throw new System.Diagnostics.UnreachableException(
+            GitHubPullRequestJob or GitHubClosedPullRequestJob or GitHubRerunRequestJob => throw new System.Diagnostics.UnreachableException(
                 "Only a push or a merged pull request is recorded as branch activity."),
         };
         if (matched == 0)
@@ -203,6 +205,62 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         if (job is GitHubMergedPullRequestJob landed)
         {
             await RefreshRepositoryAfterCloseAsync(landed.RepositoryFullName, landed.Number, landed, scope, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Somebody pressed Re-run on one of the workbench's checks on GitHub. Each pull
+    /// request GitHub listed is read again and, when the commit the check was about is
+    /// still its head, built at once as if it had just been pushed, stopping any build
+    /// of it still running. A Re-run on an older commit builds nothing: the pull
+    /// request's newest commit has its own check. See
+    /// <see cref="PullRequestRebuildService"/>.
+    /// </summary>
+    private async Task RebuildRequestedAsync(GitHubRerunRequestJob rerun, CancellationToken ct)
+    {
+        await using var scope = _services.CreateAsyncScope();
+
+        // GitHub sends a Re-run only to the App whose check it is, but the check
+        // events of other apps reach this webhook too, so the owner is checked.
+        var app = await scope.ServiceProvider.GetRequiredService<Operations.SystemSettingsService>()
+            .ResolveGitHubAppAsync(ct).ConfigureAwait(false);
+        if (app is null || app.AppId != rerun.AppId)
+        {
+            _logger.LogDebug("Ignored a re-run request for {Job}: the check belongs to another GitHub App.", Describe(rerun));
+            return;
+        }
+
+        var rebuilds = scope.ServiceProvider.GetRequiredService<PullRequestRebuildService>();
+        foreach (var number in rerun.PullRequestNumbers)
+        {
+            PullRequestRebuildService.PullRequestRead read;
+            try
+            {
+                read = await rebuilds.ReadAsync(rerun.InstallationId, rerun.RepositoryFullName, number, rerun.DeliveryId, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException
+                                           or System.Text.Json.JsonException)
+            {
+                _logger.LogWarning(ex, "Could not read {Repository}#{Number} again for a re-run.", rerun.RepositoryFullName, number);
+                continue;
+            }
+            if (read.Job is not { } job)
+            {
+                _logger.LogInformation("Did not re-run {Repository}#{Number}: {Reason}", rerun.RepositoryFullName, number, read.Refusal);
+                continue;
+            }
+            if (!string.Equals(job.HeadSha, rerun.HeadSha, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogInformation(
+                    "Did not re-run {Repository}#{Number} at {HeadSha}: the pull request has moved on to {CurrentSha}, which has its own check.",
+                    rerun.RepositoryFullName, number, rerun.HeadSha, job.HeadSha);
+                continue;
+            }
+            if (!_queue.AnnounceRebuild(job.Key, job.HeadSha, job.UpdatedAt)) continue;
+
+            _logger.LogInformation("Building {Job} again: somebody pressed Re-run on GitHub.", Describe(job));
+            await BuildPullRequestAsync(job, ct).ConfigureAwait(false);
         }
     }
 
@@ -463,10 +521,17 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         }
 
         var checks = scope.ServiceProvider.GetRequiredService<GitHubCheckRunService>();
-        var toBuild = matches;
+        // Asked for one solution ("Build a pull request again"): only that one builds.
+        // matches stays whole, since the oldest solution's run carries the fixed name.
+        var mine = job.OnlyProjectId is int only ? matches.Where(m => m.ProjectId == only).ToList() : matches;
+        if (mine.Count == 0) return;
+        var toBuild = mine;
         if (await NotBuiltBecauseAsync(job, scope, ct).ConfigureAwait(false) is { } notBuilt)
         {
-            toBuild = await ReportNotBuiltAsync(job, matches, notBuilt, checks, ct).ConfigureAwait(false);
+            // Reported across every match, so the oldest solution keeps the fixed check
+            // name; those already said "Not built" when the pull request was opened.
+            toBuild = (await ReportNotBuiltAsync(job, matches, notBuilt, checks, ct).ConfigureAwait(false))
+                .Where(m => mine.Contains(m)).ToList();
             if (toBuild.Count == 0) return;
         }
         else if (job.IsRetarget)

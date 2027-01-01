@@ -926,6 +926,9 @@ public sealed class TestDb : IDisposable
         services.AddScoped<ALDevToolbox.Services.GitHub.PullRequestBuildPolicyService>();
         services.AddScoped<ALDevToolbox.Services.GitHub.PullRequestRuleService>();
         services.AddScoped<ALDevToolbox.Services.GitHub.ExtensionChangeDetector>();
+        // A test that drives the webhook worker registers its own queue first.
+        services.TryAddSingleton<ALDevToolbox.Services.GitHub.GitHubWebhookQueue>();
+        services.AddScoped<ALDevToolbox.Services.GitHub.PullRequestRebuildService>();
         // A push refreshes the modules copied from the pushed branch (#1415).
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped<FolderTreeHydrator>();

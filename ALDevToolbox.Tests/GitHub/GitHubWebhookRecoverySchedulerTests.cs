@@ -608,6 +608,61 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
         statuses[unknown].Should().Be(ProjectBuildStatus.Failed, "the build is closed even when its run is left open");
     }
 
+    [Fact]
+    public async Task A_pull_request_build_stuck_past_its_time_is_failed_and_its_check_run_closed()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync();
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson("ghs_installation"))
+            .On(new HttpMethod("PATCH"), $"/repos/{Repository}/check-runs/555", HttpStatusCode.OK, "{\"id\":555}")
+            .On(new HttpMethod("PATCH"), $"/repos/{Repository}/check-runs/556", HttpStatusCode.OK, "{\"id\":556}");
+        var (projectId, repositoryId) = await SeedProjectAsync();
+        await using var provider = BuildProvider(api);
+        var scheduler = NewScheduler(provider);
+        var now = DateTime.UtcNow;
+
+        var hung = await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building,
+            now - GitHubWebhookRecoveryScheduler.StuckWaitingAfter, 555,
+            buildingStartedAt: now - GitHubWebhookRecoveryScheduler.StuckBuildingAfter - TimeSpan.FromMinutes(1));
+        var lost = await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Queued,
+            now - GitHubWebhookRecoveryScheduler.StuckWaitingAfter - TimeSpan.FromMinutes(1), 556);
+        // Waited long but has only just started: its own time counts from when a worker took it.
+        var longWait = await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building,
+            now - TimeSpan.FromHours(10), null, buildingStartedAt: now - TimeSpan.FromMinutes(20));
+        var waiting = await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Queued,
+            now - TimeSpan.FromHours(4), null);
+        // A long manual build is not this sweep's business.
+        var manual = await SeedBuildAsync(projectId, null, ProjectBuildTrigger.Manual, ProjectBuildStatus.Building,
+            now - TimeSpan.FromHours(20), null, buildingStartedAt: now - TimeSpan.FromHours(20));
+
+        (await scheduler.CloseStuckPullRequestBuildsAsync(CancellationToken.None)).Should().Be(2);
+
+        await using var ctx = _db.NewContext();
+        var builds = await ctx.OeProjectBuilds.AsNoTracking().ToDictionaryAsync(b => b.Id, b => b);
+        builds[hung].Status.Should().Be(ProjectBuildStatus.Failed);
+        builds[hung].FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.StuckBuildingMessage);
+        builds[lost].Status.Should().Be(ProjectBuildStatus.Failed);
+        builds[lost].FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.StuckWaitingMessage);
+        builds[longWait].Status.Should().Be(ProjectBuildStatus.Building);
+        builds[waiting].Status.Should().Be(ProjectBuildStatus.Queued);
+        builds[manual].Status.Should().Be(ProjectBuildStatus.Building);
+
+        var titles = api.Bodies.Where(b => b.Call.StartsWith("PATCH"))
+            .ToDictionary(b => b.Call[(b.Call.LastIndexOf('/') + 1)..],
+                b => JsonDocument.Parse(b.Body).RootElement.GetProperty("output").GetProperty("title").GetString());
+        titles.Should().BeEquivalentTo(new Dictionary<string, string?>
+        {
+            ["555"] = "The build took too long",
+            ["556"] = "The build never started",
+        });
+        api.Bodies.Where(b => b.Call.StartsWith("PATCH"))
+            .Should().OnlyContain(b => b.Body.Contains("\"neutral\""), "nothing was learned about the code");
+
+        (await scheduler.CloseStuckPullRequestBuildsAsync(CancellationToken.None)).Should().Be(0, "a closed build is closed once");
+    }
+
     // ── Fixtures ─────────────────────────────────────────────────────────
 
     private GitHubWebhookRecoveryScheduler NewScheduler(IServiceProvider provider) =>
@@ -774,7 +829,8 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
     }
 
     private async Task<int> SeedBuildAsync(
-        int projectId, int? repositoryId, string trigger, string status, DateTime startedAt, long? checkRunId)
+        int projectId, int? repositoryId, string trigger, string status, DateTime startedAt, long? checkRunId,
+        DateTime? buildingStartedAt = null)
     {
         await using var ctx = _db.NewContext();
         var build = new OeProjectBuild
@@ -788,6 +844,7 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
             HeadRepositoryId = repositoryId,
             CheckRunId = checkRunId,
             StartedAt = startedAt,
+            BuildingStartedAt = buildingStartedAt,
         };
         ctx.OeProjectBuilds.Add(build);
         await ctx.SaveChangesAsync();

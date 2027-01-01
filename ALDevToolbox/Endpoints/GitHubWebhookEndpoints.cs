@@ -68,15 +68,6 @@ public static class GitHubWebhookEndpoints
     private static readonly HashSet<string> BuildableActions =
         new(StringComparer.OrdinalIgnoreCase) { "opened", "synchronize", "reopened" };
 
-    /// <summary>
-    /// The two values of GitHub's <c>author_association</c> that mean the author
-    /// is inside the organisation the repository belongs to. Everything else -
-    /// <c>COLLABORATOR</c>, <c>CONTRIBUTOR</c>, <c>NONE</c>, or the field being
-    /// absent - is somebody whose fork is not built.
-    /// </summary>
-    private static readonly HashSet<string> MemberAssociations =
-        new(StringComparer.OrdinalIgnoreCase) { "MEMBER", "OWNER" };
-
     public static IEndpointRouteBuilder MapGitHubWebhookEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost(WebhookPath, async (
@@ -225,6 +216,26 @@ public static class GitHubWebhookEndpoints
                 log.LogInformation(
                     "Queued a push to {Repository} ({Branch} at {HeadSha}, installation {InstallationId}, delivery {DeliveryId}).",
                     push.RepositoryFullName, push.Branch, push.HeadSha, push.InstallationId, deliveryId);
+                return Results.Text("Queued.", "text/plain", statusCode: 202);
+            }
+
+            // Somebody pressed Re-run on one of our checks on GitHub. Every other check
+            // event (another app's run created or completed, say) is answered and dropped.
+            if (string.Equals(eventName, "check_run", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(eventName, "check_suite", StringComparison.OrdinalIgnoreCase))
+            {
+                var rerun = TryReadRerunRequest(body, eventName, deliveryId, log);
+                if (rerun is null) return Results.NoContent();
+                if (!queue.TryEnqueue(rerun))
+                {
+                    log.LogWarning(
+                        "Refused a re-run request for {Repository} at {HeadSha}: the webhook queue is full.",
+                        rerun.RepositoryFullName, rerun.HeadSha);
+                    return Results.Text("Busy; press Re-run again in a moment.", "text/plain", statusCode: 503);
+                }
+                log.LogInformation(
+                    "Queued a re-run request for {Repository} at {HeadSha} (pull requests {Numbers}, delivery {DeliveryId}).",
+                    rerun.RepositoryFullName, rerun.HeadSha, string.Join(", ", rerun.PullRequestNumbers), deliveryId);
                 return Results.Text("Queued.", "text/plain", statusCode: 202);
             }
 
@@ -446,116 +457,11 @@ public static class GitHubWebhookEndpoints
                 return null;
             }
 
-            var fullName = Text(repository, "full_name");
-            var cloneUrl = Text(repository, "clone_url");
-            var number = pullRequest.TryGetProperty("number", out var n) && n.TryGetInt32(out var numberValue)
-                ? numberValue : 0;
-            var head = pullRequest.TryGetProperty("head", out var h) ? h : default;
-            var baseRef = pullRequest.TryGetProperty("base", out var b) ? Text(b, "ref") : null;
-            var headSha = head.ValueKind == JsonValueKind.Object ? Text(head, "sha") : null;
-            var headRef = head.ValueKind == JsonValueKind.Object ? Text(head, "ref") : null;
-
-            if (fullName is null || cloneUrl is null || headSha is null || headRef is null || number <= 0)
-            {
-                log.LogWarning("A pull_request delivery ({DeliveryId}) was missing fields the build needs.", deliveryId);
-                return null;
-            }
-
-            // A pull request whose head lives in another repository is a fork
-            // pull request. Building one blindly would clone and compile a
-            // stranger's code on the customer's own installation token, on a
-            // machine holding that organisation's symbols - anybody on GitHub can
-            // open such a pull request. So a fork is built only when GitHub says
-            // its author is a member or owner of the organisation *and* the fork
-            // is that person's own; the worker then asks GitHub the membership
-            // question again with the installation token before anything is
-            // cloned. See .design/github-integration-phase2.md (#627).
-            var headRepository = head.ValueKind == JsonValueKind.Object
-                && head.TryGetProperty("repo", out var repoElement)
-                    ? repoElement : default;
-            var headFullName = Text(headRepository, "full_name");
-            var headOwner = headRepository.ValueKind == JsonValueKind.Object
-                && headRepository.TryGetProperty("owner", out var ownerElement)
-                    ? Text(ownerElement, "login") : null;
-            var authorLogin = pullRequest.TryGetProperty("user", out var userElement)
-                ? Text(userElement, "login") : null;
-            var association = Text(pullRequest, "author_association");
-
-            var isMemberFork = false;
-            if (headFullName is null)
-            {
-                log.LogWarning(
-                    "A pull_request delivery ({DeliveryId}) named no head repository; not built.", deliveryId);
-                return null;
-            }
-
-            if (!string.Equals(headFullName, fullName, StringComparison.OrdinalIgnoreCase))
-            {
-                // GitHub's own verdict on who the author is to the repository.
-                // MEMBER and OWNER are the two that mean "inside the
-                // organisation"; CONTRIBUTOR, COLLABORATOR, FIRST_TIME_CONTRIBUTOR
-                // and NONE are not, and a missing field is read as NONE.
-                if (!MemberAssociations.Contains(association ?? string.Empty))
-                {
-                    log.LogInformation(
-                        "A pull request on {Repository} ({DeliveryId}) comes from a fork ({HeadRepository}) opened by somebody who is not a member of the organisation; not built.",
-                        fullName, deliveryId, headFullName);
-                    return null;
-                }
-
-                // The fork has to be the author's own. A fork's owner can hand
-                // push rights to anyone, so a member opening a pull request from
-                // a third party's fork is still somebody else's code arriving
-                // under a member's name.
-                if (authorLogin is null
-                    || headOwner is null
-                    || !string.Equals(headOwner, authorLogin, StringComparison.OrdinalIgnoreCase))
-                {
-                    log.LogInformation(
-                        "A pull request on {Repository} ({DeliveryId}) comes from a fork owned by {ForkOwner}, not by its author {Author}; not built.",
-                        fullName, deliveryId, headOwner ?? "unknown", authorLogin ?? "unknown");
-                    return null;
-                }
-
-                isMemberFork = true;
-                log.LogInformation(
-                    "A pull request on {Repository} ({DeliveryId}) comes from the author's own fork and GitHub reports {Author} as a member of the organisation; the build worker confirms that with GitHub before cloning.",
-                    fullName, deliveryId, authorLogin);
-            }
-
-            // The SHA and the branch name go on a git command line, so they are
-            // checked against what git can name before they get there rather than
-            // trusted because GitHub sent them.
-            if (!HeadShaRegex.IsMatch(headSha) || !IsSafeRef(headRef))
-            {
-                log.LogWarning(
-                    "A pull_request delivery ({DeliveryId}) named a commit or branch git could not be asked for.",
-                    deliveryId);
-                return null;
-            }
-
-            return new GitHubPullRequestJob(
-                InstallationId: installationIdValue,
-                RepositoryFullName: fullName,
-                CloneUrl: cloneUrl,
-                PullRequestNumber: number,
-                HeadSha: headSha,
-                HeadRef: headRef,
-                BaseRef: baseRef ?? string.Empty,
-                DeliveryId: deliveryId,
-                DefaultBranch: Text(repository, "default_branch") ?? string.Empty,
-                AuthorLogin: authorLogin ?? string.Empty,
-                IsMemberFork: isMemberFork,
-                // Moves forward with every push to the pull request, so the queue can
-                // tell which of two deliveries is newer whichever arrived first (#1120).
-                UpdatedAt: Text(pullRequest, "updated_at") is { } updated
-                           && DateTimeOffset.TryParse(updated, System.Globalization.CultureInfo.InvariantCulture,
-                               System.Globalization.DateTimeStyles.None, out var updatedAt)
-                    ? updatedAt
-                    : null,
+            return GitHubPullRequestJobReader.Read(
+                installationIdValue, repository, pullRequest, deliveryId, log,
                 // Opened or reopened changes how many are open on the Repositories list (#1944).
-                IsOpened: !string.Equals(action, "synchronize", StringComparison.OrdinalIgnoreCase) && !retargeted,
-                IsRetarget: retargeted);
+                isOpened: !string.Equals(action, "synchronize", StringComparison.OrdinalIgnoreCase) && !retargeted,
+                isRetarget: retargeted);
         }
         catch (JsonException ex)
         {
@@ -823,6 +729,74 @@ public static class GitHubWebhookEndpoints
         }
     }
 
+    /// <summary>
+    /// Reads a <c>check_run</c> or <c>check_suite</c> delivery whose action is
+    /// <c>rerequested</c>: what a Re-run on GitHub sends to the App that owns the check.
+    /// Null for any other action, for a check on no pull request, or for a payload
+    /// missing what the worker needs.
+    /// </summary>
+    internal static GitHubRerunRequestJob? TryReadRerunRequest(byte[] body, string eventName, string deliveryId, ILogger log)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+
+            if (!string.Equals(Text(root, "action"), "rerequested", StringComparison.OrdinalIgnoreCase)) return null;
+            var subject = string.Equals(eventName, "check_run", StringComparison.OrdinalIgnoreCase) ? "check_run" : "check_suite";
+            if (!root.TryGetProperty(subject, out var check) || check.ValueKind != JsonValueKind.Object) return null;
+
+            if (!TryInstallationId(root, out var installationId))
+            {
+                log.LogWarning("A re-run request ({DeliveryId}) named no installation; nothing to act for.", deliveryId);
+                return null;
+            }
+            if (!root.TryGetProperty("repository", out var repository)) return null;
+
+            var fullName = Text(repository, "full_name");
+            var cloneUrl = Text(repository, "clone_url");
+            var headSha = Text(check, "head_sha");
+            long appId = 0;
+            var hasApp = check.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.Object
+                         && app.TryGetProperty("id", out var appIdElement) && appIdElement.TryGetInt64(out appId);
+            if (fullName is null || cloneUrl is null || headSha is null || !hasApp || !FullShaRegex.IsMatch(headSha))
+            {
+                log.LogWarning("A re-run request ({DeliveryId}) was missing fields the build needs.", deliveryId);
+                return null;
+            }
+
+            var numbers = new List<int>();
+            if (check.TryGetProperty("pull_requests", out var pulls) && pulls.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var pull in pulls.EnumerateArray())
+                {
+                    if (pull.ValueKind == JsonValueKind.Object
+                        && pull.TryGetProperty("number", out var n) && n.TryGetInt32(out var number) && number > 0
+                        && !numbers.Contains(number))
+                    {
+                        numbers.Add(number);
+                    }
+                }
+            }
+            if (numbers.Count == 0)
+            {
+                // GitHub lists only pull requests whose branch is in the repository itself.
+                log.LogInformation(
+                    "A re-run request on {Repository} at {HeadSha} ({DeliveryId}) named no pull request; nothing to build.",
+                    fullName, headSha, deliveryId);
+                return null;
+            }
+
+            return new GitHubRerunRequestJob(
+                installationId, fullName, cloneUrl, deliveryId, appId, headSha.ToLowerInvariant(), numbers);
+        }
+        catch (JsonException ex)
+        {
+            log.LogWarning(ex, "A GitHub webhook delivery ({DeliveryId}) carried a body that is not JSON.", deliveryId);
+            return null;
+        }
+    }
+
     private static string Clip(string text) => text.Length > MaxMessageLength ? text[..MaxMessageLength] : text;
 
     private static bool TryInstallationId(JsonElement root, out long installationId)
@@ -842,21 +816,6 @@ public static class GitHubWebhookEndpoints
     /// <summary>A full SHA-1 object id. A push names whole commits, never abbreviations.</summary>
     private static readonly System.Text.RegularExpressions.Regex FullShaRegex =
         new("^[0-9a-fA-F]{40}$", System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    /// <summary>A git object name: hex, and between an abbreviated and a full SHA-1.</summary>
-    private static readonly System.Text.RegularExpressions.Regex HeadShaRegex =
-        new("^[0-9a-fA-F]{7,40}$", System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    /// <summary>
-    /// Whether <paramref name="headRef"/> is a branch name safe to hand to git.
-    /// Deliberately narrower than git's own rules: anything outside
-    /// <c>A-Z a-z 0-9 . _ / -</c>, and any name starting with a dash (which git
-    /// would read as an option), is refused rather than escaped.
-    /// </summary>
-    private static bool IsSafeRef(string headRef) =>
-        headRef.Length > 0
-        && headRef[0] != '-'
-        && headRef.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '/' or '-');
 
     private static string? Text(JsonElement element, string property) =>
         element.ValueKind == JsonValueKind.Object
