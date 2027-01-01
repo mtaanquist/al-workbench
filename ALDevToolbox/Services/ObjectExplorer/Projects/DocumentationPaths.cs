@@ -8,7 +8,7 @@ namespace ALDevToolbox.Services.ObjectExplorer.Projects;
 /// translation, so anything not named here counts. <c>.gitattributes</c> is not on the
 /// list: it can change the bytes a clone checks out. The one known gap is Markdown in a
 /// folder an app's <c>resourceFolders</c> packages, accepted as rare. See
-/// <c>.design/github-integration-phase2.md</c>, "Building on push".
+/// <c>.design/github-integration-phase2.md</c>, "Building on push" and "Builds that change no extension".
 /// </summary>
 public static class DocumentationPaths
 {
