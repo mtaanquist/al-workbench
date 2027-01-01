@@ -5,7 +5,7 @@
 @*
     Every time the app shows goes through here (issue #942): the text is in the
     organisation's display time zone, the hover title is the exact instant in
-    UTC, and the datetime attribute carries the machine-readable UTC instant.
+    that zone, and the datetime attribute carries the machine-readable UTC instant.
     Pages should not format a DateTime themselves; DateFormattingBaselineTests
     counts the ones that still do.
 *@
@@ -14,7 +14,7 @@
 {
     @if (_ready)
     {
-        <time datetime="@Iso(value)" title="@Zone.UtcTooltip(value)">@Text(value)</time>
+        <time datetime="@Iso(value)" title="@Zone.Tooltip(value)">@Text(value)</time>
     }
 }
 else if (Placeholder is not null)
@@ -35,6 +35,12 @@ else if (Placeholder is not null)
     /// </summary>
     [Parameter] public bool Relative { get; set; }
 
+    /// <summary>
+    /// With <see cref="Relative"/>, the short form ("5m ago", "3d ago") for table
+    /// columns whose header already says what the time is.
+    /// </summary>
+    [Parameter] public bool Short { get; set; }
+
     /// <summary>What to show when <see cref="Value"/> is null, e.g. "never". Nothing when unset.</summary>
     [Parameter] public string? Placeholder { get; set; }
 
@@ -49,7 +55,7 @@ else if (Placeholder is not null)
     }
 
     private string Text(DateTime value) =>
-        Relative ? RelativeTime.Ago(DisplayTimeZone.AsUtc(value)) : Zone.Format(value, Format);
+        Relative ? (Short ? RelativeTime.ShortAgo(DisplayTimeZone.AsUtc(value)) : RelativeTime.Ago(DisplayTimeZone.AsUtc(value))) : Zone.Format(value, Format);
 
     private static string Iso(DateTime value) =>
         DisplayTimeZone.AsUtc(value).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);

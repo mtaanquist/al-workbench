@@ -813,9 +813,9 @@
         return $"{pub}v{e.Version} · {e.RepoDisplayName}";
     }
 
-    /// <summary>"Last checked 4 min ago.", with the exact instant in UTC on hover.</summary>
+    /// <summary>"Last checked 4 min ago.", with the exact instant on hover.</summary>
     private RenderFragment DiscoveredCaption => _discovery?.DiscoveredAt is { } at
-        ? @<text>Last checked <span title="@Zone.UtcTooltip(at)">@TimeAgo(at)</span>.</text>
+        ? @<text>Last checked <span title="@Zone.Tooltip(at)">@TimeAgo(at)</span>.</text>
         : @<text>Not checked yet.</text>;
 
     /// <summary>

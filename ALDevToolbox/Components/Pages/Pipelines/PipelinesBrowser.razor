@@ -286,7 +286,7 @@
                             }
                             else if (p.Latest is { } w)
                             {
-                                <span>@Verb(w.Status) <Timestamp Value="@PipelineBuilds.StartedWhen(w.Status, w.StartedAt, w.FinishedAt)" Relative="true" /></span>
+                                <span class="u-sr">@Verb(w.Status) </span><Timestamp Value="@PipelineBuilds.StartedWhen(w.Status, w.StartedAt, w.FinishedAt)" Relative="true" Short="true" />
                             }
                             else
                             {

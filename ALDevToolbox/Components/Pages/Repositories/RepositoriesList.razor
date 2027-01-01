@@ -327,9 +327,9 @@
                             }
                             else if (row.LastBuild is { } build)
                             {
-                                <a class="@(build.Status == ProjectBuildStatus.Ready ? "repos__build repos__build--ready" : build.Status == ProjectBuildStatus.Failed ? "repos__build repos__build--failed" : "repos__build")" href="@build.Href">
+                                <a class="@(build.Status == ProjectBuildStatus.Ready ? "repos__build repos__build--ready" : build.Status == ProjectBuildStatus.Failed ? "repos__build repos__build--failed" : "repos__build")" href="@build.Href" title="@BuildState(build.Status)">
                                     <Icon Name="@BuildIcon(build.Status)" Width="14" Height="14" />
-                                    <span>@BuildVerb(build.Status) <Timestamp Value="@build.At" Relative="true" /></span>
+                                    <span class="u-sr-only">@BuildVerb(build.Status) </span><Timestamp Value="@build.At" Relative="true" Short="true" />
                                 </a>
                             }
                             else
@@ -1037,6 +1037,15 @@
         ProjectBuildStatus.Ready => "Built",
         ProjectBuildStatus.Failed => "Failed",
         ProjectBuildStatus.Building => "Building, started",
+        _ => "Queued",
+    };
+
+    /// <summary>The hover title of the Last build cell, which shows only the icon and "5m ago".</summary>
+    private static string BuildState(string status) => status switch
+    {
+        ProjectBuildStatus.Ready => "Built",
+        ProjectBuildStatus.Failed => "Failed",
+        ProjectBuildStatus.Building => "Building",
         _ => "Queued",
     };
 

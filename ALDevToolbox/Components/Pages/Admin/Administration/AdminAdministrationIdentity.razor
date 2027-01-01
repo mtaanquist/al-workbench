@@ -57,7 +57,7 @@
                 </SettingRow>
 
                 <SettingRow Name="Time zone"
-                            Hint="Times in AL Workbench are shown in this zone. Hover a time for the UTC instant.">
+                            Hint="Times in AL Workbench are shown in this zone.">
                     <SelectBox>
                         <select class="select" id="org-time-zone" aria-label="Time zone"
                                 value="@(_timeZoneId ?? string.Empty)" @onchange="OnTimeZoneChangedAsync"
