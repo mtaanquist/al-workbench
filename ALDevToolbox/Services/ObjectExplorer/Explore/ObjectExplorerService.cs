@@ -1,5 +1,6 @@
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
+using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.ObjectExplorer.Import;
 using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol;
@@ -160,14 +161,22 @@ public class ObjectExplorerService
     }
 
     /// <summary>
-    /// The newest ready build's Release for each pipeline — the one exception to
-    /// "project builds stay out of the Object Explorer" (see
-    /// <see cref="ListReleasesAsync"/>): the Solutions tab on
-    /// <c>/object-explorer</c> shows the latest ready build per pipeline so a
-    /// pipeline's current objects are findable without going through the
-    /// Artifacts tool first. Older builds stay Artifacts-only. One row per
-    /// pipeline, <see cref="ReleaseListItem.PipelineName"/> and
-    /// <see cref="ReleaseListItem.ProjectName"/> filled for the tab's table. See <c>.design/artifacts.md</c>.
+    /// The newest ready build's Release for each pipeline that builds the default
+    /// branch — the one exception to "project builds stay out of the Object
+    /// Explorer" (see <see cref="ListReleasesAsync"/>): the Solutions and Shared
+    /// extensions tabs on <c>/object-explorer</c> and MCP <c>list_releases</c> show
+    /// it so a solution's current objects are findable without going through the
+    /// Artifacts tool first. Older builds stay Artifacts-only.
+    /// <para>Only default-branch pipelines count: a <c>test</c> or feature branch
+    /// pipeline's build is work in progress, and listing it beside the default
+    /// branch's gave an agent two sets of "the customer's code" to choose from. A
+    /// pipeline is on the default branch when it names no branch, or names the one
+    /// GitHub last reported as a repository's default.</para>
+    /// <para>One row per pipeline, with <see cref="ReleaseListItem.PipelineName"/>,
+    /// <see cref="ReleaseListItem.ProjectName"/> and <see cref="ReleaseListItem.Build"/>
+    /// filled. <see cref="ReleaseListItem.BcVersion"/> is the build's: the
+    /// Major.Minor its <c>app.json</c> files asked for, which the release itself
+    /// does not carry. See <c>.design/artifacts.md</c>.</para>
     /// </summary>
     public async Task<List<ReleaseListItem>> ListLatestPipelineBuildReleasesAsync(CancellationToken ct = default)
     {
@@ -188,27 +197,101 @@ public class ObjectExplorerService
                         && b.Release!.Status == "ready"
                         && b.Release!.DeletedAt == null
                         && b.Pipeline!.DeletedAt == null
-                        && b.BcTarget == ProjectBuildTarget.Current)
+                        && b.BcTarget == ProjectBuildTarget.Current
+                        && (b.Pipeline.Branch == null
+                            || _db.OeRepositoryBranchHeads.Any(h => h.ProjectRepository!.ProjectId == b.ProjectId
+                                                                    && h.IsDefaultBranch
+                                                                    && h.DeletedAt == null
+                                                                    && h.Branch == b.Pipeline.Branch)))
             .GroupBy(b => b.PipelineId)
             .Select(g => g.OrderByDescending(b => b.StartedAt).ThenByDescending(b => b.Id).First().Id)
             .ToListAsync(ct);
 
-        var rows = await _db.OeProjectBuilds.AsNoTracking()
+        var builds = await _db.OeProjectBuilds.AsNoTracking()
             .Where(b => latestBuildIds.Contains(b.Id))
             .Where(b => _db.OeReleases.Where(visibleRelease).Any(r => r.Id == b.ReleaseId))
-            .Select(b => new ReleaseListItem(
-                b.Release!.Id, b.Release.Label, b.Release.Kind, b.Release.Status,
-                b.Release.BcVersion, b.Release.ParentReleaseId,
-                ParentLabel: b.Release.ParentRelease != null ? b.Release.ParentRelease.Label : null,
-                Publisher: b.Release.Publisher,
-                ProjectName: b.Project!.Name,
-                ImportedAt: b.Release.ImportedAt,
-                SourceFileCount: b.Release.SourceFileCount,
-                SourceContentLength: b.Release.SourceContentLength,
-                DeletedAt: b.Release.DeletedAt,
-                StatusMessage: b.Release.StatusMessage,
-                PipelineName: b.Pipeline!.Name))
+            .Select(b => new
+            {
+                BuildId = b.Id,
+                b.ProjectId,
+                ProjectSlug = b.Project!.Slug,
+                ProjectKind = b.Project.Kind,
+                BuildBcVersion = b.BcVersion,
+                Item = new ReleaseListItem(
+                    b.Release!.Id, b.Release.Label, b.Release.Kind, b.Release.Status,
+                    b.Release.BcVersion, b.Release.ParentReleaseId,
+                    b.Release.ParentRelease != null ? b.Release.ParentRelease.Label : null,
+                    b.Release.Publisher,
+                    b.Project.Name,
+                    b.Release.ImportedAt,
+                    b.Release.SourceFileCount,
+                    b.Release.SourceContentLength,
+                    b.Release.DeletedAt,
+                    b.Release.StatusMessage,
+                    b.Pipeline!.Name,
+                    false,
+                    false,
+                    null),
+            })
             .ToListAsync(ct);
+
+        var buildIds = builds.Select(b => b.BuildId).ToList();
+        var projectIds = builds.Select(b => b.ProjectId).Distinct().ToList();
+
+        // The commit each build was built at, per repository; the first repository
+        // by name stands for the build, as on the Artifacts pages.
+        var commits = (await _db.OeProjectBuildRepoCommits.AsNoTracking()
+                .Where(c => buildIds.Contains(c.ProjectBuildId))
+                .Select(c => new
+                {
+                    c.Id, c.ProjectBuildId, c.ProjectRepositoryId, c.RepoDisplayName, c.CommitHash, c.CommittedAt,
+                    Provider = c.ProjectRepository != null ? c.ProjectRepository.Provider : (RepositoryProvider?)null,
+                    Url = c.ProjectRepository != null ? c.ProjectRepository.Url : c.RepoUrl,
+                })
+                .ToListAsync(ct))
+            .GroupBy(c => c.ProjectBuildId)
+            .ToDictionary(g => g.Key, g => g
+                .OrderBy(c => c.RepoDisplayName, StringComparer.OrdinalIgnoreCase)
+                .ThenByDescending(c => c.Id)
+                .First());
+
+        var repositoryCounts = await _db.OeProjectRepositories.AsNoTracking()
+            .Where(r => projectIds.Contains(r.ProjectId))
+            .GroupBy(r => r.ProjectId)
+            .Select(g => new { ProjectId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.ProjectId, g => g.Count, ct);
+
+        var authors = await CommitAuthorsAsync(
+            commits.Values
+                .Where(c => c.ProjectRepositoryId != null && !string.IsNullOrEmpty(c.CommitHash))
+                .Select(c => (c.ProjectRepositoryId!.Value, c.CommitHash))
+                .ToList(),
+            ct);
+
+        var rows = builds.Select(b =>
+        {
+            commits.TryGetValue(b.BuildId, out var commit);
+            var sha = string.IsNullOrEmpty(commit?.CommitHash) ? null : commit.CommitHash;
+            var facts = new SolutionBuildFacts(
+                ProjectId: b.ProjectId,
+                ProjectSlug: b.ProjectSlug,
+                IsSharedExtension: b.ProjectKind == ProjectKind.SharedExtension,
+                RepositoryName: commit?.RepoDisplayName,
+                RepositoryWebUrl: commit?.Provider == RepositoryProvider.GitHub
+                    ? Projects.BuildFreshnessService.GitHubWebUrl(commit.Url)
+                    : null,
+                RepositoryCount: repositoryCounts.GetValueOrDefault(b.ProjectId),
+                CommitSha: sha,
+                CommitAuthor: commit?.ProjectRepositoryId is { } repoId && sha is not null
+                    ? authors.GetValueOrDefault((repoId, sha))
+                    : null,
+                CommittedAt: commit?.CommittedAt);
+            return b.Item with
+            {
+                BcVersion = b.BuildBcVersion ?? b.Item.BcVersion,
+                Build = facts,
+            };
+        }).ToList();
 
         // Pipeline, then id, break ties so two pipelines of one solution keep one
         // order: list_releases cuts this list at a limit.
@@ -220,6 +303,44 @@ public class ObjectExplorerService
             return byPipeline != 0 ? byPipeline : a.Id.CompareTo(b.Id);
         });
         return rows;
+    }
+
+    /// <summary>
+    /// Who wrote each of <paramref name="commits"/>, read from the build changelogs,
+    /// which keep a short hash and the author of every commit a build added. The
+    /// pinned commit is a full hash, so it is matched on the short hashes it can
+    /// start with. A commit no changelog listed (a repository's first build) has
+    /// no entry.
+    /// </summary>
+    private async Task<Dictionary<(int RepositoryId, string Sha), string>> CommitAuthorsAsync(
+        List<(int RepositoryId, string Sha)> commits, CancellationToken ct)
+    {
+        var result = new Dictionary<(int, string), string>();
+        if (commits.Count == 0) return result;
+
+        var repositoryIds = commits.Select(c => c.RepositoryId).Distinct().ToList();
+        // git abbreviates to at least 7 characters and lengthens only to stay unique.
+        var prefixes = commits
+            .SelectMany(c => Enumerable.Range(7, 6).Where(n => n <= c.Sha.Length).Select(n => c.Sha[..n]))
+            .Distinct()
+            .ToList();
+
+        var candidates = await _db.OeProjectBuildCommits.AsNoTracking()
+            .Where(c => c.ProjectRepositoryId != null
+                        && repositoryIds.Contains(c.ProjectRepositoryId.Value)
+                        && prefixes.Contains(c.ShortHash)
+                        && c.Author != "")
+            .OrderByDescending(c => c.Id)
+            .Select(c => new { RepositoryId = c.ProjectRepositoryId!.Value, c.ShortHash, c.Author })
+            .ToListAsync(ct);
+
+        foreach (var (repositoryId, sha) in commits)
+        {
+            var match = candidates.FirstOrDefault(c => c.RepositoryId == repositoryId
+                && sha.StartsWith(c.ShortHash, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) result[(repositoryId, sha)] = match.Author;
+        }
+        return result;
     }
 
     /// <summary>

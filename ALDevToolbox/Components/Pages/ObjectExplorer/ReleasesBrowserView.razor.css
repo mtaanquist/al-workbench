@@ -5,10 +5,25 @@
 /* The three categories are one word each, and Microsoft / Third-party / C/AL are
    not distinguishable at a glance without their glyphs. .pill-tab has no icon
    slot but nothing in it objects to one. */
+/* Five categories do not fit a phone's width: the strip scrolls sideways
+   rather than stretching the page or breaking a label over two lines. */
+.filter-bar {
+    min-width: 0;
+}
+
+.oe-tabs {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
 .oe-tabs .pill-tab {
     display: inline-flex;
     align-items: center;
     gap: var(--space-2);
+    flex: none;
+    white-space: nowrap;
 }
 
 .oe-tabs .pill-tab svg {
@@ -180,15 +195,40 @@
     color: var(--ink-3);
 }
 
-/* A solution's rows read as one block: the rule between customers is the
-   strong one, the rules between one customer's pipelines stay light. */
-.oe-solutions tbody tr:has(+ tr.oe-solutions__first) td {
-    border-bottom-color: var(--border-strong);
+.oe-solutions__name {
+    color: var(--ink);
+    text-decoration: none;
 }
 
-/* At phone width the solution, pipeline and version are what tell the rows
-   apart; the counts can go. */
+.oe-solutions__name:hover {
+    text-decoration: underline;
+}
+
+.oe-solutions__commit {
+    white-space: nowrap;
+}
+
+.oe-solutions__author {
+    margin-left: 6px;
+    color: var(--ink-3);
+}
+
+/* A build with no source has nothing to explore; the count says so on hover. */
+.oe-solutions__empty {
+    color: var(--warning-text);
+    font-weight: var(--fw-medium);
+}
+
+.oe-solutions__go {
+    text-align: right;
+    white-space: nowrap;
+}
+
+/* At phone width the solution, version and the way in are what matter; the
+   repository, commit, counts and time can go. */
 @media (max-width: 640px) {
+    .oe-solutions .oe-solutions__repo,
+    .oe-solutions .oe-solutions__commit,
     .oe-solutions .oe-solutions__files,
     .oe-solutions .oe-solutions__built {
         display: none;

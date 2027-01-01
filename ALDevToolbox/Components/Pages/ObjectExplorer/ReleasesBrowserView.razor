@@ -2,6 +2,7 @@
 @using ALDevToolbox.Services.ObjectExplorer.Import
 @using ALDevToolbox.Services.ObjectExplorer
 @using System.Text.RegularExpressions
+@using ALDevToolbox.Services.ObjectExplorer.Projects
 
 @*
     The interactive body of the Object Explorer landing page. The routable
@@ -11,10 +12,12 @@
     Lists the Microsoft, third-party, and C/AL reference releases to search
     and compare. Solution builds are NOT listed wholesale — there can be
     thousands, and they live in the Artifacts tool — but the latest ready
-    build of each pipeline IS surfaced on the Solutions tab so a pipeline's
-    current objects are findable without opening its solution first. That tab
-    is a table rather than cards, one row per pipeline, because it grows with
-    the number of customers, not with Business Central's release cadence.
+    build of each default-branch pipeline IS surfaced so a solution's current
+    objects are findable without opening it first: customer solutions on the
+    Solutions tab, shared extensions on their own tab so they do not crowd the
+    customers. Those tabs are tables rather than cards, one row per pipeline,
+    because they grow with the number of customers, not with Business
+    Central's release cadence.
     See .design/artifacts.md.
 
     Typing in the search box looks across every category at once, grouped by
@@ -94,7 +97,7 @@
             @if (shown.Count > 0)
             {
                 <span class="oe-tally">
-                    <b>@shown.Count</b> @(_kind == SolutionKind && !acrossTabs ? "build" : "release")@(shown.Count == 1 ? "" : "s") @(searching ? "matched" : _kind == SolutionKind ? "listed" : "imported")
+                    <b>@shown.Count</b> @(IsBuildTab(_kind) && !acrossTabs ? "build" : "release")@(shown.Count == 1 ? "" : "s") @(searching ? "matched" : IsBuildTab(_kind) ? "listed" : "imported")
                     · <b>@totalFiles.ToString("N0")</b> files indexed
                 </span>
             }
@@ -166,7 +169,7 @@
             {
                 <section class="oe-group">
                     @GroupHead(section.Tab.Label, section.Rows.Count)
-                    @if (section.Tab.Kind == SolutionKind)
+                    @if (IsBuildTab(section.Tab.Kind))
                     {
                         @SolutionTable(section.Rows)
                     }
@@ -177,7 +180,7 @@
                 </section>
             }
         }
-        else if (_kind == SolutionKind)
+        else if (IsBuildTab(_kind))
         {
             @SolutionTable(shown)
         }
@@ -266,6 +269,12 @@
     /// <summary>The tab key for pipeline builds, stored as release kind "project" (see .design/object-explorer.md).</summary>
     private const string SolutionKind = "solution";
 
+    /// <summary>The tab key for shared extensions' pipeline builds, the same as the MCP list_releases kind.</summary>
+    private const string SharedExtensionKind = "shared_extension";
+
+    /// <summary>The tabs that list pipeline builds rather than imported releases.</summary>
+    private static bool IsBuildTab(string kind) => kind is SolutionKind or SharedExtensionKind;
+
     private List<ReleaseListItem>? _releases;
     private List<ReleaseListItem> _pipelineReleases = new();
     private string _kind = "first_party";
@@ -275,6 +284,7 @@
     {
         ("first_party", "Microsoft", "layers"),
         (SolutionKind, "Solutions", "folder-git-2"),
+        (SharedExtensionKind, "Shared extensions", "puzzle"),
         ("third_party", "Third-party", "box"),
         ("cal", "C/AL", "file-code"),
     };
@@ -304,11 +314,11 @@
     private bool _searchInTab;
 
     /// <summary>
-    /// C/AL and Solutions show only while the org has some: most orgs never
-    /// import C/AL, and an org that does not use solutions has no builds.
+    /// C/AL, Solutions and Shared extensions show only while the org has some:
+    /// most orgs never import C/AL, and an org that does not use solutions has no builds.
     /// </summary>
     private IEnumerable<(string Kind, string Label, string Icon)> VisibleTabs =>
-        _tabs.Where(t => t.Kind is not ("cal" or SolutionKind) || TabRows(t.Kind).Any());
+        _tabs.Where(t => t.Kind is not ("cal" or SolutionKind or SharedExtensionKind) || TabRows(t.Kind).Any());
 
     /// <summary>
     /// Picking a tab keeps the search and narrows it to that tab, since the
@@ -329,10 +339,13 @@
         _searchInTab = false;
     }
 
-    /// <summary>The rows behind a tab — Solutions carries the pipeline entries, the rest their own kind.</summary>
-    private IEnumerable<ReleaseListItem> TabRows(string kind) => kind == SolutionKind
-        ? _pipelineReleases
-        : _releases?.Where(r => r.Kind == kind) ?? Enumerable.Empty<ReleaseListItem>();
+    /// <summary>The rows behind a tab — Solutions and Shared extensions split the pipeline entries, the rest their own kind.</summary>
+    private IEnumerable<ReleaseListItem> TabRows(string kind) => kind switch
+    {
+        SolutionKind => _pipelineReleases.Where(r => r.Build?.IsSharedExtension != true),
+        SharedExtensionKind => _pipelineReleases.Where(r => r.Build?.IsSharedExtension == true),
+        _ => _releases?.Where(r => r.Kind == kind) ?? Enumerable.Empty<ReleaseListItem>(),
+    };
 
     /// <summary>
     /// A tab's rows that match the search, in display order. Pipeline builds keep
@@ -342,18 +355,18 @@
     private List<ReleaseListItem> Rows(string kind)
     {
         var rows = TabRows(kind).Where(MatchesSearch);
-        return kind == SolutionKind
+        return IsBuildTab(kind)
             ? rows.ToList()
             : rows.OrderByDescending(VersionKey).ThenByDescending(r => r.ImportedAt).ToList();
     }
 
-    /// <summary>Substring match (case-insensitive) over label, publisher, solution/pipeline name, and BC version.</summary>
+    /// <summary>Substring match (case-insensitive) over label, publisher, solution/pipeline/repository name, and BC version.</summary>
     private bool MatchesSearch(ReleaseListItem r)
     {
         if (string.IsNullOrWhiteSpace(_search)) return true;
         var q = _search.Trim();
         return Has(r.Label, q) || Has(r.Publisher, q) || Has(r.BcVersion, q)
-            || Has(r.ProjectName, q) || Has(r.PipelineName, q);
+            || Has(r.ProjectName, q) || Has(r.PipelineName, q) || Has(r.Build?.RepositoryName, q);
 
         static bool Has(string? value, string needle) =>
             !string.IsNullOrEmpty(value) && value.Contains(needle, StringComparison.OrdinalIgnoreCase);
@@ -365,6 +378,7 @@
         "third_party" => "third-party",
         "cal" => "C/AL",
         SolutionKind => "solution",
+        SharedExtensionKind => "shared extension",
         _ => "",
     };
 
@@ -403,47 +417,86 @@
         </div>;
 
     /// <summary>
-    /// The Solutions tab: one compact row per pipeline's newest build, a
-    /// solution's pipelines next to each other and the pipeline name the link. A card per pipeline stopped
-    /// being scannable at a few dozen customers.
+    /// The Solutions and Shared extensions tabs: one compact row per default-branch
+    /// pipeline's newest build. The solution's name opens the solution; Explore opens
+    /// the build's objects. A card per pipeline stopped being scannable at a few
+    /// dozen customers. The pipeline is named only when a solution lists more than
+    /// one, since every row is the default branch's.
     /// </summary>
-    private RenderFragment SolutionTable(List<ReleaseListItem> items) =>
+    private RenderFragment SolutionTable(List<ReleaseListItem> items)
+    {
+        var rowsPerSolution = items
+            .GroupBy(r => r.Build?.ProjectId ?? -r.Id)
+            .ToDictionary(g => g.Key, g => g.Count());
+        return
         @<div class="card card--flush">
             <table class="data-table oe-solutions">
                 <thead>
                     <tr>
                         <th scope="col">Solution</th>
-                        <th scope="col">Pipeline</th>
+                        <th scope="col" class="oe-solutions__repo">Repository</th>
+                        <th scope="col" class="oe-solutions__commit">Latest commit</th>
                         <th scope="col">BC version</th>
                         <th scope="col" class="data-table__num oe-solutions__files">Files</th>
                         <th scope="col" class="oe-solutions__built">Built</th>
+                        <th scope="col"><span class="u-sr">Open</span></th>
                     </tr>
                 </thead>
                 <tbody>
-                    @for (var i = 0; i < items.Count; i++)
+                    @foreach (var r in items)
                     {
-                        var r = items[i];
-                        // The solution is named once, on its first pipeline's row, so
-                        // each customer reads as one block however many pipelines it has.
-                        var firstOfSolution = i == 0
-                            || !string.Equals(items[i - 1].ProjectName, r.ProjectName, StringComparison.OrdinalIgnoreCase);
-                        var rowState = firstOfSolution ? "oe-solutions__first" : null;
-                        <tr class="@rowState">
+                        var b = r.Build;
+                        var namePipeline = b is not null && rowsPerSolution[b.ProjectId] > 1;
+                        <tr>
                             <td>
-                                @if (firstOfSolution)
+                                @if (b is not null)
                                 {
-                                    <strong>@r.ProjectName</strong>
+                                    <a class="oe-solutions__name" href="@SolutionLinks.Solution(b.ProjectSlug, b.ProjectId)">@r.ProjectName</a>
                                 }
                                 else
                                 {
-                                    @* Shown once to the eye; a screen reader moving down the
-                                       column still hears whose pipeline each row is. *@
-                                    <span class="u-sr">@r.ProjectName</span>
+                                    @r.ProjectName
+                                }
+                                @if (namePipeline)
+                                {
+                                    <span class="u-muted"> · @r.PipelineName</span>
                                 }
                             </td>
-                            <td>
-                                <a class="oe-solutions__link" href="@($"/object-explorer/release/{r.Id}")"
-                                   aria-label="@($"Explore {r.ProjectName}, {r.PipelineName}")">@r.PipelineName</a>
+                            <td class="oe-solutions__repo">
+                                @if (b?.RepositoryName is { } repo)
+                                {
+                                    @if (b.RepositoryWebUrl is { } web)
+                                    {
+                                        <a href="@web" target="_blank" rel="noopener noreferrer">@repo</a>
+                                    }
+                                    else
+                                    {
+                                        @repo
+                                    }
+                                    @if (b.RepositoryCount > 1)
+                                    {
+                                        var more = b.RepositoryCount - 1;
+                                        <span class="u-muted" title="@($"{more} more {(more == 1 ? "repository" : "repositories")} in this solution")"> +@more</span>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="u-muted">—</span>
+                                }
+                            </td>
+                            <td class="oe-solutions__commit">
+                                @if (b?.CommitSha is { } sha)
+                                {
+                                    <CommitLink WebUrl="@b.RepositoryWebUrl" Sha="@sha" Chip="true" />
+                                    @if (b.CommitAuthor is { } author)
+                                    {
+                                        <span class="oe-solutions__author">@author</span>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="u-muted">—</span>
+                                }
                             </td>
                             <td>
                                 @if (!string.IsNullOrEmpty(r.BcVersion))
@@ -455,13 +508,27 @@
                                     <span class="u-muted">—</span>
                                 }
                             </td>
-                            <td class="data-table__num oe-solutions__files">@r.SourceFileCount.ToString("N0")</td>
-                            <td class="oe-solutions__built">@RelAgo(r.ImportedAt)</td>
+                            <td class="data-table__num oe-solutions__files">
+                                @if (r.SourceFileCount == 0)
+                                {
+                                    <span class="oe-solutions__empty" title="This build indexed no source files, so there is nothing to search. Check the build's apps include their source.">0</span>
+                                }
+                                else
+                                {
+                                    @r.SourceFileCount.ToString("N0")
+                                }
+                            </td>
+                            <td class="oe-solutions__built"><Timestamp Value="@r.ImportedAt" Relative="true" Short="true" /></td>
+                            <td class="oe-solutions__go">
+                                <a class="oe-solutions__link" href="@($"/object-explorer/release/{r.Id}")"
+                                   aria-label="@($"Explore {r.ProjectName}{(namePipeline ? $", {r.PipelineName}" : "")}")">Explore</a>
+                            </td>
                         </tr>
                     }
                 </tbody>
             </table>
         </div>;
+    }
 
     /// <summary>
     /// Microsoft releases are grouped by major version (descending), matching
