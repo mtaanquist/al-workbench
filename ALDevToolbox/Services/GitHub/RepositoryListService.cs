@@ -76,7 +76,8 @@ public sealed record RepositoryListRow(
     IReadOnlyList<DependencyDriftChange> Changes,
     RepositoryListPullRequest? PullRequest,
     RepositoryListFiles? Files = null,
-    IReadOnlyList<AppVersionOffer>? VersionOffers = null)
+    IReadOnlyList<AppVersionOffer>? VersionOffers = null,
+    bool SolutionOnPremises = false)
 {
     /// <summary>
     /// The extensions here that number themselves rather than after Business Central,
@@ -240,6 +241,7 @@ public sealed class RepositoryListService
                 ProjectName = r.Project!.Name,
                 r.Project.ShortName,
                 r.Project.Slug,
+                r.Project.HostingType,
             })
             .ToListAsync(ct);
         if (repositories.Count == 0) return [];
@@ -343,7 +345,8 @@ public sealed class RepositoryListService
                         files.OpenPullRequestCount,
                         files.BranchCount)
                     : null,
-                offers));
+                offers,
+                OeProject.IsOnPremisesHosting(r.HostingType)));
         }
 
         return rows

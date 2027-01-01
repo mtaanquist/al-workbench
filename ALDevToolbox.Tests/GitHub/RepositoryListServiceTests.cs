@@ -6,6 +6,7 @@ using ALDevToolbox.Services.Templates;
 using ALDevToolbox.Tests.Builders;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ALDevToolbox.Tests.GitHub;
@@ -133,6 +134,24 @@ public sealed class RepositoryListServiceTests : IDisposable
 
         row.Environment.Should().BeNull();
         row.BcVersion.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task An_on_premises_solution_shows_the_version_set_by_hand()
+    {
+        var (projectId, _) = await SeedSolutionAsync(RepoA, "CRONUS A/S payments", production: "25.2.29365.0");
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjects.Where(p => p.Id == projectId).ExecuteUpdateAsync(s => s
+                .SetProperty(p => p.HostingType, ProjectHostingType.OurCloud)
+                .SetProperty(p => p.BcVersionOverride, "25.3"));
+        }
+
+        var row = (await ListAsync()).Should().ContainSingle().Subject;
+
+        row.SolutionOnPremises.Should().BeTrue();
+        row.Environment!.SetByHand.Should().BeTrue();
+        row.BcVersion.Should().Be("25.3");
     }
 
     [Fact]

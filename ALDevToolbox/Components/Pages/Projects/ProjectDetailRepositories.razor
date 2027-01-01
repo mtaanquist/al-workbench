@@ -1,3 +1,4 @@
+@using ALDevToolbox.Services.ObjectExplorer.Projects
 @using ALDevToolbox.Domain.ValueObjects
 @using ALDevToolbox.Services.GitHub
 
@@ -202,7 +203,7 @@
 @* Automatic pull requests: Business Central version updates (#1104) and workspace files.
    Only an existing solution with a GitHub repository can have them: the pull requests go
    to GitHub, as the person who last turned either on. *@
-@if (LoadedProject is not null && (AnyEditOn || Edit.Repos.Any(r => r.Provider == RepositoryProvider.GitHub && !r.IsBlank())))
+@if (LoadedProject is not null && (AnyEditOn || (LoadedProject.IsOnPremises && LoadedProject.BcVersionOverride is not null) || Edit.Repos.Any(r => r.Provider == RepositoryProvider.GitHub && !r.IsBlank())))
 {
     <div class="form-sec__head">
         <h2 class="card__title">Automatic pull requests</h2>
@@ -221,6 +222,20 @@
                     }
                 </Alert>
             }
+            @if (LoadedProject.IsOnPremises)
+            {
+                @* Set by hand on an on-premises solution (OeProject.BcVersionOverride):
+                   maxlength and pattern mirror ProjectService.ValidateVersionOverride. *@
+                <div class="field pd-bc-version">
+                    <label class="field__label" for="pd-bc-version">Business Central version</label>
+                    <input id="pd-bc-version" type="text" class="input pd-bc-version__input" inputmode="decimal"
+                           maxlength="@ProjectService.VersionOverrideMaxLength" pattern="@ProjectService.VersionOverridePattern"
+                           @bind="Edit.BcVersionOverride" @bind:after="MarkDirty"
+                           disabled="@(Saving || !CanManage)" placeholder="e.g. 25.3" />
+                    <FieldError Field="BcVersionOverride" Errors="Errors" />
+                    <small class="field__hint">The version the repositories are kept on. Leave it empty to use what a linked service tier reports.</small>
+                </div>
+            }
             <div class="field">
                 <label class="@(Edit.AutoUpdatePullRequests ? "check is-checked" : "check")">
                     <input id="pd-auto-update-prs" type="checkbox" checked="@Edit.AutoUpdatePullRequests" disabled="@(Saving || !CanManage)"
@@ -229,7 +244,9 @@
                     <span>Open a pull request when the customer moves to a newer Business Central</span>
                 </label>
                 <small class="field__hint">
-                    Checked once a day against the customer's production environment, or their sandbox if there is no production.
+                    Checked once a day against @(LoadedProject.IsOnPremises
+                        ? "the version above, or the customer's production service tier when it is empty."
+                        : "the customer's production environment, or their sandbox if there is no production.")
                     Each GitHub repository whose app.json targets an older Business Central gets one pull request per new version. Close it and it stays closed.
                     @if (Edit.AutoUpdatePullRequests != LoadedProject.AutoUpdatePullRequests)
                     {
@@ -283,6 +300,9 @@
     /// names the row. The page re-keys the service's positional keys onto the rows.
     /// </summary>
     [Parameter] public IReadOnlyDictionary<ProjectDetail.RepoRow, Dictionary<string, string>>? RepoErrors { get; set; }
+
+    /// <summary>The page's field errors from the last save; this tab shows the version's.</summary>
+    [Parameter] public IReadOnlyDictionary<string, string>? Errors { get; set; }
 
     /// <summary>Raised when the list or a row changes, so the page can show "Unsaved changes".</summary>
     [Parameter] public EventCallback OnDirty { get; set; }

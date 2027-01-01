@@ -270,6 +270,7 @@
                                                Providers="_providers"
                                                CanPickFromGitHub="_canPickFromGitHub"
                                                RepoErrors="_repoErrors"
+                                               Errors="_errors"
                                                LoadedProject="_loadedProject"
                                                ViewerUserId="OrgContext.CurrentUserId"
                                                OnResumeAutoUpdates="ResumeAutoUpdatesAsync"
@@ -1016,6 +1017,7 @@
                 .ToList(),
             AutoUpdatePullRequests = _loadedProject.AutoUpdatePullRequests,
             AutoWorkspaceFilesPullRequests = _loadedProject.AutoWorkspaceFilesPullRequests,
+            BcVersionOverride = _loadedProject.BcVersionOverride ?? string.Empty,
         };
         _dirty = false;
     }
@@ -1063,7 +1065,7 @@
         var generalProblem = _errors.ContainsKey("Name") || _errors.ContainsKey("ShortName")
             || _errors.ContainsKey("DefaultArtifactCountry") || _errors.ContainsKey("Kind");
         if (generalProblem) ShowSection(Section.General);
-        else if (_repoErrors.Count > 0) ShowSection(Section.Repos);
+        else if (_repoErrors.Count > 0 || _errors.ContainsKey("BcVersionOverride")) ShowSection(Section.Repos);
     }
 
     /// <summary>Up-to-two-letter avatar initials for the audit trail and header.</summary>
@@ -1103,7 +1105,9 @@
                 // Asked only on create; the Customer tab changes it afterwards.
                 Id is null ? _edit.Hosting : null,
                 Id is null ? _edit.Kind : _loadedProject?.Kind ?? ProjectKind.Customer,
-                Id is null ? null : _edit.AutoWorkspaceFilesPullRequests);
+                Id is null ? null : _edit.AutoWorkspaceFilesPullRequests,
+                // Shown, and so sent, only for an on-premises solution; null leaves it.
+                Id is not null && _loadedProject?.IsOnPremises == true ? _edit.BcVersionOverride.Trim() : null);
 
             if (Id is null)
             {
@@ -1247,6 +1251,8 @@
         /// <summary>Whether update pull requests are opened automatically (#1104). Only an existing solution offers it.</summary>
         public bool AutoUpdatePullRequests { get; set; }
         public bool AutoWorkspaceFilesPullRequests { get; set; }
+        /// <summary>The Business Central version set by hand on an on-premises solution. Blank uses what a linked service tier reports.</summary>
+        public string BcVersionOverride { get; set; } = string.Empty;
         /// <summary>Where the solution runs, asked on create only (#1780). Online unless chosen otherwise.</summary>
         public ProjectHostingType Hosting { get; set; } = ProjectHostingType.MicrosoftCloud;
 

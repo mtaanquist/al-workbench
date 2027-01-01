@@ -30,6 +30,8 @@ public sealed class OnPremisesEnvironmentServiceTests : IDisposable
     private static readonly DateTimeOffset Start = new(2026, 10, 14, 12, 0, 0, TimeSpan.Zero);
     private const string AppA = "8c1a6b1e-4a35-4b5a-9a8f-0c7d2e3f4a51";
     private const string AppB = "437dbf0e-84ff-417a-965d-ed2bb9650972";
+    private const string AppC = "5b0d2f7e-3c1a-4e6b-8f9d-1a2b3c4d5e6f";
+    private const string ApplicationApp = "c1335042-3002-4257-bf8a-75c898ccb1b8";
 
     private readonly TestDb _db = new();
     private readonly FakeTimeProvider _clock = new(Start);
@@ -174,7 +176,7 @@ public sealed class OnPremisesEnvironmentServiceTests : IDisposable
         row.TenantId.Should().Be("default");
         row.Name.Should().Be("Production");
         row.Type.Should().Be("Production");
-        row.Version.Should().Be("25.4.29661.29927");
+        row.Version.Should().Be("25.4.0.0", "the Base Application's version, not the server's platform build");
         row.Status.Should().Be(BcEnvironmentStatus.Active, "a running tier reads as the status the existing checks know");
         row.MissingSince.Should().BeNull();
         (await AppsAsync(id)).Select(a => (a.Name, a.Version)).Should().Equal(("Base Application", "25.4.0.0"), ("CRONUS Freight", "1.0.0.0"));
@@ -561,7 +563,7 @@ public sealed class OnPremisesEnvironmentServiceTests : IDisposable
         // The customer's IT re-labels the tier as a test server, upgrades it, stops it,
         // uninstalls one app and installs another.
         _clock.Advance(TimeSpan.FromMinutes(15));
-        await ReportAsync(Tier("BC250", "test", Tenant("default", App(AppB, "CRONUS Sales", "2.0.0.0"))) with
+        await ReportAsync(Tier("BC250", "test", Tenant("default", App(AppC, "CRONUS Sales", "2.0.0.0"))) with
         {
             Version = "26.0.1.2",
             State = "Stopped",
@@ -573,6 +575,38 @@ public sealed class OnPremisesEnvironmentServiceTests : IDisposable
         row.Status.Should().Be("Stopped");
         row.FetchedAt.Should().Be(Start.UtcDateTime.AddMinutes(15));
         (await AppsAsync(id)).Select(a => (a.Name, a.Version)).Should().Equal(("CRONUS Sales", "2.0.0.0"));
+    }
+
+    [Fact]
+    public async Task The_application_version_wins_over_the_servers_and_survives_a_report_without_apps()
+    {
+        // Update 25.3 runs on platform 25.2: the server reports the platform, and an
+        // app.json's "application" names the Application app's version.
+        await ReportAsync(Tier("BC250", "production", Tenant("default",
+            App(AppB, "Base Application", "25.2.29378.0", "Microsoft"),
+            App(ApplicationApp, "Application", "25.3.29378.0", "Microsoft"))) with { Version = "25.2.29365.0" });
+        var solution = await SolutionAsync("CRONUS Danmark");
+        var id = await LinkAsync(solution, "BC250", "Production");
+
+        (await RowAsync(id)).Version.Should().Be("25.3.29378.0", "the Application app comes before Base Application");
+
+        // A report that could not read the apps puts the server's version back only
+        // for as long as Apply runs; the apps last known win again.
+        _clock.Advance(TimeSpan.FromMinutes(15));
+        await ReportAsync(Tier("BC250", "production", new GatewayTenantInventory { Id = "default", State = "Operational" }) with { Version = "25.2.29365.0" });
+
+        (await RowAsync(id)).Version.Should().Be("25.3.29378.0");
+    }
+
+    [Fact]
+    public async Task A_tenant_with_no_application_app_keeps_the_servers_version()
+    {
+        await ReportAsync(Tier("BC140", "production", Tenant("default", App(AppA, "CRONUS Freight"))) with { Version = "14.0.49000.0" });
+        var solution = await SolutionAsync("CRONUS Danmark");
+
+        var id = await LinkAsync(solution, "BC140", "Production");
+
+        (await RowAsync(id)).Version.Should().Be("14.0.49000.0");
     }
 
     [Fact]

@@ -53,6 +53,7 @@ internal sealed class ProjectConfiguration : IEntityTypeConfiguration<OeProject>
         // are text for the reason visibility is; all of it is optional.
         entity.Property(e => e.HostingType).HasColumnName("hosting_type").HasConversion<string>().HasMaxLength(30);
         entity.Property(e => e.BcVersion).HasColumnName("bc_version").HasMaxLength(50);
+        entity.Property(e => e.BcVersionOverride).HasColumnName("bc_version_override").HasMaxLength(20);
         entity.Property(e => e.LicenseType).HasColumnName("license_type").HasConversion<string>().HasMaxLength(20);
         entity.Property(e => e.UserExperience).HasColumnName("user_experience").HasConversion<string>().HasMaxLength(20);
         entity.Property(e => e.ClientUrl).HasColumnName("client_url").HasMaxLength(500);

@@ -319,6 +319,7 @@ public sealed class ProjectService
         // Only the owner, an org Admin, or an assigned team may edit settings /
         // change the repo set.
         await _access.EnsureCanManageAsync(project.Id, project.CreatedByUserId, ct);
+        var versionOverride = ValidateVersionOverride(input.BcVersionOverride, project);
         await EnsureRepositoriesUnclaimedAsync(repos, project.Id, project.Repositories, ct);
         await EnsureRepositoriesReadableAsync(repos, project.Repositories, ct);
 
@@ -329,6 +330,7 @@ public sealed class ProjectService
         if (slug is not null) project.Slug = slug;
         else if (input.Slug is not null) project.Slug = await FreeSlugAsync(SolutionSlug.Derive(shortName ?? name), existingId: id, ct);
         project.DefaultArtifactCountry = country;
+        if (input.BcVersionOverride is not null) project.BcVersionOverride = versionOverride;
         project.UpdatedAt = DateTime.UtcNow;
         var toggled = false;
         var turnedOn = false;
@@ -1501,6 +1503,39 @@ public sealed class ProjectService
         }
     }
 
+    /// <summary>The longest version that can be set by hand, matching the column and the input's <c>maxlength</c>.</summary>
+    public const int VersionOverrideMaxLength = 20;
+
+    /// <summary>
+    /// What a version set by hand must look like: <c>major.minor</c>, optionally with
+    /// build and revision. Mirrored on the input's <c>pattern</c>.
+    /// </summary>
+    public const string VersionOverridePattern = @"[0-9]{1,3}\.[0-9]{1,3}(\.[0-9]{1,9}){0,2}";
+
+    private static readonly System.Text.RegularExpressions.Regex VersionOverrideRegex =
+        new($"^{VersionOverridePattern}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The version set by hand as it will be stored: null for blank (clears it), the
+    /// trimmed value otherwise. Refused on a solution in Microsoft's cloud, whose
+    /// environments report their own version. See <see cref="OeProject.BcVersionOverride"/>.
+    /// </summary>
+    private static string? ValidateVersionOverride(string? typed, OeProject project)
+    {
+        if (string.IsNullOrWhiteSpace(typed)) return null;
+        var version = typed.Trim();
+        if (!project.IsOnPremises)
+        {
+            throw Validation("BcVersionOverride",
+                "Only an on-premises solution can have its version set by hand. Business Central online reports its own.");
+        }
+        if (version.Length > VersionOverrideMaxLength || !VersionOverrideRegex.IsMatch(version))
+        {
+            throw Validation("BcVersionOverride", "Enter the version as numbers, e.g. 25.3 or 25.3.29378.0.");
+        }
+        return version;
+    }
+
     private static PlanValidationException Validation(string field, string message) =>
         new(new Dictionary<string, string> { [field] = message });
 
@@ -1588,6 +1623,10 @@ public sealed class ProjectService
 /// Whether the nightly pass also opens workspace files pull requests on its own. Null
 /// leaves it as it is; a create always starts with it off.
 /// </param>
+/// <param name="BcVersionOverride">
+/// The Business Central version an on-premises solution's repositories are measured
+/// against, set by hand. Null leaves it as it is, blank clears it; a create ignores it.
+/// </param>
 public sealed record ProjectInput(
     string Name,
     string? ShortName,
@@ -1597,7 +1636,8 @@ public sealed record ProjectInput(
     bool? AutoUpdatePullRequests = null,
     ProjectHostingType? HostingType = null,
     ProjectKind Kind = ProjectKind.Customer,
-    bool? AutoWorkspaceFilesPullRequests = null);
+    bool? AutoWorkspaceFilesPullRequests = null,
+    string? BcVersionOverride = null);
 
 /// <summary>
 /// One solution as the generator's Solution picker sees it: what it searches on
