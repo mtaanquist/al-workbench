@@ -297,6 +297,8 @@
         <span class="btn__label">@(_busy ? "Asking the gateway" : "Refresh now")</span>
     </button>;
 
+    protected override void OnInitialized() => _identity = AmbientOrganizationScope.Capture(OrgContext);
+
     protected override async Task OnParametersSetAsync()
     {
         _view = await Inventory.GetViewAsync(Id);
@@ -342,7 +344,7 @@
         StopPolling();
         var cts = new CancellationTokenSource(PollFor);
         _pollCts = cts;
-        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
         {
             _ = PollAsync(cts.Token);
         }

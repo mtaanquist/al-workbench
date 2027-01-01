@@ -1117,6 +1117,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         await Zone.EnsureLoadedAsync();
         var user = AuthState is null ? null : (await AuthState).User;
         _deploymentsOn = ToolAvailability.IsSiteEnabled(ALDevToolbox.Domain.Tools.ToolKey.Releases)
@@ -1607,7 +1608,7 @@
         if (_poll is not null || _calls.IsGone) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
         {
             _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
         }

@@ -532,6 +532,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         _tab = Show switch
         {
             "shipping" => ListTab.ShippingNow,
@@ -1103,7 +1104,7 @@
         if (_rows is null || !_rows.Any(r => r.LiveDelivery is not null)) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
         {
             _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
         }

@@ -1009,6 +1009,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         await Zone.EnsureLoadedAsync();
         await LoadPipelineAsync();
         if (_rp is null) return;
@@ -1707,7 +1708,7 @@
         if (!_deliveries.Any(d => d.IsActive)) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
         {
             _ = PollLoopAsync(_poll, _pollCts.Token);
         }

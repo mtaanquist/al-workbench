@@ -441,6 +441,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         await Zone.EnsureLoadedAsync();
         if (PipelineId is { } id)
         {
@@ -675,7 +676,7 @@
         if (_poll is not null || _calls.IsGone) return;
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
         {
             _ = _calls.Track(PollLoopAsync(_poll, _projectId, _pollCts.Token));
         }

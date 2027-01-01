@@ -378,6 +378,8 @@
     // neither setup nor install puts the program folder on PATH.
     private string RegisterCommand => $"\"C:\\Program Files\\AL Workbench Gateway\\ALWorkbench.Gateway.exe\" register --url {WorkbenchUrl} --code {_issued?.Code}";
 
+    protected override void OnInitialized() => _identity = AmbientOrganizationScope.Capture(OrgContext);
+
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
     private async Task LoadAsync() => _gateways = await Gateways.ListAsync();
@@ -471,7 +473,7 @@
         _keysWhenIssued = (_gateways ?? []).ToDictionary(g => g.Id, g => g.KeyRegisteredAt);
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(PollInterval);
-        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
         {
             _ = WatchAsync(_poll, _issued!.ExpiresAt, _issuedForId, _pollCts.Token);
         }

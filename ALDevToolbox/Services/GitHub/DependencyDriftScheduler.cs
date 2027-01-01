@@ -81,7 +81,9 @@ public sealed class DependencyDriftScheduler : PolledScheduler
     /// <see cref="Window"/>, unless a pass has started since that time
     /// (<paramref name="lastRunUtc"/>). Yesterday's time counts too, so a time late in the
     /// evening keeps its whole window past midnight. A null time is
-    /// <see cref="DefaultHourUtc"/> in UTC.
+    /// <see cref="DefaultHourUtc"/> in UTC. A time moved to another point of a day that has
+    /// had its pass runs again at the new time if no pass has started since; a second pass
+    /// is harmless, since a version or set of files already offered is never offered again.
     /// </summary>
     internal static DateOnly? DueRunDate(DateTime nowUtc, TimeOnly? runTime, TimeZoneInfo zone, DateTime? lastRunUtc)
     {

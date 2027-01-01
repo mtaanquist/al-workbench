@@ -68,8 +68,10 @@ public static class AmbientOrganizationScope
     /// signed in. A timer's continuations keep the execution context of the connection
     /// that started them, and once that connection has gone (the browser reconnected its
     /// circuit on a new one) <c>HttpContext</c> reads as null there, so every read in a
-    /// scope of the tick's own found no organisation. Only ever the page's own user, so
-    /// it never widens what the page may read.
+    /// scope of the tick's own found no organisation. Call it from the page's
+    /// <c>OnInitialized</c>, where the page's own request is live: on a flow that has
+    /// none it would read whatever ambient identity that flow carries. Only ever the
+    /// page's own user, so it never widens what the page may read.
     /// </summary>
     public static OrganizationIdentity? Capture(IOrganizationContext context)
     {

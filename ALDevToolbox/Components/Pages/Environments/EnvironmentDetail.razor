@@ -1495,6 +1495,8 @@
         }
     }
 
+    protected override void OnInitialized() => _identity = AmbientOrganizationScope.Capture(OrgContext);
+
     protected override async Task OnParametersSetAsync()
     {
         // Looked up once per address: a change of tab keeps the component, and its
@@ -1825,7 +1827,7 @@
         if (_calls.IsGone) return;
         _sessionsLiveStopped = false;
         _sessionsLiveUntilUtc = Clock.GetUtcNow().UtcDateTime.Add(SessionsLiveFor);
-        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
         {
             _sessionsLive = Clock.CreateTimer(
                 _ => _ = SessionsTickAsync(), null, SessionsLiveEvery, SessionsLiveEvery);
@@ -2443,7 +2445,7 @@
         var watch = CancellationTokenSource.CreateLinkedTokenSource(_calls.Token);
         _licenceWatch = watch;
         // The watch outlives the connection the page was opened on: see _identity.
-        using var identity = AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext));
+        using var identity = AmbientOrganizationScope.EnterIfAny(_identity);
         _ = Task.Run(async () =>
         {
             var started = DateTime.UtcNow;

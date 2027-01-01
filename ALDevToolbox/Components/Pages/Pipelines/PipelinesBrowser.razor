@@ -455,8 +455,11 @@
             .Select(g => new PipelineProjectOption(g.Key, g.First().ProjectName))
             .OrderBy(o => o.Name, StringComparer.OrdinalIgnoreCase);
 
-    protected override void OnInitialized() =>
+    protected override void OnInitialized()
+    {
+        _identity = AmbientOrganizationScope.Capture(OrgContext);
         _statusFilter = Show is "failed" or "building" or "ready" ? Show : null;
+    }
 
     /// <summary>The list's own URL, keeping a search when there is one.</summary>
     private string ListUrl(int? solution, string? search = null) =>
@@ -583,7 +586,7 @@
         }
         _pollCts = new CancellationTokenSource();
         _poll = new PeriodicTimer(WantedInterval);
-        using (AmbientOrganizationScope.EnterIfAny(_identity ??= AmbientOrganizationScope.Capture(OrgContext)))
+        using (AmbientOrganizationScope.EnterIfAny(_identity))
         {
             _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
         }
