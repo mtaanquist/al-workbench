@@ -1478,6 +1478,12 @@ than `/solutions/repositories`, which `/solutions/{slug}` would have claimed.
   strip that says when GitHub was last read. The GitHub actions show only when the
   organisation allows GitHub and the viewer has linked their account. "Updates available"
   counts a row behind on either column.
+- **The page keeps up by itself.** While it is open it reads the whole list again every
+  15 seconds (the database only, never GitHub), so a pull request merged on GitHub drops
+  off its row once the webhook has recorded it, without a reload. While a listed build is
+  queued or running, the Last build column is also read every 5 seconds (#1939). A read is
+  skipped, and its result thrown away, while one of the page's own actions is running;
+  that action reloads the list when it finishes.
 
 #### Workspace files
 

@@ -4,6 +4,7 @@
 @implements IAsyncDisposable
 @inject IServiceScopeFactory Scopes
 @inject ILogger<RepositoriesList> Logger
+@inject TimeProvider Clock
 @using ALDevToolbox.Components.Pages.Projects
 @using ALDevToolbox.Domain.Entities.ObjectExplorer
 @using ALDevToolbox.Domain.ValueObjects
@@ -640,19 +641,24 @@
         EnsurePolling();
     }
 
-    // ── Live "Last build" ────────────────────────────────────────────────────
+    // ── Live updates ─────────────────────────────────────────────────────────
     //
-    // While a build of a listed repository is queued or running, the column is read
-    // again every few seconds (#1939), so it shows the build's progress and then its
-    // result without a reload. Only the column is read, not the GitHub checks.
+    // The list keeps up by itself, so someone working down it sees a merged pull request
+    // drop off its row without reloading. The whole list is read again every
+    // RowsRefreshInterval; it comes from the database only, so this never calls GitHub.
+    // While a build of a listed repository is queued or running, the "Last build" column
+    // is also read on every tick in between (#1939), so its progress moves.
 
     internal static readonly TimeSpan BuildPollInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>How often the whole list is read again, as a count of <see cref="BuildPollInterval"/> ticks (15 s).</summary>
+    internal const int TicksPerRowsRefresh = 3;
 
     private PeriodicTimer? _poll;
     private CancellationTokenSource? _pollCts;
     private readonly PageCalls _calls = new();
 
-    /// <summary>Counts the page's own loads, so a tick read before one of them is thrown away.</summary>
+    /// <summary>Counts the page's loads, so a tick read before one of them is thrown away.</summary>
     private int _loadVersion;
 
     /// <summary>The progress of each queued or running build in the column, by build id.</summary>
@@ -669,57 +675,130 @@
     {
         // A load that comes back after the page has gone must not start a timer.
         if (_poll is not null || _calls.IsGone) return;
-        // Only builds found running by the Build button's test: a build row whose job was
-        // lost still reads "building" and must not keep the page polling.
-        if (_progress.Count == 0) return;
         _pollCts = new CancellationTokenSource();
-        _poll = new PeriodicTimer(BuildPollInterval);
+        _poll = new PeriodicTimer(BuildPollInterval, Clock);
         _ = _calls.Track(PollLoopAsync(_poll, _pollCts.Token));
     }
 
     private async Task PollLoopAsync(PeriodicTimer timer, CancellationToken token)
     {
+        var ticks = 0;
+        var seenVersion = _loadVersion;
         try
         {
             while (await timer.WaitForNextTickAsync(token))
             {
                 var version = _loadVersion;
-                Dictionary<int, RepositoryListBuild> builds;
-                Dictionary<int, BuildProgress> progress;
-                await using (var scope = Scopes.CreateAsyncScope())
+                // A load of the page's own (an action, a rename) counts as a full read.
+                if (version != seenVersion) (ticks, seenVersion) = (0, version);
+                ticks++;
+                try
                 {
-                    builds = await scope.ServiceProvider.GetRequiredService<RepositoryListService>().GetLastBuildsAsync(token);
-                    progress = await scope.ServiceProvider.GetRequiredService<BuildProgressService>()
-                        .GetAsync(builds.Values.Where(b => b.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)
-                            .Select(b => b.Id).Distinct().ToList(), token);
+                    if (ticks >= TicksPerRowsRefresh)
+                    {
+                        ticks = 0;
+                        // An action under way reloads the list when it finishes; reading now
+                        // could only show a half-done state under it.
+                        if (!_busy) await RefreshRowsAsync(version, token);
+                    }
+                    else if (_progress.Count > 0)
+                    {
+                        // Only builds found running by the Build button's test: a build row
+                        // whose job was lost still reads "building" and must not be followed.
+                        await RefreshBuildsAsync(version, token);
+                    }
                 }
-
-                if (token.IsCancellationRequested) break;
-                var stillRunning = true;
-                await InvokeAsync(() =>
+                catch (Exception ex) when (ex is not OperationCanceledException && !token.IsCancellationRequested)
                 {
-                    // A load meanwhile (a rename, Try again) is newer than this read, and its
-                    // own EnsurePolling decides whether to keep going.
-                    if (_rows is null || version != _loadVersion) return;
-                    _rows = _rows.Select(r => r with { LastBuild = builds.GetValueOrDefault(r.RepositoryId) }).ToList();
-                    _progress = progress;
-                    stillRunning = progress.Count > 0;
-                    StateHasChanged();
-                });
-                if (!stillRunning) break;
+                    // The list stays as it was; the next tick tries again.
+                    Logger.LogWarning(ex, "Could not refresh the repository list.");
+                }
+                seenVersion = _loadVersion;
             }
         }
         catch (OperationCanceledException) { /* navigating away */ }
         catch (ObjectDisposedException) when (token.IsCancellationRequested) { /* torn down mid-poll */ }
         catch (Exception ex)
         {
-            // The column stays as it was; a reload reads it again.
-            Logger.LogWarning(ex, "Could not refresh the repositories' last builds.");
+            Logger.LogError(ex, "The repository list stopped refreshing.");
         }
         finally
         {
             StopPoll();
         }
+    }
+
+    /// <summary>Reads the rows again, as the page's own load does, in a scope of its own.</summary>
+    private async Task RefreshRowsAsync(int version, CancellationToken token)
+    {
+        if (_loadFailed)
+        {
+            // The first load failed part-way, so whether the GitHub actions show was never
+            // worked out: load the page again in full, as Try again would.
+            await InvokeAsync(async () =>
+            {
+                if (version != _loadVersion || _busy || !_loadFailed) return;
+                await LoadAsync();
+                StateHasChanged();
+            });
+            return;
+        }
+
+        List<RepositoryListRow> rows;
+        Dictionary<int, BuildProgress> progress;
+        List<ProjectArtifactsRow> shared;
+        bool filesChanged;
+        // Own DI scope per tick: this runs off the circuit's dispatcher, so sharing the
+        // circuit's DbContext would let a tick and a click have two commands in flight (#679).
+        await using (var scope = Scopes.CreateAsyncScope())
+        {
+            var services = scope.ServiceProvider;
+            var list = services.GetRequiredService<RepositoryListService>();
+            rows = await list.GetAsync(token);
+            progress = await services.GetRequiredService<BuildProgressService>().GetAsync(RunningBuildIds(rows), token);
+            shared = (await services.GetRequiredService<ArtifactService>().ListProjectsAsync(null, token))
+                .Where(p => p.Kind == ProjectKind.SharedExtension)
+                .ToList();
+            filesChanged = await list.WorkspaceFilesChangedSinceCheckAsync(token);
+        }
+
+        if (token.IsCancellationRequested) return;
+        await InvokeAsync(() =>
+        {
+            // A load meanwhile (an action, a rename) is newer than this read; so is an
+            // action that started while it was reading.
+            if (_rows is null || version != _loadVersion || _busy) return;
+            _rows = rows;
+            _progress = progress;
+            _selected.RemoveWhere(id => !rows.Any(r => r.RepositoryId == id));
+            _shared = shared;
+            _sharedIds = shared.Select(p => p.Id).ToHashSet();
+            _filesChanged = filesChanged;
+            StateHasChanged();
+        });
+    }
+
+    /// <summary>Reads only the "Last build" column again, while a build is in flight.</summary>
+    private async Task RefreshBuildsAsync(int version, CancellationToken token)
+    {
+        Dictionary<int, RepositoryListBuild> builds;
+        Dictionary<int, BuildProgress> progress;
+        await using (var scope = Scopes.CreateAsyncScope())
+        {
+            builds = await scope.ServiceProvider.GetRequiredService<RepositoryListService>().GetLastBuildsAsync(token);
+            progress = await scope.ServiceProvider.GetRequiredService<BuildProgressService>()
+                .GetAsync(builds.Values.Where(b => b.Status is ProjectBuildStatus.Queued or ProjectBuildStatus.Building)
+                    .Select(b => b.Id).Distinct().ToList(), token);
+        }
+
+        if (token.IsCancellationRequested) return;
+        await InvokeAsync(() =>
+        {
+            if (_rows is null || version != _loadVersion) return;
+            _rows = _rows.Select(r => r with { LastBuild = builds.GetValueOrDefault(r.RepositoryId) }).ToList();
+            _progress = progress;
+            StateHasChanged();
+        });
     }
 
     /// <summary>
@@ -1295,6 +1374,10 @@
             targets.Count == 1 ? "Open pull request" : $"Open {targets.Count} pull requests", "btn--primary", "git-pull-request");
         _templateBulkCount = 1;
         if (!opened) return;
+        // The list refreshes while the dialog is open: leave out a repository that has
+        // left it meanwhile.
+        targets = SelectedRows();
+        if (targets.Count == 0) return;
 
         var key = _templateDraft;
         var name = _templateChoices.FirstOrDefault(c => c.Key == key)?.Name ?? key;
