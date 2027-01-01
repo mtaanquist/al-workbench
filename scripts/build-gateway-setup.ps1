@@ -29,16 +29,20 @@ if (-not $NoInstall) {
 }
 if ($InstallOnly) { return }
 
-# Wherever that major version put it, rather than a hard-coded "Inno Setup 6".
-$iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
+# Inno Setup's own uninstall entry says which version is installed and where. ISCC.exe carries
+# no usable version resource (it reads 0.0.0.0), so its file version can't be the check.
+$inno = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup *_is1',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup *_is1' -ErrorAction SilentlyContinue |
     Select-Object -First 1
-if (-not $iscc) { throw "Inno Setup's compiler (ISCC.exe) was not found after installing it." }
-# A runner image can carry another Inno Setup in its own folder; refuse it rather than build
-# with a version nobody pinned.
-if ($iscc.VersionInfo.ProductVersion -notlike "$InnoSetupVersion*") {
-    throw "Expected Inno Setup $InnoSetupVersion, found $($iscc.VersionInfo.ProductVersion) at $($iscc.FullName)."
+if (-not $inno) { throw "Inno Setup was not found after installing it." }
+# A runner image can carry another Inno Setup; refuse it rather than build with a version
+# nobody pinned.
+if ($inno.DisplayVersion -notlike "$InnoSetupVersion*") {
+    throw "Expected Inno Setup $InnoSetupVersion, found $($inno.DisplayVersion) at $($inno.InstallLocation)."
 }
-Write-Host "Using $($iscc.FullName) ($($iscc.VersionInfo.ProductVersion))"
+$iscc = Get-Item (Join-Path $inno.InstallLocation 'ISCC.exe') -ErrorAction SilentlyContinue
+if (-not $iscc) { throw "Inno Setup's compiler (ISCC.exe) was not found in $($inno.InstallLocation)." }
+Write-Host "Using $($iscc.FullName) (Inno Setup $($inno.DisplayVersion))"
 
 $source = (Resolve-Path $SourceDir).Path
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
