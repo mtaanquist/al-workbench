@@ -124,7 +124,14 @@ public sealed class DependencyDriftScheduler : PolledScheduler
                 // Marked before the pass, so a pass that throws is not started again on
                 // every poll for the rest of the window; the next day tries again.
                 _lastRunsUtc[orgId] = nowUtc;
-                opened += await SweepOrganizationAsync(orgId, isSystem, ct).ConfigureAwait(false);
+                _logger.LogInformation(
+                    "Daily repository check for organisation {OrgId} started (time {RunTime} in {TimeZone}; none picked means {DefaultHour}:00 UTC).",
+                    orgId, runTime?.ToString("HH:mm") ?? "none", runTime is null ? "UTC" : zone.Id, DefaultHourUtc);
+                var orgOpened = await SweepOrganizationAsync(orgId, isSystem, ct).ConfigureAwait(false);
+                opened += orgOpened;
+                _logger.LogInformation(
+                    "Daily repository check for organisation {OrgId} finished: {OpenedCount} pull request(s) opened.",
+                    orgId, orgOpened);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
@@ -219,6 +226,11 @@ public sealed class DependencyDriftScheduler : PolledScheduler
             })
             .OrderBy(p => p.Id)
             .ToListAsync(ct).ConfigureAwait(false);
+        // Without a solution that has one of its automatic boxes ticked, the check only
+        // refreshes what the Repositories list shows: say so, or a quiet night looks broken.
+        _logger.LogInformation(
+            "{SolutionCount} solution(s) in organisation {OrgId} have automatic pull requests turned on.",
+            solutions.Count, orgId);
 
         var opened = 0;
         // People GitHub is rate limiting tonight: every write on their account is refused

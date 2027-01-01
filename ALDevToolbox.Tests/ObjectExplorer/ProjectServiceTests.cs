@@ -330,6 +330,58 @@ public sealed class ProjectServiceTests : IDisposable
         saved.AutoUpdatePullRequestsBlocked.Should().Be(held);
     }
 
+    [Fact]
+    public async Task Turning_automatic_pull_requests_on_from_the_list_makes_the_caller_the_one_they_are_opened_as()
+    {
+        var id = await Svc(_db.NewContext()).CreateProjectAsync(NewInput("CRONUS A/S"));
+        await LinkGitHubAsync(OwnerUserId);
+
+        var changed = await Svc(_db.NewContext()).SetAutomaticPullRequestsAsync(id, updates: null, workspaceFiles: true);
+
+        changed.Should().BeTrue();
+        var saved = await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id);
+        saved.AutoWorkspaceFilesPullRequests.Should().BeTrue();
+        saved.AutoUpdatePullRequests.Should().BeFalse("left as it was");
+        saved.AutoUpdatePullRequestsByUserId.Should().Be(OwnerUserId);
+
+        (await Svc(_db.NewContext()).SetAutomaticPullRequestsAsync(id, updates: null, workspaceFiles: true))
+            .Should().BeFalse("nothing changed the second time");
+
+        await Svc(_db.NewContext()).SetAutomaticPullRequestsAsync(id, updates: false, workspaceFiles: false);
+        saved = await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id);
+        saved.AutoWorkspaceFilesPullRequests.Should().BeFalse();
+        saved.AutoUpdatePullRequestsByUserId.Should().BeNull("both off forgets who they were opened as");
+    }
+
+    [Fact]
+    public async Task Turning_automatic_pull_requests_on_without_a_GitHub_account_is_refused()
+    {
+        var id = await Svc(_db.NewContext()).CreateProjectAsync(NewInput("CRONUS A/S"));
+
+        var act = () => Svc(_db.NewContext()).SetAutomaticPullRequestsAsync(id, updates: true, workspaceFiles: null);
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values
+            .Should().ContainSingle(ALDevToolbox.Services.GitHub.DependencyDriftService.NotLinkedRefusal);
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).AutoUpdatePullRequests.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Automatic_pull_requests_are_refused_to_someone_who_cannot_manage_the_solution()
+    {
+        var id = await Svc(_db.NewContext()).CreateProjectAsync(NewInput("CRONUS A/S"));
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjects.Where(p => p.Id == id)
+                .ExecuteUpdateAsync(u => u.SetProperty(p => p.Visibility, ProjectVisibility.ReadOnly));
+        }
+        _db.OrgContext.CurrentUserId = await SeedColleagueAsync(gitHubLinked: true);
+
+        var act = () => Svc(_db.NewContext()).SetAutomaticPullRequestsAsync(id, updates: true, workspaceFiles: true);
+
+        await act.Should().ThrowAsync<ProjectAccessDeniedException>();
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).AutoUpdatePullRequests.Should().BeFalse();
+    }
+
     /// <summary>Connects a GitHub account for <paramref name="userId"/>, as the account page would leave it.</summary>
     private async Task LinkGitHubAsync(int userId)
     {

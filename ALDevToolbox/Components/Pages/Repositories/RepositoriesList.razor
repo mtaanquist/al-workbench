@@ -118,9 +118,17 @@
                 </span>
                 <span class="freshness__spacer"></span>
                 <button type="button" class="btn btn--sm @(_checkingAll ? "btn--loading" : "")"
-                        disabled="@_busy" @onclick="CheckAllAsync" data-page-refresh>
-                    <Icon Name="refresh-cw" Width="14" Height="14" />
-                    <span class="btn__label">@(_checkingAll ? "Checking" : "Check all again")</span>
+                        disabled="@(_busy || CheckAllResting)" @onclick="CheckAllAsync" data-page-refresh
+                        title="@(CheckAllResting ? "Checked less than 10 minutes ago. Check one repository from its menu meanwhile." : null)"
+                        aria-busy="@(_checkingAll ? "true" : null)">
+                    @* A busy label of its own, as the generator's buttons have: the bare spinner
+                       the button fell back to sat behind the icon, which stayed put. *@
+                    <span class="btn__spinner" aria-hidden="true"></span>
+                    <span class="btn__label">
+                        <Icon Name="refresh-cw" Width="14" Height="14" />
+                        Check all again
+                    </span>
+                    <span class="btn__label-busy">Checking...</span>
                 </button>
             </div>
         }
@@ -210,7 +218,7 @@
     <ChildContent>
         @* Scrolls on its own on a narrow screen rather than pushing the page sideways;
            the build column is the one a phone drops. *@
-        @if (_selected.Count > 0)
+        @if (_selected.Count > 0 && _canEdit)
         {
             <div class="bulk-bar" role="region" aria-label="Change several repositories" aria-live="polite">
                 <span class="bulk-bar__summary">
@@ -221,6 +229,13 @@
                         <Icon Name="layers" Width="14" Height="14" />
                         <span>Change template</span>
                     </button>
+                    @if (_canUseGitHub)
+                    {
+                        <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="SetAutomaticAsync">
+                            <Icon Name="git-pull-request" Width="14" Height="14" />
+                            <span>Automatic pull requests</span>
+                        </button>
+                    }
                     <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="() => _selected.Clear()">
                         <Icon Name="x" Width="14" Height="14" />
                         <span>Clear</span>
@@ -232,7 +247,7 @@
         <table class="data-table">
             <thead>
                 <tr>
-                    @if (_canUseGitHub)
+                    @if (_canUseGitHub && _canEdit)
                     {
                         <th class="data-table__col-check">
                             <label class="check">
@@ -263,7 +278,7 @@
                 @foreach (var row in shown)
                 {
                     <tr @key="row.RepositoryId">
-                        @if (_canUseGitHub)
+                        @if (_canUseGitHub && _canEdit)
                         {
                             <td class="data-table__col-check">
                                 @if (row.FullName is not null)
@@ -394,7 +409,7 @@
                                         <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
                                                 @onclick="() => RebuildAsync(row)">Build a pull request again</button>
                                     }
-                                    @if (_canRename && _canUseGitHub && row.FullName is not null)
+                                    @if (_canEdit && _canUseGitHub && row.FullName is not null)
                                     {
                                         <button type="button" class="menu__item" role="menuitem" disabled="@_busy"
                                                 @onclick="() => RenameAsync(row)">Rename repository</button>
@@ -499,6 +514,34 @@
     </div>
 </ConfirmDialog>
 
+@* Turns the daily automatic pull requests on or off for many solutions at once, rather
+   than one solution's Repositories tab at a time. *@
+<ConfirmDialog @ref="_autoDialog" Title="Automatic pull requests" ConfirmLabel="Save"
+               ConfirmButtonClass="btn--primary" ConfirmIcon="check" HeadIcon="git-pull-request"
+               ConfirmDisabled="@(_autoUpdates.Length == 0 && _autoFiles.Length == 0)">
+    <div class="field">
+        <label class="field__label" for="repo-auto-updates">When the customer moves to a newer Business Central</label>
+        <SelectBox>
+            <select class="select" id="repo-auto-updates" @bind="_autoUpdates">
+                <option value="">Leave as it is</option>
+                <option value="on">Open a pull request</option>
+                <option value="off">Do not open one</option>
+            </select>
+        </SelectBox>
+    </div>
+    <div class="field">
+        <label class="field__label" for="repo-auto-files">When a repository's workspace files are out of date</label>
+        <SelectBox>
+            <select class="select" id="repo-auto-files" @bind="_autoFiles">
+                <option value="">Leave as it is</option>
+                <option value="on">Open a pull request</option>
+                <option value="off">Do not open one</option>
+            </select>
+        </SelectBox>
+        <span class="field__hint">Applies to the @_autoSolutionCount @(_autoSolutionCount == 1 ? "solution" : "solutions") of the selected repositories. Pull requests are opened with your GitHub account at the daily repository check.</span>
+    </div>
+</ConfirmDialog>
+
 @* For a pull request whose check never finished on GitHub, so nobody has to push an
    empty commit or merge past a required check to get it built. *@
 <ConfirmDialog @ref="_rebuildDialog" Title="Build a pull request again" ConfirmLabel="Build again"
@@ -531,8 +574,8 @@
     [CascadingParameter] private Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState>? AuthState { get; set; }
 
     private List<RepositoryListRow>? _rows;
-    // Editors and Admins may rename a repository (on a solution they manage; the service checks that).
-    private bool _canRename;
+    // Editors and Admins may rename repositories and change many at once (on solutions they manage; the services check that).
+    private bool _canEdit;
     private ConfirmDialog? _renameDialog;
     private string _renameDraft = string.Empty;
     private string _renameFrom = string.Empty;
@@ -551,6 +594,10 @@
 
     // Change template: the dialog, its choices, and the template the repository names now.
     private ConfirmDialog? _templateDialog;
+    private ConfirmDialog? _autoDialog;
+    private string _autoUpdates = string.Empty;
+    private string _autoFiles = string.Empty;
+    private int _autoSolutionCount;
     private List<RepositoryTemplateChoice> _templateChoices = new();
     private string? _templateFrom;
     private string _templateDraft = string.Empty;
@@ -652,7 +699,7 @@
     {
         _identity = AmbientOrganizationScope.Capture(OrgContext);
         var user = AuthState is null ? null : (await AuthState).User;
-        _canRename = user is not null
+        _canEdit = user is not null
             && (user.IsInRole(HttpOrganizationContext.AdminRole) || user.IsInRole(HttpOrganizationContext.EditorRole)
                 || user.IsInRole(HttpOrganizationContext.SiteAdminRole));
         await LoadAsync();
@@ -939,6 +986,17 @@
     /// <summary>When GitHub was last read for anything on the page.</summary>
     private DateTime? LastChecked() =>
         _rows!.SelectMany(r => new[] { r.CheckedAt, r.Files?.CheckedAt }).Max();
+
+    /// <summary>How long "Check all again" rests after a check, so pressing it over and over does not spend the organisation's GitHub calls.</summary>
+    internal static readonly TimeSpan CheckAllRest = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// True while the last check is too recent to read every repository again, unless the
+    /// organisation's workspace files changed since: the check is how those show up.
+    /// </summary>
+    private bool CheckAllResting =>
+        !_filesChanged && _rows is not null && LastChecked() is { } last
+        && Clock.GetUtcNow().UtcDateTime - last < CheckAllRest;
 
     private static string ShortName(RepositoryListRow row) =>
         row.FullName is { } full ? full[(full.IndexOf('/') + 1)..] : row.Repository;
@@ -1470,6 +1528,76 @@
             _bulkProgress = null;
         }
         await ReloadKeepingResultsAsync();
+    }
+
+    /// <summary>
+    /// Turns the automatic pull requests of every ticked repository's solution on or off,
+    /// one solution at a time. Each of the solution's rows says how it went; one solution
+    /// the person may not manage does not stop the rest.
+    /// </summary>
+    private async Task SetAutomaticAsync()
+    {
+        if (_autoDialog is null || _busy) return;
+        var solutions = SelectedRows().Select(r => r.SolutionId).Distinct().ToList();
+        if (solutions.Count == 0) return;
+
+        _autoUpdates = string.Empty;
+        _autoFiles = string.Empty;
+        _autoSolutionCount = solutions.Count;
+        // The dialog reads its labels from this page's fields: yielding renders them first.
+        await Task.Yield();
+        if (!await _autoDialog.OpenAsync(
+                $"Automatic pull requests for {solutions.Count} {(solutions.Count == 1 ? "solution" : "solutions")}",
+                string.Empty, "Save", "btn--primary", "check")) return;
+        // The list refreshes while the dialog is open: leave out a solution that has left it.
+        solutions = SelectedRows().Select(r => r.SolutionId).Distinct().ToList();
+        if (solutions.Count == 0) return;
+
+        bool? updates = _autoUpdates switch { "on" => true, "off" => false, _ => null };
+        bool? files = _autoFiles switch { "on" => true, "off" => false, _ => null };
+        _busy = true;
+        _error = null;
+        try
+        {
+            for (var i = 0; i < solutions.Count; i++)
+            {
+                _bulkProgress = $"Saving {i + 1} of {solutions.Count}...";
+                StateHasChanged();
+                var result = await SetOneAutomaticAsync(solutions[i], updates, files);
+                foreach (var row in _rows!.Where(r => r.SolutionId == solutions[i])) _results[row.RepositoryId] = result;
+            }
+            _selected.Clear();
+        }
+        finally
+        {
+            _busy = false;
+            _bulkProgress = null;
+        }
+        await ReloadKeepingResultsAsync();
+    }
+
+    private async Task<RowResult> SetOneAutomaticAsync(int solutionId, bool? updates, bool? files)
+    {
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var changed = await scope.ServiceProvider.GetRequiredService<ProjectService>()
+                .SetAutomaticPullRequestsAsync(solutionId, updates, files);
+            return new RowResult(changed ? "Automatic pull requests saved for this solution." : "Automatic pull requests were already set this way.", null, IsProblem: false);
+        }
+        catch (PlanValidationException ex)
+        {
+            return new RowResult(ex.Errors.Values.First(), null, IsProblem: true);
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            return new RowResult("Not changed: only people who manage this solution can change its automatic pull requests.", null, IsProblem: true);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not change the automatic pull requests of solution {SolutionId}.", solutionId);
+            return new RowResult("Something went wrong, so nothing was changed. Try again in a moment.", null, IsProblem: true);
+        }
     }
 
     private async Task<RowResult> ChangeOneTemplateAsync(RepositoryListRow row, string key, string name)
