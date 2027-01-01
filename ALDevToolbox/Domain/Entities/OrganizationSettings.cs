@@ -206,6 +206,15 @@ public class OrganizationSettings
     public bool AutoMergeWorkspaceFiles { get; set; }
 
     /// <summary>
+    /// The time of day, in the organisation's display time zone
+    /// (<see cref="DisplayTimeZoneId"/>), the nightly repository pass runs: the
+    /// workspace files check, the app.json rescan and the automatic pull requests.
+    /// Null keeps the original 05:00 UTC. See
+    /// <see cref="Services.GitHub.DependencyDriftScheduler"/>.
+    /// </summary>
+    public TimeOnly? RepositoryCheckTime { get; set; }
+
+    /// <summary>
     /// Which pull requests the workbench builds, by the branch they go into. Every one
     /// by default. See <see cref="ValueObjects.PullRequestBuildBranches"/> and
     /// <c>Services.GitHub.PullRequestBuildPolicyService</c>.

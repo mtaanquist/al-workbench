@@ -199,17 +199,17 @@
     </div>
 </div>
 
-@* Automatic update pull requests (#1104). Only an existing solution with a GitHub
-   repository can have them: the pull requests go to GitHub, as the person who
-   turned this on. *@
-@if (LoadedProject is not null && (Edit.AutoUpdatePullRequests || Edit.Repos.Any(r => r.Provider == RepositoryProvider.GitHub && !r.IsBlank())))
+@* Automatic pull requests: Business Central version updates (#1104) and workspace files.
+   Only an existing solution with a GitHub repository can have them: the pull requests go
+   to GitHub, as the person who last turned either on. *@
+@if (LoadedProject is not null && (AnyEditOn || Edit.Repos.Any(r => r.Provider == RepositoryProvider.GitHub && !r.IsBlank())))
 {
     <div class="form-sec__head">
-        <h2 class="card__title">Business Central version updates</h2>
+        <h2 class="card__title">Automatic pull requests</h2>
     </div>
     <div class="card">
         <div class="card__body">
-            @if (LoadedProject.AutoUpdatePullRequests && Edit.AutoUpdatePullRequests && LoadedProject.AutoUpdatePullRequestsBlocked is { Length: > 0 } held)
+            @if (AnySavedOn && AnyEditOn && LoadedProject.AutoUpdatePullRequestsBlocked is { Length: > 0 } held)
             {
                 <Alert Tone="AlertTone.Warn">
                     <span>Pull requests have stopped: @HeldText(held)@(CanManage ? "" : " Ask someone who manages this solution to resume them.")</span>
@@ -229,15 +229,31 @@
                     <span>Open a pull request when the customer moves to a newer Business Central</span>
                 </label>
                 <small class="field__hint">
-                    Checked every night against the customer's production environment, or their sandbox if there is no production.
+                    Checked once a day against the customer's production environment, or their sandbox if there is no production.
                     Each GitHub repository whose app.json targets an older Business Central gets one pull request per new version. Close it and it stays closed.
-                    @OwnerHint
                     @if (Edit.AutoUpdatePullRequests != LoadedProject.AutoUpdatePullRequests)
                     {
                         <strong>Save the solution to turn this @(Edit.AutoUpdatePullRequests ? "on" : "off").</strong>
                     }
                 </small>
             </div>
+            <div class="field">
+                <label class="@(Edit.AutoWorkspaceFilesPullRequests ? "check is-checked" : "check")">
+                    <input id="pd-auto-workspace-files-prs" type="checkbox" checked="@Edit.AutoWorkspaceFilesPullRequests" disabled="@(Saving || !CanManage)"
+                           @onchange="ToggleAutoWorkspaceFiles" />
+                    <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
+                    <span>Open a pull request when a repository's workspace files are out of date</span>
+                </label>
+                <small class="field__hint">
+                    Checked once a day against the files your organisation keeps the same in every repository, shown in the Workspace files column of the Repositories list.
+                    Close it and it stays closed until your organisation changes those files.
+                    @if (Edit.AutoWorkspaceFilesPullRequests != LoadedProject.AutoWorkspaceFilesPullRequests)
+                    {
+                        <strong>Save the solution to turn this @(Edit.AutoWorkspaceFilesPullRequests ? "on" : "off").</strong>
+                    }
+                </small>
+            </div>
+            <p id="pd-auto-prs-owner" class="field__hint">@OwnerHint</p>
         </div>
     </div>
 }
@@ -327,8 +343,7 @@
     {
         get
         {
-            var savedOn = LoadedProject?.AutoUpdatePullRequests == true;
-            if (!Edit.AutoUpdatePullRequests || !savedOn)
+            if (!AnyEditOn || !AnySavedOn)
             {
                 return "Pull requests will be opened with your GitHub account.";
             }
@@ -344,7 +359,7 @@
             }
             return LoadedProject.AutoUpdatePullRequestsByUser is { } owner
                 ? $"Pull requests are opened with {owner.DisplayName}'s GitHub account."
-                : "Pull requests are opened with the GitHub account of whoever last turned this on or changed the repositories.";
+                : "Pull requests are opened with the GitHub account of whoever last turned on either option or changed the repositories.";
         }
     }
 
@@ -376,6 +391,18 @@
         Edit.AutoUpdatePullRequests = e.Value is true;
         await OnDirty.InvokeAsync();
     }
+
+    private async Task ToggleAutoWorkspaceFiles(ChangeEventArgs e)
+    {
+        Edit.AutoWorkspaceFilesPullRequests = e.Value is true;
+        await OnDirty.InvokeAsync();
+    }
+
+    /// <summary>Whether either kind of automatic pull request is ticked on the page.</summary>
+    private bool AnyEditOn => Edit.AutoUpdatePullRequests || Edit.AutoWorkspaceFilesPullRequests;
+
+    /// <summary>Whether either kind is on as last saved, which is when a person they are opened as exists.</summary>
+    private bool AnySavedOn => LoadedProject is { } p && (p.AutoUpdatePullRequests || p.AutoWorkspaceFilesPullRequests);
 
     private async Task ResumeAsync()
     {

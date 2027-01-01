@@ -185,6 +185,51 @@ public sealed class ProjectServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Both_kinds_of_automatic_pull_request_share_one_person_until_both_are_off()
+    {
+        var id = await SeedAutoUpdatingSolutionAsync();
+        var colleagueId = await SeedColleagueAsync(gitHubLinked: true);
+        _db.OrgContext.CurrentUserId = colleagueId;
+
+        // Turning the workspace files kind on makes the saver the person for both.
+        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { AutoWorkspaceFilesPullRequests = true });
+        var on = await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id);
+        (on.AutoUpdatePullRequests, on.AutoWorkspaceFilesPullRequests).Should().Be((true, true));
+        on.AutoUpdatePullRequestsByUserId.Should().Be(colleagueId);
+
+        // Turning one off keeps the person for the other.
+        _db.OrgContext.CurrentUserId = OwnerUserId;
+        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { AutoUpdatePullRequests = false });
+        var one = await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id);
+        (one.AutoUpdatePullRequests, one.AutoWorkspaceFilesPullRequests).Should().Be((false, true));
+        one.AutoUpdatePullRequestsByUserId.Should().Be(colleagueId);
+
+        // Turning the last one off forgets who.
+        await Svc(_db.NewContext()).UpdateProjectAsync(id, NewInput("CRONUS A/S") with { AutoWorkspaceFilesPullRequests = false });
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).AutoUpdatePullRequestsByUserId
+            .Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Someone_else_adding_a_repository_takes_over_automatic_workspace_files_pull_requests()
+    {
+        var id = await Svc(_db.NewContext()).CreateProjectAsync(NewInput("CRONUS A/S"));
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjects.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
+                .SetProperty(p => p.AutoWorkspaceFilesPullRequests, true)
+                .SetProperty(p => p.AutoUpdatePullRequestsByUserId, (int?)OwnerUserId));
+        }
+        var colleagueId = await SeedColleagueAsync(gitHubLinked: false);
+        _db.OrgContext.CurrentUserId = colleagueId;
+
+        await Svc(_db.NewContext()).AddRepositoryAsync(id, Payments);
+
+        (await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id)).AutoUpdatePullRequestsByUserId
+            .Should().Be(colleagueId);
+    }
+
+    [Fact]
     public async Task Resuming_automatic_update_pull_requests_takes_them_over_and_clears_the_hold_up()
     {
         await using var ctx = _db.NewContext();
@@ -192,6 +237,24 @@ public sealed class ProjectServiceTests : IDisposable
         var id = await svc.CreateProjectAsync(NewInput("CRONUS A/S"));
         await ctx.OeProjects.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
             .SetProperty(p => p.AutoUpdatePullRequests, true)
+            .SetProperty(p => p.AutoUpdatePullRequestsByUserId, (int?)null)
+            .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "the person they are opened as no longer has an active account."));
+        await LinkGitHubAsync(OwnerUserId);
+
+        await Svc(_db.NewContext()).ResumeAutoUpdatePullRequestsAsync(id);
+
+        var saved = await _db.NewContext().OeProjects.AsNoTracking().SingleAsync(p => p.Id == id);
+        saved.AutoUpdatePullRequestsByUserId.Should().Be(OwnerUserId);
+        saved.AutoUpdatePullRequestsBlocked.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Resuming_takes_over_when_only_workspace_files_pull_requests_are_on()
+    {
+        await using var ctx = _db.NewContext();
+        var id = await Svc(ctx).CreateProjectAsync(NewInput("CRONUS A/S"));
+        await ctx.OeProjects.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.AutoWorkspaceFilesPullRequests, true)
             .SetProperty(p => p.AutoUpdatePullRequestsByUserId, (int?)null)
             .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "the person they are opened as no longer has an active account."));
         await LinkGitHubAsync(OwnerUserId);

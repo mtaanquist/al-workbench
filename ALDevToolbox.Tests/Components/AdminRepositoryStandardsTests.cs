@@ -46,6 +46,7 @@ public sealed class AdminRepositoryStandardsTests : IDisposable
         // The Repositories tab renders the row that links here, so its own
         // services have to resolve too. Nothing reaches GitHub in these tests.
         _db.AddGitHubServices(_ctx.Services);
+        _ctx.Services.AddScoped(sp => _db.NewOrganizationAdminService(sp.GetRequiredService<ALDevToolbox.Data.AppDbContext>()));
         _ctx.Services.AddDataProtection();
         _ctx.Services.AddSingleton(new IconCatalog(NullLogger<IconCatalog>.Instance));
         _ctx.Services.AddSingleton(NullLoggerFactory.Instance);

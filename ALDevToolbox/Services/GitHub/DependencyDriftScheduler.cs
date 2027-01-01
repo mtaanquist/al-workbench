@@ -6,18 +6,20 @@ using Microsoft.EntityFrameworkCore;
 namespace ALDevToolbox.Services.GitHub;
 
 /// <summary>
-/// Hosted service that once a night reads every organisation's tracked repositories
+/// Hosted service that once a day reads every organisation's tracked repositories
 /// again - their workspace files, and their app.json against their solutions'
-/// environments - then opens the update pull requests of
-/// the solutions that have automatic update pull requests turned on (issue #1104).
+/// environments - then opens the pull requests of the solutions that have automatic
+/// update pull requests (issue #1104) or automatic workspace files pull requests turned on.
 ///
 /// <para>
-/// It runs at <see cref="SweepHourUtc"/>, after <see cref="ObjectExplorer.Bc.EnvironmentRefreshScheduler"/>
-/// has re-read the environments, so a customer moved to a new Business Central during
-/// the day is measured against it by the morning. Until this ran, only a release import
-/// or "Check again" rescanned. Mirrors <see cref="ObjectExplorer.Projects.PreviewCheckScheduler"/>:
-/// the organisations table carries no tenant filter, so enumerating it needs no bypass,
-/// and the per-org work runs inside that org's <see cref="AmbientOrganizationScope"/>.
+/// Each organisation picks the time of day (<see cref="OrganizationSettings.RepositoryCheckTime"/>,
+/// in its display time zone), so the builds those pull requests start can have the night;
+/// without one it runs at <see cref="DefaultHourUtc"/>, after
+/// <see cref="ObjectExplorer.Bc.EnvironmentRefreshScheduler"/> has re-read the environments.
+/// Until this ran, only a release import or "Check again" rescanned. Mirrors
+/// <see cref="ObjectExplorer.Projects.PreviewCheckScheduler"/>: the organisations table
+/// carries no tenant filter, so enumerating it needs no bypass, and the per-org work
+/// (reading its time included) runs inside that org's <see cref="AmbientOrganizationScope"/>.
 /// The pull requests of each solution are opened as the person who turned the setting
 /// on, in a scope of their own; when that person is gone, the solution shows why
 /// instead. Opt out with <c>DISABLE_DEPENDENCY_DRIFT_SCHEDULER=1</c>. See
@@ -26,8 +28,16 @@ namespace ALDevToolbox.Services.GitHub;
 /// </summary>
 public sealed class DependencyDriftScheduler : PolledScheduler
 {
-    /// <summary>The UTC hour the nightly pass runs in, after the environment refresh.</summary>
-    internal const int SweepHourUtc = 5;
+    /// <summary>The UTC hour the pass runs in for an organisation that has not picked a time.</summary>
+    internal const int DefaultHourUtc = 5;
+
+    /// <summary>
+    /// How long after its time a pass may still start. Wide, because the organisations
+    /// are passed one after another in one tick and a pass can take a long while: an
+    /// organisation whose time comes up meanwhile still runs once the earlier ones finish,
+    /// and so does one whose time fell inside a restart.
+    /// </summary>
+    internal static readonly TimeSpan Window = TimeSpan.FromHours(6);
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(5);
 
@@ -35,7 +45,8 @@ public sealed class DependencyDriftScheduler : PolledScheduler
     private readonly TimeProvider _clock;
     private readonly ILogger<DependencyDriftScheduler> _logger;
 
-    private DateOnly? _lastSweptUtcDate;
+    /// <summary>The local date of each organisation's last pass, so one runs once a day.</summary>
+    private readonly Dictionary<int, DateOnly> _lastRunDates = new();
 
     public DependencyDriftScheduler(
         IServiceProvider services,
@@ -59,24 +70,85 @@ public sealed class DependencyDriftScheduler : PolledScheduler
         _logger = logger;
     }
 
-    /// <summary>Whether a poll at <paramref name="nowUtc"/> should sweep: inside the sweep hour and not yet done today.</summary>
-    internal static bool IsDue(DateTime nowUtc, DateOnly? lastSweptUtcDate) =>
-        nowUtc.Hour == SweepHourUtc && lastSweptUtcDate != DateOnly.FromDateTime(nowUtc);
+    /// <summary>
+    /// The organisation-local date whose pass is due at <paramref name="nowUtc"/>, or null
+    /// when none is: due from <paramref name="runTime"/> in <paramref name="zone"/> for
+    /// <see cref="Window"/>, once per date. Yesterday's time counts too, so a time late in
+    /// the evening keeps its whole window past midnight. A null time is
+    /// <see cref="DefaultHourUtc"/> in UTC.
+    /// </summary>
+    internal static DateOnly? DueRunDate(DateTime nowUtc, TimeOnly? runTime, TimeZoneInfo zone, DateOnly? lastRunDate)
+    {
+        if (runTime is null)
+        {
+            runTime = new TimeOnly(DefaultHourUtc, 0);
+            zone = TimeZoneInfo.Utc;
+        }
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), zone);
+        var today = DateOnly.FromDateTime(local);
+        foreach (var date in new[] { today, today.AddDays(-1) })
+        {
+            var start = date.ToDateTime(runTime.Value);
+            if (local >= start && local < start + Window && lastRunDate != date) return date;
+        }
+        return null;
+    }
 
     protected override async Task TickAsync(CancellationToken ct)
     {
         await CheckDeferredRepositoriesAsync(ct).ConfigureAwait(false);
 
-        var nowUtc = _clock.GetUtcNow().UtcDateTime;
-        if (!IsDue(nowUtc, _lastSweptUtcDate)) return;
-
-        await SweepAsync(ct).ConfigureAwait(false);
-        _lastSweptUtcDate = DateOnly.FromDateTime(nowUtc);
+        var orgs = await SweptOrganizations.ListAsync(_services, ct).ConfigureAwait(false);
+        var opened = 0;
+        foreach (var (orgId, isSystem) in orgs)
+        {
+            try
+            {
+                // Read per organisation: the passes before this one may have taken a while.
+                var nowUtc = _clock.GetUtcNow().UtcDateTime;
+                var (runTime, zone) = await ReadRunTimeAsync(orgId, isSystem, ct).ConfigureAwait(false);
+                var last = _lastRunDates.TryGetValue(orgId, out var d) ? d : (DateOnly?)null;
+                if (DueRunDate(nowUtc, runTime, zone, last) is not { } date) continue;
+                // Marked before the pass, so a pass that throws is not started again on
+                // every poll for the rest of the window; the next day tries again.
+                _lastRunDates[orgId] = date;
+                opened += await SweepOrganizationAsync(orgId, isSystem, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "DependencyDriftScheduler sweep failed for org {OrgId}.", orgId);
+            }
+        }
+        if (opened > 0)
+        {
+            _logger.LogInformation("DependencyDriftScheduler opened {Count} pull request(s).", opened);
+        }
     }
 
     /// <summary>
-    /// One pass over every active org. Internal so a test can drive it directly against
-    /// a seeded database. Returns how many pull requests were opened.
+    /// The organisation's chosen time and the zone it is in. A zone this host cannot
+    /// resolve reads as UTC, as <see cref="Organizations.DisplayTimeZone"/> shows it.
+    /// </summary>
+    private async Task<(TimeOnly? RunTime, TimeZoneInfo Zone)> ReadRunTimeAsync(int orgId, bool isSystem, CancellationToken ct)
+    {
+        using var ambient = AmbientOrganizationScope.Enter(
+            AmbientOrganizationScope.OrganizationIdentity.ForOrganization(orgId, isSystem));
+        await using var scope = _services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var row = await db.OrganizationSettings.AsNoTracking()
+            .Where(s => s.OrganizationId == orgId)
+            .Select(s => new { s.RepositoryCheckTime, s.DisplayTimeZoneId })
+            .FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        var zone = !string.IsNullOrWhiteSpace(row?.DisplayTimeZoneId)
+                   && TimeZoneInfo.TryFindSystemTimeZoneById(row.DisplayTimeZoneId, out var found)
+            ? found
+            : TimeZoneInfo.Utc;
+        return (row?.RepositoryCheckTime, zone);
+    }
+
+    /// <summary>
+    /// One pass over every active org, whatever their time. Internal so a test can drive
+    /// it directly against a seeded database. Returns how many pull requests were opened.
     /// </summary>
     internal async Task<int> SweepAsync(CancellationToken ct)
     {
@@ -97,7 +169,7 @@ public sealed class DependencyDriftScheduler : PolledScheduler
 
         if (opened > 0)
         {
-            _logger.LogInformation("DependencyDriftScheduler opened {Count} update pull request(s).", opened);
+            _logger.LogInformation("DependencyDriftScheduler opened {Count} pull request(s).", opened);
         }
         return opened;
     }
@@ -117,12 +189,15 @@ public sealed class DependencyDriftScheduler : PolledScheduler
         await CheckWorkspaceFilesAsync(scope.ServiceProvider, orgId, ct).ConfigureAwait(false);
 
         // The scan needs an imported release to file its findings under; an
-        // organisation without one has never had the panel either.
-        if (await drift.NewestFirstPartyReleaseIdAsync(ct).ConfigureAwait(false) is not { } releaseId) return 0;
-        await drift.ScanForReleaseAsync(releaseId, ct).ConfigureAwait(false);
+        // organisation without one has never had the panel either, and has no update
+        // pull requests to open. Workspace files pull requests need no release.
+        if (await drift.NewestFirstPartyReleaseIdAsync(ct).ConfigureAwait(false) is { } releaseId)
+        {
+            await drift.ScanForReleaseAsync(releaseId, ct).ConfigureAwait(false);
+        }
 
         var solutions = await db.OeProjects.AsNoTracking()
-            .Where(p => p.AutoUpdatePullRequests && p.DeletedAt == null)
+            .Where(p => (p.AutoUpdatePullRequests || p.AutoWorkspaceFilesPullRequests) && p.DeletedAt == null)
             .Select(p => new
             {
                 p.Id,
@@ -233,12 +308,22 @@ public sealed class DependencyDriftScheduler : PolledScheduler
         await using var scope = _services.CreateAsyncScope();
         try
         {
-            var result = await scope.ServiceProvider.GetRequiredService<DependencyDriftService>()
+            // Both kinds in one scope, so they share the person's pace. Each does nothing
+            // when its own setting is off.
+            var updates = await scope.ServiceProvider.GetRequiredService<DependencyDriftService>()
                 .OpenAutomaticPullRequestsAsync(projectId, pace, ct).ConfigureAwait(false);
+            var result = updates;
+            if (!updates.RateLimited)
+            {
+                var files = await scope.ServiceProvider.GetRequiredService<RepositoryFilesService>()
+                    .OpenAutomaticPullRequestsAsync(projectId, pace, ct).ConfigureAwait(false);
+                result = new AutomaticUpdatePullRequests(
+                    updates.Opened + files.Opened, updates.Blocked ?? files.Blocked, files.RateLimited);
+            }
             if (result.Blocked is { } reason)
             {
                 _logger.LogInformation(
-                    "Automatic update pull requests for solution {ProjectId} as user {UserId} were held up: {Reason}",
+                    "Automatic pull requests for solution {ProjectId} as user {UserId} were held up: {Reason}",
                     projectId, userId, reason);
             }
             return result;
