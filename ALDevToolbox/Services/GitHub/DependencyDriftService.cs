@@ -1326,6 +1326,17 @@ public sealed class DependencyDriftService
         return new AutomaticUpdatePullRequests(opened, blocked, rateLimited);
     }
 
+    /// <summary>
+    /// Keeps this instance's writes to <paramref name="pace"/>, so a workspace files run
+    /// sharing it in the same scope (<see cref="RepositoryFilesService"/>) keeps the same
+    /// spacing as the update pull requests before it. Null stops pacing.
+    /// </summary>
+    internal void UsePace(GitHubWritePace? pace) => _pace = pace;
+
+    /// <summary>Whether the signed-in person may manage the solution, for a run opened as them.</summary>
+    internal Task<bool> CanManageProjectAsync(int projectId, int? createdByUserId, CancellationToken ct) =>
+        _projectAccess.CanManageAsync(projectId, createdByUserId, ct);
+
     /// <summary>The pause when the person automatic update pull requests are opened as can no longer manage the solution.</summary>
     public const string AutomaticNoAccessMessage =
         "the person they are opened as can no longer manage this solution.";
@@ -1360,7 +1371,7 @@ public sealed class DependencyDriftService
     private const string RateLimitedRefusal =
         "GitHub is limiting how fast your account can make changes just now. Wait a few minutes, then try again.";
 
-    private static string AutomaticReadinessRefusal(GitHubRepositoryReadiness readiness) => readiness switch
+    internal static string AutomaticReadinessRefusal(GitHubRepositoryReadiness readiness) => readiness switch
     {
         GitHubRepositoryReadiness.NotConfigured => "GitHub is not set up on this server.",
         GitHubRepositoryReadiness.NotConnected =>
@@ -1431,7 +1442,7 @@ public sealed class DependencyDriftService
     /// Waits until <see cref="WriteSpacing"/> has passed since the last write, when the
     /// run is pacing itself. Called before every request that creates something on GitHub.
     /// </summary>
-    private async Task PaceWriteAsync(CancellationToken ct)
+    internal async Task PaceWriteAsync(CancellationToken ct)
     {
         if (_pace is null) return;
         if (_pace.LastWriteAt is { } last)

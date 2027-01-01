@@ -333,14 +333,27 @@ public sealed class ProjectService
         if (input.BcVersionOverride is not null) project.BcVersionOverride = versionOverride;
         project.UpdatedAt = DateTime.UtcNow;
         var toggled = false;
+        var turnedOn = false;
         if (input.AutoUpdatePullRequests is { } auto && auto != project.AutoUpdatePullRequests)
         {
-            // Turning it on makes the saver the person the pull requests are opened
-            // as, the same rule as building on push (#1104).
             project.AutoUpdatePullRequests = auto;
-            project.AutoUpdatePullRequestsByUserId = auto ? _orgContext.CurrentUserId : null;
-            project.AutoUpdatePullRequestsBlocked = null;
+            turnedOn |= auto;
             toggled = true;
+        }
+        if (input.AutoWorkspaceFilesPullRequests is { } autoFiles && autoFiles != project.AutoWorkspaceFilesPullRequests)
+        {
+            project.AutoWorkspaceFilesPullRequests = autoFiles;
+            turnedOn |= autoFiles;
+            toggled = true;
+        }
+        if (toggled)
+        {
+            // Turning either on makes the saver the person both kinds of pull request
+            // are opened as, the same rule as building on push (#1104). Turning one off
+            // leaves the other with whoever it had; turning both off forgets them.
+            if (turnedOn) project.AutoUpdatePullRequestsByUserId = _orgContext.CurrentUserId;
+            else if (!HasAutomaticPullRequests(project)) project.AutoUpdatePullRequestsByUserId = null;
+            project.AutoUpdatePullRequestsBlocked = null;
         }
 
         var gitHubBefore = GitHubRepositoryKeys(project);
@@ -384,7 +397,7 @@ public sealed class ProjectService
             .FirstOrDefaultAsync(c => c.Id == projectId && c.DeletedAt == null, ct)
             ?? throw Validation("Name", "This solution no longer exists.");
         await _access.EnsureCanManageAsync(project.Id, project.CreatedByUserId, ct);
-        if (!project.AutoUpdatePullRequests) return;
+        if (!HasAutomaticPullRequests(project)) return;
         // Taking it over without a GitHub account would only swap one reason it has
         // stopped for another, and clear the warning until the night says so again.
         if (!await HasGitHubAccountAsync(userId, ct))
@@ -780,7 +793,7 @@ public sealed class ProjectService
     /// </summary>
     private async Task FollowRepositoryChangeAsync(OeProject project, CancellationToken ct)
     {
-        if (!project.AutoUpdatePullRequests) return;
+        if (!HasAutomaticPullRequests(project)) return;
         if (_orgContext.CurrentUserId is not { } userId || userId == project.AutoUpdatePullRequestsByUserId) return;
 
         var linked = await HasGitHubAccountAsync(userId, ct);
@@ -790,6 +803,10 @@ public sealed class ProjectService
             "User {UserId} changed the repositories of solution {ProjectId}, so its automatic update pull requests are now opened as them (GitHub account connected: {Linked}).",
             userId, project.Id, linked);
     }
+
+    /// <summary>Whether the nightly pass opens either kind of pull request for the solution on its own.</summary>
+    private static bool HasAutomaticPullRequests(OeProject project) =>
+        project.AutoUpdatePullRequests || project.AutoWorkspaceFilesPullRequests;
 
     /// <summary>The solution's repositories of every provider, keyed the way <see cref="ReconcileRepositories"/> matches them.</summary>
     private static HashSet<string> RepositoryKeys(OeProject project) =>
@@ -1602,6 +1619,10 @@ public sealed class ProjectService
 /// Whether the nightly drift check opens update pull requests on its own (#1104). Null
 /// leaves it as it is; a create always starts with it off.
 /// </param>
+/// <param name="AutoWorkspaceFilesPullRequests">
+/// Whether the nightly pass also opens workspace files pull requests on its own. Null
+/// leaves it as it is; a create always starts with it off.
+/// </param>
 /// <param name="BcVersionOverride">
 /// The Business Central version an on-premises solution's repositories are measured
 /// against, set by hand. Null leaves it as it is, blank clears it; a create ignores it.
@@ -1615,6 +1636,7 @@ public sealed record ProjectInput(
     bool? AutoUpdatePullRequests = null,
     ProjectHostingType? HostingType = null,
     ProjectKind Kind = ProjectKind.Customer,
+    bool? AutoWorkspaceFilesPullRequests = null,
     string? BcVersionOverride = null);
 
 /// <summary>

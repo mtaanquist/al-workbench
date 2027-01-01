@@ -45,6 +45,7 @@ internal sealed class ProjectConfiguration : IEntityTypeConfiguration<OeProject>
         entity.Property(e => e.DiscoveredAt).HasColumnName("discovered_at");
         entity.Property(e => e.DiscoveryError).HasColumnName("discovery_error");
         entity.Property(e => e.AutoUpdatePullRequests).HasColumnName("auto_update_pull_requests").HasDefaultValue(false);
+        entity.Property(e => e.AutoWorkspaceFilesPullRequests).HasColumnName("auto_workspace_files_pull_requests").HasDefaultValue(false);
         entity.Property(e => e.AutoUpdatePullRequestsByUserId).HasColumnName("auto_update_pull_requests_by_user_id");
         entity.Property(e => e.AutoUpdatePullRequestsBlocked).HasColumnName("auto_update_pull_requests_blocked").HasMaxLength(500);
 

@@ -18,7 +18,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20270525000000_AddBcVersionOverride";
+    public override string LastMigrationId => "20270525000000_AddAutomaticWorkspaceFilesPullRequests";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1499,10 +1499,6 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(500)")
                     .HasColumnName("path");
 
-                b.Property<int?>("ProjectId")
-                    .HasColumnType("integer")
-                    .HasColumnName("project_id");
-
                 b.Property<string>("Proposed")
                     .IsRequired()
                     .HasMaxLength(100)
@@ -1523,9 +1519,6 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("EnvironmentId")
                     .HasDatabaseName("ix_github_repository_drift_environment_id");
-
-                b.HasIndex("ProjectId")
-                    .HasDatabaseName("ix_github_repository_drift_project_id");
 
                 b.HasIndex("ReleaseId");
 
@@ -1746,6 +1739,52 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("ux_github_workbench_branch_heads_org_repo_branch");
 
                 b.ToTable("github_workbench_branch_heads");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubWorkspaceFilesOffer", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer")
+                    .HasColumnName("id");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Fingerprint")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)")
+                    .HasColumnName("fingerprint");
+
+                b.Property<bool>("IsAutomatic")
+                    .HasColumnType("boolean")
+                    .HasColumnName("is_automatic");
+
+                b.Property<DateTime>("OfferedAt")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("offered_at");
+
+                b.Property<int>("OrganizationId")
+                    .HasColumnType("integer")
+                    .HasColumnName("organization_id");
+
+                b.Property<int?>("PullRequestNumber")
+                    .HasColumnType("integer")
+                    .HasColumnName("pull_request_number");
+
+                b.Property<string>("Repository")
+                    .IsRequired()
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)")
+                    .HasColumnName("repository");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OrganizationId", "Repository", "Fingerprint")
+                    .IsUnique()
+                    .HasDatabaseName("ux_github_workspace_files_offers_org_repo_fingerprint");
+
+                b.ToTable("github_workspace_files_offers");
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.Invite", b =>
@@ -3640,6 +3679,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("integer")
                     .HasColumnName("auto_update_pull_requests_by_user_id");
 
+                b.Property<bool>("AutoWorkspaceFilesPullRequests")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(false)
+                    .HasColumnName("auto_workspace_files_pull_requests");
+
                 b.Property<string>("BcClientId")
                     .HasColumnType("text")
                     .HasColumnName("bc_client_id");
@@ -3697,11 +3742,6 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(50)
                     .HasColumnType("character varying(50)")
                     .HasColumnName("bc_version");
-
-                b.Property<string>("BcVersionOverride")
-                    .HasMaxLength(20)
-                    .HasColumnType("character varying(20)")
-                    .HasColumnName("bc_version_override");
 
                 b.Property<string>("ClientUrl")
                     .HasMaxLength(500)
@@ -6364,6 +6404,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("boolean")
                     .HasDefaultValue(false)
                     .HasColumnName("record_user_activity");
+
+                b.Property<TimeOnly?>("RepositoryCheckTime")
+                    .HasColumnType("time without time zone")
+                    .HasColumnName("repository_check_time");
 
                 b.Property<bool>("RequireStrongAuth")
                     .HasColumnType("boolean")
@@ -9294,11 +9338,6 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
 
-                b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeProject", "Project")
-                    .WithMany()
-                    .HasForeignKey("ProjectId")
-                    .OnDelete(DeleteBehavior.Cascade);
-
                 b.HasOne("ALDevToolbox.Domain.Entities.ObjectExplorer.OeRelease", "Release")
                     .WithMany()
                     .HasForeignKey("ReleaseId")
@@ -9308,8 +9347,6 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Environment");
 
                 b.Navigation("Organization");
-
-                b.Navigation("Project");
 
                 b.Navigation("Release");
             });
@@ -9348,6 +9385,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubWorkbenchBranchHead", b =>
+            {
+                b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                    .WithMany()
+                    .HasForeignKey("OrganizationId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Organization");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubWorkspaceFilesOffer", b =>
             {
                 b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
                     .WithMany()
