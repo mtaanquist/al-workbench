@@ -14,7 +14,7 @@ using NpgsqlTypes;
 namespace ALDevToolbox.Data.Migrations;
 
 [DbContext(typeof(AppDbContext))]
-[Migration("20270525000000_AddBcVersionOverride")]
+[Migration("20270526000000_AddBcVersionOverride")]
 partial class AddBcVersionOverride
 {
     /// <inheritdoc />
@@ -1744,6 +1744,52 @@ partial class AddBcVersionOverride
                     .HasDatabaseName("ux_github_workbench_branch_heads_org_repo_branch");
 
                 b.ToTable("github_workbench_branch_heads");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubWorkspaceFilesOffer", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer")
+                    .HasColumnName("id");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Fingerprint")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)")
+                    .HasColumnName("fingerprint");
+
+                b.Property<bool>("IsAutomatic")
+                    .HasColumnType("boolean")
+                    .HasColumnName("is_automatic");
+
+                b.Property<DateTime>("OfferedAt")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("offered_at");
+
+                b.Property<int>("OrganizationId")
+                    .HasColumnType("integer")
+                    .HasColumnName("organization_id");
+
+                b.Property<int?>("PullRequestNumber")
+                    .HasColumnType("integer")
+                    .HasColumnName("pull_request_number");
+
+                b.Property<string>("Repository")
+                    .IsRequired()
+                    .HasMaxLength(300)
+                    .HasColumnType("character varying(300)")
+                    .HasColumnName("repository");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OrganizationId", "Repository", "Fingerprint")
+                    .IsUnique()
+                    .HasDatabaseName("ux_github_workspace_files_offers_org_repo_fingerprint");
+
+                b.ToTable("github_workspace_files_offers");
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.Invite", b =>
@@ -3637,6 +3683,12 @@ partial class AddBcVersionOverride
                 b.Property<int?>("AutoUpdatePullRequestsByUserId")
                     .HasColumnType("integer")
                     .HasColumnName("auto_update_pull_requests_by_user_id");
+
+                b.Property<bool>("AutoWorkspaceFilesPullRequests")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(false)
+                    .HasColumnName("auto_workspace_files_pull_requests");
 
                 b.Property<string>("BcClientId")
                     .HasColumnType("text")
@@ -6342,11 +6394,30 @@ partial class AddBcVersionOverride
                     .HasColumnType("integer")
                     .HasColumnName("organization_id");
 
+                b.PrimitiveCollection<List<string>>("PullRequestBuildBranchList")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("text[]")
+                    .HasColumnName("pull_request_build_branch_list")
+                    .HasDefaultValueSql("'{}'::text[]");
+
+                b.Property<string>("PullRequestBuildBranches")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)")
+                    .HasDefaultValue("All")
+                    .HasColumnName("pull_request_build_branches");
+
                 b.Property<bool>("RecordUserActivity")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("boolean")
                     .HasDefaultValue(false)
                     .HasColumnName("record_user_activity");
+
+                b.Property<TimeOnly?>("RepositoryCheckTime")
+                    .HasColumnType("time without time zone")
+                    .HasColumnName("repository_check_time");
 
                 b.Property<bool>("RequireStrongAuth")
                     .HasColumnType("boolean")
@@ -9331,6 +9402,17 @@ partial class AddBcVersionOverride
             });
 
         modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubWorkbenchBranchHead", b =>
+            {
+                b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
+                    .WithMany()
+                    .HasForeignKey("OrganizationId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Organization");
+            });
+
+        modelBuilder.Entity("ALDevToolbox.Domain.Entities.GitHubWorkspaceFilesOffer", b =>
             {
                 b.HasOne("ALDevToolbox.Domain.Entities.Organization", "Organization")
                     .WithMany()
