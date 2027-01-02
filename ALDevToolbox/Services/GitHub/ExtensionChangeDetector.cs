@@ -92,6 +92,40 @@ public sealed class ExtensionChangeDetector
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="headSha"/> changes anything a build compiles since
+    /// <paramref name="baseSha"/>, an earlier commit of the same branch. For a push whose
+    /// own starting commit was never built (it was skipped, or several merges landed one
+    /// after another) but an earlier one was: the whole stretch since that build is what
+    /// decides. True whenever that cannot be established, including when
+    /// <paramref name="headSha"/> does not simply follow <paramref name="baseSha"/>.
+    /// </summary>
+    public async Task<bool> ChangesExtensionsSinceAsync(
+        long installationId, string repositoryFullName, string baseSha, string headSha, CancellationToken ct = default)
+    {
+        if (!TrySplit(repositoryFullName, out var owner, out var repo)) return true;
+        try
+        {
+            var token = await _github.GetInstallationTokenAsync(installationId, ct);
+            var compared = await _github.CompareChangedPathsAsync(token, owner, repo, baseSha, headSha, ct);
+            if (compared is null) return true;
+            if (compared.Status == "identical") return false;
+            // Behind or diverged: the branch no longer holds what was built, so the build
+            // says nothing about this commit.
+            if (compared.Status != "ahead" || compared.Paths is not { } paths) return true;
+            // Commits that change no file at all leave the same content as the build.
+            if (paths.Count == 0) return false;
+            return await ChangesExtensionsAsync(token, owner, repo, headSha, paths, ct);
+        }
+        catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException)
+        {
+            _logger.LogWarning(ex,
+                "Could not tell whether {Repository} at {HeadSha} changes an extension since {BaseSha}; it is built.",
+                repositoryFullName, headSha, baseSha);
+            return true;
+        }
+    }
+
     private async Task<bool> ChangesExtensionsAsync(
         string token, string owner, string repo, string headSha, IReadOnlyCollection<string> paths, CancellationToken ct)
     {

@@ -52,9 +52,16 @@ public sealed class PushBuildService
     /// built, rather than whether the push merely followed the last one recorded, is what
     /// keeps code from going unbuilt when the push before it was forced, refused, missed,
     /// still in flight, or pushed before building on push was turned on.</para>
+    ///
+    /// <para>When the commit the push started from was never built, because that push was
+    /// skipped itself or several merges landed one after another, the pipeline's newest
+    /// build that did not fail stands in for it: <paramref name="changesExtensionsSince"/>
+    /// is asked whether anything a build compiles changed between that build's commit and
+    /// this one, once per distinct commit. Without it such a push is always built.</para>
     /// </summary>
     public async Task<List<PushBuildDue>> ListDueAsync(
-        GitHubPushJob push, CancellationToken ct = default, Func<CancellationToken, Task<bool>>? changesExtensions = null)
+        GitHubPushJob push, CancellationToken ct = default, Func<CancellationToken, Task<bool>>? changesExtensions = null,
+        Func<string, CancellationToken, Task<bool>>? changesExtensionsSince = null)
     {
         if (!IsBuildable(push)) return [];
 
@@ -118,13 +125,68 @@ public sealed class PushBuildService
         var due = pipelines.Where(p => !p.AlreadyBuilt).ToList();
         var unchanged = due.Any(p => p.BeforeBuilt)
                         && (push.DocumentationOnly || (changesExtensions is not null && !await changesExtensions(ct)));
+        var skipped = due.Where(p => unchanged && p.BeforeBuilt).Select(p => p.Id).ToHashSet();
+
+        // The rest started from a commit no build of theirs covers. Their newest build that
+        // did not fail may still cover everything since: a run of merges that each changed
+        // no extension must not build the second one just because the first was skipped.
+        var uncovered = due.Where(p => !p.BeforeBuilt).Select(p => p.Id).ToList();
+        if (uncovered.Count > 0 && changesExtensionsSince is not null)
+        {
+            var lastBuilt = await LastBuiltCommitsAsync(uncovered, repositoryIds, ct);
+            foreach (var group in lastBuilt.GroupBy(b => b.Value, StringComparer.Ordinal))
+            {
+                if (group.Key == push.HeadSha || !await changesExtensionsSince(group.Key, ct))
+                {
+                    skipped.UnionWith(group.Select(b => b.Key));
+                }
+            }
+        }
 
         return due
-            .Where(p => !(unchanged && p.BeforeBuilt))
+            .Where(p => !skipped.Contains(p.Id))
             .Select(p => p.BuildOnPushByUserId is { } userId && p.OwnerActive
                 ? new PushBuildDue(p.Id, repositoryByProject[p.ProjectId], userId, null)
                 : new PushBuildDue(p.Id, repositoryByProject[p.ProjectId], null, AutomatedBuilds.NoOwnerMessage))
             .ToList();
+    }
+
+    /// <summary>
+    /// For each of <paramref name="pipelineIds"/>, the commit of the pushed repository its
+    /// newest build against the current BC version that did not fail was (or will be)
+    /// built from. A pipeline with no such build, or whose newest one has not recorded a
+    /// commit of this repository yet, is left out, and so is always built.
+    /// </summary>
+    private async Task<Dictionary<int, string>> LastBuiltCommitsAsync(
+        List<int> pipelineIds, List<int> repositoryIds, CancellationToken ct)
+    {
+        var found = new Dictionary<int, string>();
+        foreach (var pipelineId in pipelineIds)
+        {
+            var newest = await _db.OeProjectBuilds.AsNoTracking()
+                .Where(b => b.PipelineId == pipelineId
+                            && b.BcTarget == ProjectBuildTarget.Current
+                            && b.Status != ProjectBuildStatus.Failed)
+                .OrderByDescending(b => b.Id)
+                .Select(b => new
+                {
+                    b.HeadSha,
+                    OnRepository = b.HeadRepositoryId != null && repositoryIds.Contains(b.HeadRepositoryId.Value),
+                    Pinned = b.RepoCommits
+                        .Where(c => c.ProjectRepositoryId != null && repositoryIds.Contains(c.ProjectRepositoryId.Value))
+                        .Select(c => c.CommitHash)
+                        .FirstOrDefault(),
+                })
+                .FirstOrDefaultAsync(ct);
+            var sha = newest switch
+            {
+                { OnRepository: true, HeadSha: { Length: > 0 } head } => head,
+                { Pinned: { Length: > 0 } pinned } => pinned,
+                _ => null,
+            };
+            if (sha is not null) found[pipelineId] = sha;
+        }
+        return found;
     }
 
     /// <summary>
