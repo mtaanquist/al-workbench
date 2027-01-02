@@ -232,7 +232,7 @@
                     @* The workbench's own pull requests, merged once its build of them
                        passes (#1938). Saved with the page's Save changes. *@
                     <SettingRow Name="Merge the workbench's pull requests automatically"
-                                Hint="Merged when every check passes, the repository's rules allow it, and there are no conflicts. Otherwise they stay open for review.">
+                                Hint="Merged when every check passes and there are no conflicts, without waiting for a review. AL Workbench must be on your GitHub rules' bypass list. Otherwise they stay open for review.">
                         <div class="check-list">
                             <label class="check @(_saving ? "is-disabled" : "")">
                                 <input type="checkbox" @bind="_mergeVersionUpdates" disabled="@_saving" />

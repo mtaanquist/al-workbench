@@ -31,6 +31,12 @@ public sealed record GitHubCheckRunSummary(long Id, string Name, string Status, 
 /// <summary>The check runs on a commit as far as they were read, and how many GitHub says there are.</summary>
 public sealed record GitHubCheckRuns(IReadOnlyList<GitHubCheckRunSummary> Runs, int TotalCount);
 
+/// <summary>
+/// The rules GitHub's rulesets apply to one branch, as far as a merge cares: every rule
+/// type, and the status checks a required-checks rule names.
+/// </summary>
+public sealed record GitHubBranchRules(IReadOnlyList<string> RuleTypes, IReadOnlyList<string> RequiredCheckContexts);
+
 /// <summary>Which merge buttons a repository allows, and its default branch.</summary>
 public sealed record GitHubMergeMethods(bool Squash, bool MergeCommit, bool Rebase, string DefaultBranch);
 
@@ -115,6 +121,57 @@ public sealed partial class GitHubAppClient
         // would read as a check still running.
         var total = root.TryGetProperty("total_count", out var t) && t.TryGetInt32(out var count) ? count : 0;
         return total == 0 ? null : StringOf(root, "state");
+    }
+
+    /// <summary>
+    /// The commit status contexts on <paramref name="sha"/> that reported success (the older
+    /// status API), for matching a ruleset's required checks by name.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ListPassedStatusContextsAsync(
+        string credential, string owner, string repo, string sha, CancellationToken ct = default)
+    {
+        using var request = NewRequest(
+            HttpMethod.Get, $"{RepoPath(owner, repo)}/commits/{Uri.EscapeDataString(sha)}/status?per_page=100", credential);
+        using var document = await SendAsync(request, ct);
+        var passed = new List<string>();
+        if (document.RootElement.TryGetProperty("statuses", out var items) && items.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in items.EnumerateArray())
+            {
+                if (StringOf(item, "state") == "success") passed.Add(StringOf(item, "context"));
+            }
+        }
+        return passed;
+    }
+
+    /// <summary>
+    /// The ruleset rules that apply to <paramref name="branch"/>, from every active ruleset
+    /// on the repository and its organisation. Classic branch protection is not included:
+    /// GitHub only shows that to a token that may administer the repository.
+    /// </summary>
+    public async Task<GitHubBranchRules> GetBranchRulesAsync(
+        string credential, string owner, string repo, string branch, CancellationToken ct = default)
+    {
+        using var request = NewRequest(
+            HttpMethod.Get, $"{RepoPath(owner, repo)}/rules/branches/{EscapePath(branch)}?per_page=100", credential);
+        using var document = await SendAsync(request, ct);
+        var types = new List<string>();
+        var contexts = new List<string>();
+        if (document.RootElement.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var rule in document.RootElement.EnumerateArray())
+            {
+                var type = StringOf(rule, "type");
+                types.Add(type);
+                if (type == "required_status_checks"
+                    && rule.TryGetProperty("parameters", out var parameters) && parameters.ValueKind == JsonValueKind.Object
+                    && parameters.TryGetProperty("required_status_checks", out var checks) && checks.ValueKind == JsonValueKind.Array)
+                {
+                    contexts.AddRange(checks.EnumerateArray().Select(c => StringOf(c, "context")).Where(c => c.Length > 0));
+                }
+            }
+        }
+        return new GitHubBranchRules(types, contexts);
     }
 
     /// <summary>Which merge methods the repository allows, and its default branch.</summary>
