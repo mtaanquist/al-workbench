@@ -25,7 +25,8 @@ public sealed record AutomationTakeover(
             if (NothingPaused) return "Nothing is paused on this solution.";
             if (PullRequestsRefused)
             {
-                return "Automatic builds taken over. Automatic pull requests are still paused: you can read this solution's repositories on GitHub but not change them.";
+                return "Automatic builds taken over. Automatic pull requests are still paused: you can read this solution's repositories on GitHub but not change them. "
+                    + "Ask a GitHub owner for write access, then choose Take over again.";
             }
             var what = (PullRequests, Builds > 0) switch
             {
@@ -56,7 +57,7 @@ public sealed record AutomationTakeover(
 /// </summary>
 public sealed class AutomationTakeoverService
 {
-    private const string RefusedAs = "Not taken over";
+    private const string RefusedAs = AutomationReach.NotTakenOver;
 
     /// <summary>What someone with no GitHub account connected is told.</summary>
     public const string NotLinkedRefusal = RefusedAs + ": " + AutomationReach.NotLinkedReason;
@@ -101,56 +102,72 @@ public sealed class AutomationTakeoverService
         var userId = _orgContext.CurrentUserId
             ?? throw new InvalidOperationException("No user in scope; taking over automation needs a signed-in person.");
 
-        var project = await _db.OeProjects
-            .FirstOrDefaultAsync(p => p.Id == projectId && p.DeletedAt == null, ct)
+        var project = await _db.OeProjects.AsNoTracking()
+            .Where(p => p.Id == projectId && p.DeletedAt == null)
+            .Select(p => new
+            {
+                p.CreatedByUserId,
+                PullRequestsPaused = (p.AutoUpdatePullRequests || p.AutoWorkspaceFilesPullRequests)
+                    && p.AutoUpdatePullRequestsBlocked != null && p.AutoUpdatePullRequestsBlocked != "",
+            })
+            .FirstOrDefaultAsync(ct)
             ?? throw Refuse("This solution no longer exists.");
-        await _access.EnsureCanManageAsync(project.Id, project.CreatedByUserId, ct);
+        await _access.EnsureCanManageAsync(projectId, project.CreatedByUserId, ct);
 
-        var pullRequestsPaused = (project.AutoUpdatePullRequests || project.AutoWorkspaceFilesPullRequests)
-            && !string.IsNullOrEmpty(project.AutoUpdatePullRequestsBlocked);
-        var pipelines = await _db.OePipelines
-            .Where(p => p.ProjectId == projectId && p.DeletedAt == null
-                && ((p.PreviewCheck && p.PreviewCheckBlocked != null && p.PreviewCheckBlocked != "")
-                    || (p.BuildOnPush && p.BuildOnPushBlocked != null && p.BuildOnPushBlocked != "")))
-            .ToListAsync(ct);
-        if (!pullRequestsPaused && pipelines.Count == 0) return new AutomationTakeover(false, 0, false, []);
+        var buildsPaused = await PausedChecks(projectId).AnyAsync(ct) || await PausedPushBuilds(projectId).AnyAsync(ct);
+        if (!project.PullRequestsPaused && !buildsPaused) return new AutomationTakeover(false, 0, false, []);
 
         var reach = await AutomationReach.AskAsync(_db, _github, userId, projectId, RefusedAs, ct);
-        var takePullRequests = pullRequestsPaused && reach.MayWrite;
-        var takeBuilds = reach.MayBuild ? pipelines : [];
-        if (!takePullRequests && takeBuilds.Count == 0) throw reach.Refusal(RefusedAs);
-        var unreachable = reach.Unreachable;
+        var takePullRequests = project.PullRequestsPaused && reach.MayWrite;
+        if (!takePullRequests && !(buildsPaused && reach.MayBuild)) throw reach.Refusal(RefusedAs);
 
+        // Each write names "still paused" itself, so two people pressing Take over at
+        // once, or one pressing it as a run clears the pause, cannot both win: whoever
+        // is second changes no row, and is told what they in fact took.
         var now = DateTime.UtcNow;
-        if (takePullRequests)
+        var (tookPullRequests, builds) = (false, 0);
+        await using (var tx = await _db.Database.BeginTransactionAsync(ct))
         {
-            project.AutoUpdatePullRequestsByUserId = userId;
-            project.AutoUpdatePullRequestsBlocked = null;
-            project.UpdatedAt = now;
-        }
-        var builds = 0;
-        foreach (var pipeline in takeBuilds)
-        {
-            if (pipeline.PreviewCheck && !string.IsNullOrEmpty(pipeline.PreviewCheckBlocked))
+            if (takePullRequests)
             {
-                pipeline.PreviewCheckByUserId = userId;
-                pipeline.PreviewCheckBlocked = null;
-                builds++;
+                tookPullRequests = await _db.OeProjects
+                    .Where(p => p.Id == projectId && p.DeletedAt == null
+                        && (p.AutoUpdatePullRequests || p.AutoWorkspaceFilesPullRequests)
+                        && p.AutoUpdatePullRequestsBlocked != null && p.AutoUpdatePullRequestsBlocked != "")
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(p => p.AutoUpdatePullRequestsByUserId, userId)
+                        .SetProperty(p => p.AutoUpdatePullRequestsBlocked, (string?)null)
+                        .SetProperty(p => p.UpdatedAt, now), ct) > 0;
             }
-            if (pipeline.BuildOnPush && !string.IsNullOrEmpty(pipeline.BuildOnPushBlocked))
+            if (reach.MayBuild)
             {
-                pipeline.BuildOnPushByUserId = userId;
-                pipeline.BuildOnPushBlocked = null;
-                builds++;
+                builds += await PausedChecks(projectId).ExecuteUpdateAsync(s => s
+                    .SetProperty(p => p.PreviewCheckByUserId, userId)
+                    .SetProperty(p => p.PreviewCheckBlocked, (string?)null)
+                    .SetProperty(p => p.UpdatedAt, now), ct);
+                builds += await PausedPushBuilds(projectId).ExecuteUpdateAsync(s => s
+                    .SetProperty(p => p.BuildOnPushByUserId, userId)
+                    .SetProperty(p => p.BuildOnPushBlocked, (string?)null)
+                    .SetProperty(p => p.UpdatedAt, now), ct);
             }
-            pipeline.UpdatedAt = now;
+            await tx.CommitAsync(ct);
         }
-        await _db.SaveChangesAsync(ct);
         _logger.LogInformation(
             "User {UserId} took over the paused automation of solution {ProjectId}: pull requests {PullRequests}, {Builds} automatic build(s), {Unreachable} repository(ies) they cannot reach.",
-            userId, projectId, takePullRequests, builds, unreachable.Count);
-        return new AutomationTakeover(takePullRequests, builds, pullRequestsPaused && !takePullRequests, unreachable);
+            userId, projectId, tookPullRequests, builds, reach.Unreachable.Count);
+        // Somebody else got there first: nothing is paused any more, which is what they wanted.
+        if (!tookPullRequests && builds == 0) return new AutomationTakeover(false, 0, false, []);
+        return new AutomationTakeover(tookPullRequests, builds, project.PullRequestsPaused && !reach.MayWrite, reach.Unreachable);
     }
+
+    // A disabled pipeline is not running anything to take over; the lists leave it out too.
+    private IQueryable<OePipeline> PausedChecks(int projectId) => _db.OePipelines
+        .Where(p => p.ProjectId == projectId && p.DeletedAt == null && p.DisabledAt == null
+            && p.PreviewCheck && p.PreviewCheckBlocked != null && p.PreviewCheckBlocked != "");
+
+    private IQueryable<OePipeline> PausedPushBuilds(int projectId) => _db.OePipelines
+        .Where(p => p.ProjectId == projectId && p.DeletedAt == null && p.DisabledAt == null
+            && p.BuildOnPush && p.BuildOnPushBlocked != null && p.BuildOnPushBlocked != "");
 
     private static PlanValidationException Refuse(string message) =>
         new(new Dictionary<string, string> { ["Automation"] = message });

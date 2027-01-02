@@ -33,11 +33,12 @@ public sealed class AutomationPauseNotifier
     }
 
     /// <summary>
-    /// Sends the one notification for <paramref name="personName"/> leaving. Never
-    /// throws, except when <paramref name="ct"/> itself is cancelled: the pause it
-    /// reports is already stored and shown on the lists.
+    /// Sends the one notification for <paramref name="personName"/> leaving, and says
+    /// whether it got anywhere: false means nobody was told, and the caller undoes the
+    /// pause so the next run finds the departure again and tries again. Never throws,
+    /// except when <paramref name="ct"/> itself is cancelled.
     /// </summary>
-    public async Task NotifyAsync(
+    public async Task<bool> NotifyAsync(
         string personName, AuthoriserDeparture departure, IReadOnlyCollection<int> projectIds, CancellationToken ct = default)
     {
         try
@@ -47,14 +48,14 @@ public sealed class AutomationPauseNotifier
                 .OrderBy(p => p.Name)
                 .Select(p => p.Name)
                 .ToListAsync(ct);
-            if (solutions.Count == 0) return;
+            if (solutions.Count == 0) return true;
 
             var admins = await _db.Users.AsNoTracking()
                 .Where(u => u.Role == UserRole.Admin && u.Status == UserStatus.Active)
                 .Select(u => u.Id)
                 .ToListAsync(ct);
             var deactivated = departure == AuthoriserDeparture.Deactivated;
-            await _notifications.NotifyAsync(new Notification(
+            var told = await _notifications.TryNotifyAsync(new Notification(
                 NotificationCategory.Automation,
                 admins,
                 new NotificationSummary(
@@ -66,12 +67,17 @@ public sealed class AutomationPauseNotifier
                     email.Renderer, email.Recipient.DisplayName, email.OrganizationName, personName, deactivated,
                     solutions, email.ItemUrl, email.SettingsUrl, token)),
                 ct);
-            _logger.LogInformation(
-                "Told {Count} admin(s) that automation is paused on {SolutionCount} solution(s).", admins.Count, solutions.Count);
+            if (told)
+            {
+                _logger.LogInformation(
+                    "Told {Count} admin(s) that automation is paused on {SolutionCount} solution(s).", admins.Count, solutions.Count);
+            }
+            return told;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Could not send the paused automation notification.");
+            return false;
         }
     }
 
@@ -82,6 +88,6 @@ public sealed class AutomationPauseNotifier
         var more = solutions.Count - NamesInDetail;
         if (more > 0) named += $" and {more} more";
         return $"Paused on {solutions.Count} {(solutions.Count == 1 ? "solution" : "solutions")}: {named}. "
-            + "Take over the ones you look after on the Repositories list.";
+            + "Open the Repositories list and choose Take over on the solutions you look after.";
     }
 }

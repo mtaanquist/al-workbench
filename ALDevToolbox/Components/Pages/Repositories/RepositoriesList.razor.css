@@ -145,3 +145,10 @@
     color: var(--ink-3);
     white-space: normal;
 }
+
+/* "Take over all" beside the Paused tab, with the line that says why it is off. */
+.repos__take-all {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+}

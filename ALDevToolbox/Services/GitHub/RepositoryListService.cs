@@ -51,10 +51,16 @@ public sealed record RepositoryListFiles(
 /// </summary>
 /// <param name="What">"Automatic pull requests", "Automatic builds" or "Automatic pull requests and builds".</param>
 /// <param name="CanTakeOver">
-/// False when nobody can take it over: the GitHub App is no longer installed for the
-/// organisation, which an administrator fixes by connecting GitHub again.
+/// False when the person looking cannot take it over: they do not manage the solution,
+/// or the GitHub App is no longer installed for the organisation, which an administrator
+/// fixes by connecting GitHub again.
 /// </param>
-public sealed record RepositoryListPause(string What, string Reason, bool CanTakeOver = true);
+/// <param name="Instead">What to do when it cannot be taken over and the reason does not already say.</param>
+public sealed record RepositoryListPause(string What, string Reason, bool CanTakeOver = true, string? Instead = null)
+{
+    /// <summary>What someone who does not manage the solution is told beside its pause.</summary>
+    public const string AskAManager = "Ask someone who manages this solution to take it over.";
+}
 
 /// <summary>One repository on the Repositories list (issue #1719).</summary>
 /// <param name="Repository">
@@ -233,7 +239,8 @@ public sealed class RepositoryListService
     /// commits of any of its pipelines. The reason shown is the pull requests' when both
     /// stopped; when one person left, they are the same sentence.
     /// </summary>
-    private async Task<Dictionary<int, RepositoryListPause>> PausedAsync(List<int> projectIds, CancellationToken ct)
+    private async Task<Dictionary<int, RepositoryListPause>> PausedAsync(
+        List<int> projectIds, ProjectAccess.AccessSnapshot snapshot, CancellationToken ct)
     {
         var pullRequests = await _db.OeProjects.AsNoTracking()
             .Where(p => projectIds.Contains(p.Id)
@@ -254,10 +261,23 @@ public sealed class RepositoryListService
                 .First());
 
         var paused = new Dictionary<int, RepositoryListPause>();
-        foreach (var projectId in pullRequests.Keys.Union(builds.Keys))
+        var pausedIds = pullRequests.Keys.Union(builds.Keys).ToList();
+        if (pausedIds.Count == 0) return paused;
+        // Only decides what is offered: the take over itself checks again.
+        var manageable = (await _db.OeProjects.AsNoTracking()
+                .Where(p => pausedIds.Contains(p.Id))
+                .Where(ProjectAccess.ManageProjectPredicate(snapshot))
+                .Select(p => p.Id)
+                .ToListAsync(ct))
+            .ToHashSet();
+        foreach (var projectId in pausedIds)
         {
             var hasPullRequests = pullRequests.TryGetValue(projectId, out var pullRequestReason);
             var hasBuilds = builds.TryGetValue(projectId, out var buildReason);
+            var reason = hasPullRequests ? pullRequestReason! : buildReason!;
+            // An uninstalled App is the organisation's to fix, and its reason says how.
+            var appGone = reason == GitHubAccessService.AppNotInstalledMessage;
+            var manages = manageable.Contains(projectId);
             paused[projectId] = new RepositoryListPause(
                 (hasPullRequests, hasBuilds) switch
                 {
@@ -265,8 +285,9 @@ public sealed class RepositoryListService
                     (true, false) => "Automatic pull requests",
                     _ => "Automatic builds",
                 },
-                hasPullRequests ? pullRequestReason! : buildReason!,
-                CanTakeOver: (hasPullRequests ? pullRequestReason! : buildReason!) != GitHubAccessService.AppNotInstalledMessage);
+                reason,
+                CanTakeOver: !appGone && manages,
+                Instead: !appGone && !manages ? RepositoryListPause.AskAManager : null);
         }
         return paused;
     }
@@ -309,7 +330,7 @@ public sealed class RepositoryListService
             repositories.Select(r => new RepositoryBuildKey(r.Id, r.ProjectId, r.Slug)).ToList(), ct);
 
         var environments = await _drift.YardstickEnvironmentsAsync(projectIds, ct);
-        var paused = await PausedAsync(projectIds, ct);
+        var paused = await PausedAsync(projectIds, snapshot, ct);
 
         var checks = (await _db.GitHubRepositoryChecks.AsNoTracking().ToListAsync(ct))
             .ToDictionary(c => c.Repository, StringComparer.OrdinalIgnoreCase);

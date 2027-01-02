@@ -218,8 +218,8 @@ public sealed class PipelineService
         // would pause again helps nobody.
         if (_orgContext.CurrentUserId is { } userId)
         {
-            var reach = await AutomationReach.AskAsync(_db, _githubAccess, userId, pipeline.ProjectId, "Not resumed", ct);
-            if (!reach.MayBuild) throw reach.Refusal("Not resumed");
+            var reach = await AutomationReach.AskAsync(_db, _githubAccess, userId, pipeline.ProjectId, AutomationReach.NotResumed, ct);
+            if (!reach.MayBuild) throw reach.Refusal(AutomationReach.NotResumed);
         }
 
         if (previewCheck)

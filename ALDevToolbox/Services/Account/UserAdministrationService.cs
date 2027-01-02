@@ -279,8 +279,11 @@ public sealed class UserAdministrationService
         var actorIsSiteAdmin = await RequireActingAdminAsync(actingOrgId, ct);
         var user = await LoadUserAsync(userId, actingOrgId, ct);
         RequireMayManage(user, actorIsSiteAdmin);
-        if (user.Status == UserStatus.Disabled) user.Status = UserStatus.Active;
+        var wasDisabled = user.Status == UserStatus.Disabled;
+        if (wasDisabled) user.Status = UserStatus.Active;
         await _db.SaveChangesAsync(ct);
+        // What paused when they were disabled runs again; a pause with another cause stays (#1990).
+        if (wasDisabled) await _automationPauses.ResumeForReactivatedAsync(userId, ct);
     }
 
     /// <summary>

@@ -90,22 +90,32 @@ public sealed class NotificationService
     /// for a digest, or does not email it, for each recipient. Disabled and
     /// pending accounts get nothing.
     /// </summary>
-    public async Task NotifyAsync(Notification notification, CancellationToken ct = default)
+    public Task NotifyAsync(Notification notification, CancellationToken ct = default) =>
+        TryNotifyAsync(notification, ct);
+
+    /// <summary>
+    /// <see cref="NotifyAsync"/> for a caller that sends a thing once and so has to
+    /// know it was lost (the paused automation notice, #1990): false when delivery
+    /// failed outright, or when every recipient who was due something got nothing.
+    /// True when there was nobody to tell, which is not a failure.
+    /// </summary>
+    public async Task<bool> TryNotifyAsync(Notification notification, CancellationToken ct = default)
     {
         var orgId = _orgContext.CurrentOrganizationId;
-        if (orgId is null || notification.RecipientUserIds.Count == 0) return;
+        if (orgId is null || notification.RecipientUserIds.Count == 0) return true;
 
         try
         {
-            await DeliverAsync(notification, orgId.Value, ct);
+            return await DeliverAsync(notification, orgId.Value, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "{Category} notification could not be delivered.", notification.Category);
+            return false;
         }
     }
 
-    private async Task DeliverAsync(Notification notification, int orgId, CancellationToken ct)
+    private async Task<bool> DeliverAsync(Notification notification, int orgId, CancellationToken ct)
     {
         var recipients = await _db.Users.AsNoTracking()
             .Where(u => notification.RecipientUserIds.Contains(u.Id) && u.Status == UserStatus.Active)
@@ -117,7 +127,7 @@ public sealed class NotificationService
                 _db, projectId, recipients.Select(r => r.UserId).ToList(), ct)).ToHashSet();
             recipients = recipients.Where(r => visible.Contains(r.UserId)).ToList();
         }
-        if (recipients.Count == 0) return;
+        if (recipients.Count == 0) return true;
 
         var choices = await _preferences.GetForUsersAsync(
             recipients.Select(r => r.UserId).ToList(), notification.Category, ct);
@@ -133,7 +143,7 @@ public sealed class NotificationService
         var now = _clock.GetUtcNow().UtcDateTime;
         var listed = new List<UserNotification>();
         var digestItems = new List<NotificationDigestItem>();
-        var sent = 0;
+        var (sent, tried) = (0, 0);
         // Looked up when the first email is rendered, so a notification that is
         // only listed or kept for a digest costs no query for it.
         string? organizationName = null;
@@ -169,6 +179,7 @@ public sealed class NotificationService
                 case NotificationDelivery.Immediately when emailReady:
                     organizationName ??= await OrganizationNameAsync(_db, orgId, ct);
                     var context = new NotificationRenderContext(_renderer, recipient, organizationName, url, settingsUrl);
+                    tried++;
                     if (await TrySendAsync(notification, context, ct)) sent++;
                     break;
                 case NotificationDelivery.Daily or NotificationDelivery.Weekly:
@@ -197,6 +208,7 @@ public sealed class NotificationService
         _logger.LogInformation(
             "{Category} notification: {Listed} listed in the app, {Sent} emailed, {Kept} kept for a digest, of {Recipients} recipients.",
             notification.Category, listedCount, sent, kept, recipients.Count);
+        return listedCount + sent + kept > 0 || listed.Count + tried + digestItems.Count == 0;
     }
 
     /// <summary>

@@ -274,17 +274,22 @@ it. A new expiry date starts again. Days are counted in the solution's Business 
 
 ## Paused automation (#1990)
 
-`AutomationPauseNotifier` tells the organisation's Admins that everything one person turned
-on to run by itself (automatic pull requests, builds on new commits, nightly preview
-checks) has been paused because that person left. `AutomationPauseService` decides what an
-event is and calls it once: the first run to find the person gone, or an Admin disabling
-their account. Later runs that find the same thing send nothing, so it is one notification
-per person leaving, not one per solution or per night. It names the person and lists the
-affected solutions (the first five in the one-line form, up to thirty in the email), and
-links to the Repositories list on its Paused tab, where Take over is. It carries no
-solution of its own, so the access re-check does not apply; Admins can see every solution.
-Like Gateways it goes to Admins only. See `github-integration-phase2.md`, "When the person
-behind an automation leaves".
+`AutomationPauseNotifier` tells the organisation's Admins that what one person turned on
+to run by itself (automatic pull requests, builds on new commits, nightly preview checks)
+has been paused because that person left. `AutomationPauseService` decides what an event
+is and calls it once: the first run to find the person gone, or an Admin disabling their
+account. Later runs that find the same thing send nothing, so it is one notification per
+person leaving, not one per solution or per night. It names the person and lists the
+solutions that were in fact paused (the first five in the one-line form, up to thirty in
+the email), and links to the Repositories list on its Paused tab, where each paused row
+has a Take over button. It carries no solution of its own, so the access re-check does not
+apply; Admins can see every solution. Like Gateways it goes to Admins only.
+
+It is the one notification that must not be lost, because nothing would send it again:
+`NotificationService.TryNotifyAsync` reports whether it reached anybody (false when
+delivery failed outright, or everyone due something got nothing), and on false the pause
+is rolled back so the next run finds the departure and tries again. See
+`github-integration-phase2.md`, "When the person behind an automation leaves".
 
 ## Digests (#1037)
 

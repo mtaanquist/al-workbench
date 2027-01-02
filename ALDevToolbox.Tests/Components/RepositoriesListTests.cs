@@ -446,6 +446,66 @@ public sealed class RepositoriesListTests : IDisposable
     }
 
     [Fact]
+    public async Task A_paused_row_has_its_own_take_over_and_the_paused_tab_takes_over_everything_shown()
+    {
+        // An Admin follows the notification's link: no ticking rows, the button is on the row.
+        await ReadyAsync();
+        await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjects.Where(p => p.Name == "CRONUS A/S payments").ExecuteUpdateAsync(u => u
+                .SetProperty(p => p.AutoUpdatePullRequests, true)
+                .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "Anna Berg no longer has access on GitHub."));
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi().LinkedAccountCan("write", RepoA));
+        _ctx.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>().NavigateTo("/repositories?show=paused");
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+
+        cut.Find(".repos__take-all button").TextContent.Should().Contain("Take over all (1)");
+        cut.FindAll(".btn--primary").Should().BeEmpty("Take over is an outline button like every other action on the list");
+        // Not awaited: the click's handler waits for the dialog's answer.
+        var click = cut.Find(".repos__paused button").ClickAsync(new());
+        cut.WaitForAssertion(() => cut.Find(".confirm-dialog").TextContent.Should().Contain("CRONUS A/S payments"), WaitTimeout);
+        cut.FindAll(".confirm-dialog__actions .btn").First(b => b.TextContent.Trim() == "Take over").Click();
+        await click;
+
+        await using var read = _db.NewContext();
+        var solution = await read.OeProjects.AsNoTracking().SingleAsync(p => p.Name == "CRONUS A/S payments");
+        solution.AutoUpdatePullRequestsByUserId.Should().Be(UserId);
+        solution.AutoUpdatePullRequestsBlocked.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Without_a_github_account_take_over_is_shown_off_with_where_to_connect_one()
+    {
+        await ReadyAsync(link: false);
+        await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjects.Where(p => p.Name == "CRONUS A/S payments").ExecuteUpdateAsync(u => u
+                .SetProperty(p => p.AutoUpdatePullRequests, true)
+                .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "Anna Berg no longer has access on GitHub."));
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+        _ctx.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>().NavigateTo("/repositories?show=paused");
+
+        var cut = _ctx.Render<RepositoriesList>();
+
+        cut.WaitForAssertion(() =>
+        {
+            foreach (var place in new[] { ".repos__paused", ".repos__take-all" })
+            {
+                cut.Find($"{place} button").HasAttribute("disabled").Should().BeTrue();
+                var link = cut.Find($"{place} a");
+                link.TextContent.Should().Be("Connect your GitHub account to take over paused automation");
+                link.GetAttribute("href").Should().Be("/account/repos");
+            }
+        }, WaitTimeout);
+    }
+
+    [Fact]
     public async Task A_pause_for_an_uninstalled_app_reads_on_the_row_and_is_not_offered_for_take_over()
     {
         // Not a person leaving: nobody can take it over until an Admin connects GitHub again.
@@ -745,7 +805,7 @@ public sealed class RepositoriesListTests : IDisposable
         await ctx.SaveChangesAsync();
     }
 
-    private async Task ReadyAsync()
+    private async Task ReadyAsync(bool link = true)
     {
         await _db.NewSystemSettingsService(_db.NewContext()).SaveGitHubAppAsync(new GitHubAppInput(
             AppId: "123456", AppSlug: "al-workbench", ClientId: "Iv1.cronus",
@@ -765,6 +825,7 @@ public sealed class RepositoriesListTests : IDisposable
             await ctx.SaveChangesAsync();
         }
 
+        if (!link) return;
         var linkApi = new FakeGitHubApi()
             .On(HttpMethod.Post, "login/oauth/access_token", HttpStatusCode.OK, FakeGitHubApi.TokenJson())
             .On(HttpMethod.Get, "/user", HttpStatusCode.OK, FakeGitHubApi.UserJson());

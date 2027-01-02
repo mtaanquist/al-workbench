@@ -451,8 +451,8 @@ public sealed class ProjectService
 
         // And GitHub is asked, as the nightly run will ask, whether they can write to the
         // repositories (#1990): resuming as someone the next run would pause again helps nobody.
-        var reach = await AutomationReach.AskAsync(_db, _gitHubAccess, userId, project.Id, "Not resumed", ct);
-        if (!reach.MayWrite) throw reach.Refusal("Not resumed");
+        var reach = await AutomationReach.AskAsync(_db, _gitHubAccess, userId, project.Id, AutomationReach.NotResumed, ct);
+        if (!reach.MayWrite) throw reach.Refusal(AutomationReach.NotResumed);
 
         project.AutoUpdatePullRequestsByUserId = userId;
         project.AutoUpdatePullRequestsBlocked = null;

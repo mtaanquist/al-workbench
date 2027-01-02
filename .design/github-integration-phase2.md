@@ -1792,42 +1792,71 @@ event for the organisation**.
   leaving: that repository is skipped and named, as before. Nor is an unlinked GitHub
   account, a person who can no longer manage one solution, or a night GitHub did not
   answer.
-- **Everything they turned on pauses together** (`AutomationPauseService`), with one
-  reason that names them: "Anna Berg no longer has access on GitHub." or "Anna Berg is no
-  longer active in AL Workbench." It is stored in the same three `*_blocked` columns, so
-  the solution's Repositories tab and the pipeline page show it with their existing
-  Resume buttons, and no schema changed.
+- **What GitHub says no to pauses together** (`AutomationPauseService`), with one reason
+  that names them: "Anna Berg no longer has access on GitHub." or "Anna Berg is no longer
+  active in AL Workbench." It is stored in the same three `*_blocked` columns, so the
+  solution's Repositories tab and the pipeline page show it with their existing Resume
+  buttons, and no schema changed.
+- **Each other automation is asked about first.** Losing one customer's repositories is
+  not losing them all, and automatic pull requests need write access where a build needs
+  read. So before another automation is paused for lost GitHub access, GitHub is asked
+  about that solution's repositories (`AutomationReach.TryAskAsync`, part 1's
+  `TryGetLinkedPermissionAsync`) at the level that automation needs. It is paused only on
+  a definite no: pull requests when the person can write to none of them, builds when they
+  can read none. No answer (GitHub unreachable, no linked account, App not installed)
+  leaves it alone for its own run to decide. A disabled account is a no everywhere, so
+  nothing is asked. A disabled pipeline runs nothing and is never paused, as the lists
+  leave it out. GitHub is asked before anything is locked.
 - **Once per event.** Every later run finds the same thing and calls the same service.
-  Only a run whose own automation did not already carry the reason is an event; the rest
-  write nothing and tell nobody. One person's pause is serialised on that person's row, so a push and the nightly pass that notice together make one event.
-- **A pause still clears itself.** An automation the person can in fact still run (they
-  lost one customer's repositories, not the others) clears its pause on its next run, as
-  any pause does, and the ones still stuck do not pause it again. So the notification can
-  list a solution that is running again the next morning; taking it over is still right
-  when the person has left.
+  Only a run whose own automation was not already paused for this person and this cause is
+  an event; the rest write nothing and tell nobody. The key is who the automation runs for
+  (`*_by_user_id`) and which of the two sentences it carries (its ending), never the name
+  in it, so renaming the person tells nobody twice. One person's pause is serialised on
+  that person's row (an update that changes nothing, inside the transaction; no raw SQL),
+  so a push and the nightly pass that notice together make one event. Solutions GitHub
+  gave no answer about at the time can pause later, on their own runs, as an event of
+  their own that lists only them.
+- **Nobody told, nothing paused.** The notice is sent before the pause commits. When it
+  reaches nobody (delivery fails, or nothing could be stored for anyone due it) the pause
+  is rolled back and the run stores its own reason as before, so the next run finds the
+  departure again and tries again. The other way round, a notice sent and a commit that
+  then fails, tells the Admins twice; that is the cheaper mistake.
+- **A pause still clears itself.** An automation the person can run again clears its
+  pause on its next run, as any pause does.
+- **Enabling the account again** (`UserAdministrationService.EnableUserAsync`) clears the
+  "is no longer active in AL Workbench" pause from everything that person turned on. A
+  pause with any other reason stays.
 - **The Admins hear once** (`AutomationPauseNotifier`, category Paused automation; see
-  `notifications.md`): one notification listing the affected solutions, linking to the
-  Repositories list on its Paused tab (`/repositories?show=paused`).
+  `notifications.md`): one notification listing the solutions that were in fact paused,
+  linking to the Repositories list on its Paused tab (`/repositories?show=paused`).
 - **The Repositories list** marks a row whose solution has anything paused with "Paused"
   and the reason in words (automatic pull requests, automatic builds, or both), and has a
   **Paused** tab beside Updates available. The Pipelines list shows "Builds on new commits
-  paused - see why" on a pipeline, the way it already showed a paused preview check.
-- **Take over** is on the list's bulk bar (Editors and above select; the service checks
-  that the person manages each solution). For each selected row's solution,
-  `AutomationTakeoverService` asks GitHub, with the installation's token, what the person
-  pressing it may do in the solution's repositories, and makes them the person behind
-  what is paused there: automatic pull requests need write access to at least one
-  repository, automatic builds read access to at least one, the runs' own rule. A solution
-  they cannot reach or do not manage stays paused and its rows say why, naming the
-  repositories; a repository they cannot reach on a solution they otherwise can is named
-  on its row. An answer GitHub did not give, or no GitHub account connected, refuses.
-  Only what is paused is taken over; an automation that is running keeps its person. A
+  paused — see why" on a pipeline, the way it already showed a paused preview check.
+- **Take over** is where the Admin lands: a button on each paused row, "Take over all (N)"
+  beside the Paused tab for everything shown, and the bulk bar for a selection (Editors
+  and above select). All are outline buttons. Someone with no GitHub account connected
+  sees the button switched off with "Connect your GitHub account to take over paused
+  automation", linking to Account → Repository access; someone who does not manage the
+  solution sees "Ask someone who manages this solution to take it over." instead (the
+  service checks both again). For each solution, `AutomationTakeoverService` asks GitHub,
+  with the installation's token, what the person pressing it may do in the solution's
+  repositories, and makes them the person behind what is paused there: automatic pull
+  requests need write access to at least one repository, automatic builds read access to
+  at least one, the runs' own rule. A solution they cannot reach stays paused and its rows
+  say why and what to do, naming the repositories; a repository they cannot reach on a
+  solution they otherwise can is named on its row. An answer GitHub did not give, or no
+  GitHub account connected, refuses. Only what is paused is taken over; an automation that
+  is running keeps its person. Each write names "still paused" itself (a conditional
+  update, no raw SQL), so of two people pressing at once the second changes nothing and is
+  told nothing is paused. A
   repository the App does not cover, or that nobody has confirmed, is not asked about: the
   runs use the person's own credentials there, so it counts as one they can reach.
 - **Resume asks the same question** (`AutomationReach`, shared with Take over). Resume on
   the solution's Repositories tab needs write access to at least one repository, Resume on
   a pipeline's builds on new commits or preview check needs read access, and each refuses
-  with the reason ("Not resumed: you cannot reach cronus-dk/coffee on GitHub.") instead of
+  with the reason and what to do about it ("Not resumed: you cannot open cronus-dk/coffee
+  on GitHub. Ask for access on GitHub, or have a colleague who has it resume this.") instead of
   putting someone behind an automation its next run would pause again.
 - **An uninstalled or suspended GitHub App is not a person leaving.** It stops everybody's
   automations at once, so it keeps its own reason, pauses nobody else's work and tells the

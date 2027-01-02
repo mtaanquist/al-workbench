@@ -197,6 +197,21 @@
                 Paused<span class="pill-tab__count">@(_rows?.Count(r => r.Paused is not null) ?? 0)</span>
             </button>
         </div>
+        @if (_show == Show.Paused && PausedShownSolutionIds() is { Count: > 0 } takeable)
+        {
+            @* Everything a departed colleague left paused, in one press (#1990). Outline, like every action here. *@
+            <span class="repos__take-all">
+                <button type="button" class="btn btn--sm" disabled="@(_busy || !_canUseGitHub)"
+                        @onclick="() => TakeOverAsync(PausedShownSolutionIds, TakeOverWhich.AllShown)">
+                    <Icon Name="circle-play" Width="14" Height="14" />
+                    <span>Take over all (@takeable.Count)</span>
+                </button>
+                @if (NeedsGitHubAccount)
+                {
+                    <a class="repos__paused-why" href="/account/repos">Connect your GitHub account to take over paused automation</a>
+                }
+            </span>
+        }
     </Trailing>
     <NoMatches>
         <div class="card">
@@ -253,7 +268,7 @@
                     @if (_canUseGitHub)
                     {
                         var anyPaused = SelectedRows().Any(r => r.Paused is { CanTakeOver: true });
-                        <button type="button" class="btn btn--sm" disabled="@(_busy || !anyPaused)" @onclick="TakeOverAsync"
+                        <button type="button" class="btn btn--sm" disabled="@(_busy || !anyPaused)" @onclick="() => TakeOverAsync(PausedSelectedSolutionIds, TakeOverWhich.Selected)"
                                 title="@(anyPaused ? "Run the paused automatic pull requests and builds of the selected repositories' solutions in your name" : "Nothing is paused on the selected repositories' solutions")">
                             <Icon Name="circle-play" Width="14" Height="14" />
                             <span>Take over</span>
@@ -359,6 +374,23 @@
                                 <span class="repos__paused">
                                     <StatusPill Tone="warn"><span>Paused</span></StatusPill>
                                     <span class="repos__paused-why">@paused.What paused: @paused.Reason</span>
+                                    @if (row.FullName is not null && paused.CanTakeOver && (_canUseGitHub || NeedsGitHubAccount))
+                                    {
+                                        <button type="button" class="btn btn--sm" disabled="@(_busy || !_canUseGitHub)"
+                                                aria-label="@($"Take over paused automation for {row.SolutionName}")"
+                                                @onclick="() => TakeOverAsync(() => PausedSolutionIds(r => r.SolutionId == row.SolutionId), TakeOverWhich.One)">
+                                            <Icon Name="circle-play" Width="14" Height="14" />
+                                            <span>Take over</span>
+                                        </button>
+                                        @if (NeedsGitHubAccount)
+                                        {
+                                            <a class="repos__paused-why" href="/account/repos">Connect your GitHub account to take over paused automation</a>
+                                        }
+                                    }
+                                    else if (paused.Instead is { } instead)
+                                    {
+                                        <span class="repos__paused-why">@instead</span>
+                                    }
                                 </span>
                             }
                         </td>
@@ -580,7 +612,7 @@
                ConfirmButtonClass="btn--primary" ConfirmIcon="circle-play" HeadIcon="circle-play">
     <p>
         The automatic pull requests and automatic builds that are paused on
-        @(_takeOverSolutionCount == 1 ? "the selected solution" : $"the {_takeOverSolutionCount} selected solutions")
+        @_takeOverOn
         will run in your name from now on, for as long as you can reach their repositories on GitHub.
     </p>
     <p class="field__hint">AL Workbench checks your access on GitHub first. A solution whose repositories you cannot reach, or that you do not manage, stays paused and says so on its row.</p>
@@ -641,7 +673,15 @@
     [SupplyParameterFromQuery(Name = "show")] public string? ShowQuery { get; set; }
 
     private ConfirmDialog? _takeOverDialog;
-    private int _takeOverSolutionCount;
+    /// <summary>The solutions the open Take over dialog is about, in words: "CRONUS Coffee", "the 3 selected solutions".</summary>
+    private string _takeOverOn = string.Empty;
+
+    /// <summary>Where Take over was pressed: on one row, on the bulk bar, or on the Paused tab's "Take over all".</summary>
+    private enum TakeOverWhich { One, Selected, AllShown }
+
+    /// <summary>GitHub is set up for the organisation and only this person's own connection is missing.</summary>
+    private bool NeedsGitHubAccount =>
+        _readiness is GitHubRepositoryReadiness.NotLinked or GitHubRepositoryReadiness.LinkNeedsRepair;
     private string _search = string.Empty;
     private string? _error;
 
@@ -1654,24 +1694,30 @@
             .ToList();
 
     /// <summary>
-    /// Makes this person the one the paused automations of the ticked rows' solutions run
-    /// for, one solution at a time: each row says how it went, and a solution GitHub says
+    /// Makes this person the one the paused automations of the picked solutions run for,
+    /// one solution at a time: each row says how it went, and a solution GitHub says
     /// they cannot reach, or that they do not manage, stays paused and says why.
     /// </summary>
-    private async Task TakeOverAsync()
+    /// <param name="pick">The solutions, read again after the dialog: the list refreshes while it is open.</param>
+    private async Task TakeOverAsync(Func<List<int>> pick, TakeOverWhich which)
     {
         if (_takeOverDialog is null || _busy) return;
-        var solutions = PausedSelectedSolutionIds();
+        var solutions = pick();
         if (solutions.Count == 0) return;
 
-        _takeOverSolutionCount = solutions.Count;
+        _takeOverOn = which switch
+        {
+            TakeOverWhich.One => _rows!.First(r => r.SolutionId == solutions[0]).SolutionName,
+            TakeOverWhich.Selected => solutions.Count == 1 ? "the selected solution" : $"the {solutions.Count} selected solutions",
+            _ => solutions.Count == 1 ? "the one paused solution shown" : $"all {solutions.Count} paused solutions shown",
+        };
         // The dialog reads its wording from this page's fields: yielding renders them first.
         await Task.Yield();
         if (!await _takeOverDialog.OpenAsync(
                 $"Take over paused automation for {solutions.Count} {(solutions.Count == 1 ? "solution" : "solutions")}",
                 string.Empty, "Take over", "btn--primary", "circle-play")) return;
-        // The list refreshes while the dialog is open: leave out a solution that is no longer paused.
-        solutions = PausedSelectedSolutionIds();
+        // Leave out a solution that is no longer paused.
+        solutions = pick();
         if (solutions.Count == 0) return;
 
         _busy = true;
@@ -1686,11 +1732,11 @@
                 foreach (var row in _rows!.Where(r => r.SolutionId == solutions[i]))
                 {
                     _results[row.RepositoryId] = row.FullName is not null && unreachable.Contains(row.FullName, StringComparer.OrdinalIgnoreCase)
-                        ? new RowResult("Taken over for its solution, but you cannot reach this repository on GitHub, so it is left out.", null, IsProblem: true)
+                        ? new RowResult("Taken over, but you cannot open this repository on GitHub, so automatic pull requests and builds skip it. Ask a GitHub owner for access.", null, IsProblem: true)
                         : result;
                 }
             }
-            _selected.Clear();
+            if (which == TakeOverWhich.Selected) _selected.Clear();
         }
         finally
         {
@@ -1700,10 +1746,15 @@
         await ReloadKeepingResultsAsync();
     }
 
-    /// <summary>The ticked rows' solutions that have something paused, as the list shows now.</summary>
-    private List<int> PausedSelectedSolutionIds() =>
+    /// <summary>The ticked rows' solutions that have something paused this person can take over, as the list shows now.</summary>
+    private List<int> PausedSelectedSolutionIds() => PausedSolutionIds(r => _selected.Contains(r.RepositoryId));
+
+    /// <summary>Every solution on show with something paused this person can take over.</summary>
+    private List<int> PausedShownSolutionIds() => PausedSolutionIds(_ => true);
+
+    private List<int> PausedSolutionIds(Func<RepositoryListRow, bool> among) =>
         Filtered()
-            .Where(r => _selected.Contains(r.RepositoryId) && r.FullName is not null && r.Paused is { CanTakeOver: true })
+            .Where(r => among(r) && r.FullName is not null && r.Paused is { CanTakeOver: true })
             .Select(r => r.SolutionId)
             .Distinct()
             .ToList();
