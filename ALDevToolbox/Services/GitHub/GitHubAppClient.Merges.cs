@@ -31,6 +31,17 @@ public sealed record GitHubCheckRunSummary(long Id, string Name, string Status, 
 /// <summary>The check runs on a commit as far as they were read, and how many GitHub says there are.</summary>
 public sealed record GitHubCheckRuns(IReadOnlyList<GitHubCheckRunSummary> Runs, int TotalCount);
 
+/// <summary>
+/// GitHub refused to show a commit's statuses because the App was not granted Commit
+/// statuses: Read (or the organisation has not accepted it on the installation).
+/// </summary>
+public sealed class GitHubStatusesNotReadableException : Exception
+{
+    public GitHubStatusesNotReadableException(string message) : base(message)
+    {
+    }
+}
+
 /// <summary>Which merge buttons a repository allows, and its default branch.</summary>
 public sealed record GitHubMergeMethods(bool Squash, bool MergeCommit, bool Rebase, string DefaultBranch);
 
@@ -102,14 +113,32 @@ public sealed partial class GitHubAppClient
 
     /// <summary>
     /// The combined commit status of <paramref name="sha"/> (the older status API some
-    /// CI services still write), or null when nothing has reported one.
+    /// CI services still write), or null when nothing has reported one. Throws
+    /// <see cref="GitHubStatusesNotReadableException"/>, without logging, when the App
+    /// lacks the Commit statuses permission: the caller says so once, where a warning
+    /// on every five-minute sweep would only bury it. A rate-limited 403 is not that,
+    /// and fails like any other refusal.
     /// </summary>
     public async Task<string?> GetCombinedStatusAsync(
         string credential, string owner, string repo, string sha, CancellationToken ct = default)
     {
         using var request = NewRequest(
             HttpMethod.Get, $"{RepoPath(owner, repo)}/commits/{Uri.EscapeDataString(sha)}/status", credential);
-        using var document = await SendAsync(request, ct);
+        using var response = await SendRawAsync(request, ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var (message, documentationUrl) = ReadError(body);
+            if (response.StatusCode == HttpStatusCode.Forbidden && !IsRateLimitRefusal(response, message))
+            {
+                throw new GitHubStatusesNotReadableException(message);
+            }
+            _logger.LogWarning(
+                "GitHub refused {Method} {Path} with {Status}: {Message}",
+                request.Method, request.RequestUri, (int)response.StatusCode, message);
+            throw new GitHubApiException(response.StatusCode, message, documentationUrl);
+        }
+        using var document = ParseOrThrow(body, request.RequestUri?.ToString());
         var root = document.RootElement;
         // GitHub answers "pending" for a commit nobody reported on at all, which
         // would read as a check still running.

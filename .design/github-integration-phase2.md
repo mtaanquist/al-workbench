@@ -1428,8 +1428,11 @@ and one for workspace file updates (`aldt/workspace-files`). Both off by default
 - **Conditions.** Open, from the repository itself (not a fork), into the default branch;
   GitHub says it merges without conflicts and its `mergeable_state` is not `blocked`; every
   check run on the commit has finished as success, neutral or skipped, including the
-  workbench's own; any commit status is success. The merge names the head commit, so
-  GitHub refuses it if the branch moved.
+  workbench's own; any commit status is success (reading them needs the App's Commit
+  statuses: Read; without it the pull request stays open and the reason is logged). The
+  merge names the head commit, so GitHub refuses it if the branch moved.
+- **Visible reasons.** The sweep's own attempts log at Debug; it logs each pull request's
+  reason for staying open at Information once, when it changes, so the stored logs say why.
 - **Only the workbench's own commits.** The merge uses the installation token, and the
   app may be on a ruleset's bypass list (#628), so a merge it makes could get past
   required reviews. `github_workbench_branch_heads` records the commit the workbench last

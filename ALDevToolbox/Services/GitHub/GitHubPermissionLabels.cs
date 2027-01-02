@@ -24,6 +24,9 @@ public static class GitHubPermissionLabels
             // an app may write - so this grant is what turns the pull-request
             // build on for an organisation.
             ["checks"] = ("See build results on pull requests", "Report build results on pull requests"),
+            // Merging the workbench's own pull requests (#1938) reads other CI's
+            // results from the older status API before it merges.
+            ["statuses"] = ("See other build results before merging", "Report build results on commits"),
             ["issues"] = ("Read issues", "Open and update issues"),
             ["workflows"] = ("Read workflow files", "Write workflow files"),
         };
