@@ -8,6 +8,7 @@ using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ALDevToolbox.Tests.GitHub;
@@ -170,6 +171,59 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
 
         (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Blocked);
         api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
+    }
+
+    [Fact]
+    public async Task A_pull_request_whose_commit_statuses_cannot_be_read_stays_open_and_says_why()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+        api.On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/status", HttpStatusCode.Forbidden,
+            """{"message":"Resource not accessible by integration"}""");
+        using var logs = new CapturingLoggerProvider();
+        var scheduler = NewScheduler(api, logs);
+
+        (await scheduler.SweepAsync(default)).Should().Be(0);
+        await scheduler.SweepAsync(default);
+
+        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
+        logs.Messages.Where(m => m.StartsWith("Information: Left the workbench's pull request")).Should().ContainSingle()
+            .Which.Should().Contain("Commit statuses: Read");
+        logs.Messages.Should().NotContain(m => m.StartsWith("Warning:"));
+        await using var ctx = _db.NewContext();
+        (await ctx.GitHubWorkbenchBranchHeads.AnyAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_rate_limited_status_read_is_not_reported_as_a_missing_permission()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+        api.On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/status", HttpStatusCode.Forbidden,
+            """{"message":"API rate limit exceeded for installation ID 42."}""");
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Refused);
+        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
+    }
+
+    [Fact]
+    public async Task The_sweep_logs_again_when_the_reason_changes()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        using var logs = new CapturingLoggerProvider();
+        var api = Api(RepositoryFilesService.Branch, mergeableState: "blocked");
+        var scheduler = NewScheduler(api, logs);
+        await scheduler.SweepAsync(default);
+
+        api.On(HttpMethod.Get, $"/repos/{Repository}/pulls/{Number}", HttpStatusCode.OK,
+            PullJson(RepositoryFilesService.Branch, Repository, HeadSha, "false", "dirty"));
+        await scheduler.SweepAsync(default);
+
+        logs.Messages.Where(m => m.StartsWith("Information: Left the workbench's pull request")).Should().HaveCount(2)
+            .And.Contain(m => m.Contains("conflicts"));
     }
 
     [Fact]
@@ -456,14 +510,43 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         api.Calls.Should().BeEmpty();
     }
 
-    private WorkbenchPullRequestMergeScheduler NewScheduler(FakeGitHubApi api)
+    [Fact]
+    public async Task The_sweep_logs_why_a_pull_request_stays_open_once_per_reason()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        using var logs = new CapturingLoggerProvider();
+        var blocked = Api(RepositoryFilesService.Branch, mergeableState: "blocked");
+        var scheduler = NewScheduler(blocked, logs);
+
+        await scheduler.SweepAsync(default);
+        await scheduler.SweepAsync(default);
+
+        logs.Messages.Where(m => m.StartsWith("Information: Left the workbench's pull request")).Should().ContainSingle()
+            .Which.Should().Contain("the repository's rules do not allow it yet");
+    }
+
+    [Fact]
+    public async Task The_sweep_says_when_the_kind_of_pull_request_is_turned_off()
+    {
+        await ConfigureAsync(versionUpdates: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        using var logs = new CapturingLoggerProvider();
+
+        (await NewScheduler(Api(RepositoryFilesService.Branch), logs).SweepAsync(default)).Should().Be(0);
+
+        logs.Messages.Should().Contain(m => m.StartsWith("Information: Left the workbench's pull request")
+            && m.Contains("merging workspace files pull requests is turned off"));
+    }
+
+    private WorkbenchPullRequestMergeScheduler NewScheduler(FakeGitHubApi api, CapturingLoggerProvider? logs = null)
     {
         var services = new ServiceCollection();
         services.AddScoped(_ => _db.NewContext());
         services.AddScoped(sp =>
         {
             var ctx = sp.GetRequiredService<Data.AppDbContext>();
-            return NewService(ctx, api);
+            return NewService(ctx, api, logs);
         });
         services.AddScoped(sp =>
         {
@@ -473,7 +556,10 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         });
         return new WorkbenchPullRequestMergeScheduler(
             services.BuildServiceProvider(), TimeProvider.System,
-            NullLogger<WorkbenchPullRequestMergeScheduler>.Instance, new ALDevToolbox.Services.Workers.WorkerHeartbeatRegistry());
+            logs is null
+                ? NullLogger<WorkbenchPullRequestMergeScheduler>.Instance
+                : new LoggerFactory([logs]).CreateLogger<WorkbenchPullRequestMergeScheduler>(),
+            new ALDevToolbox.Services.Workers.WorkerHeartbeatRegistry());
     }
 
     private async Task<WorkbenchMergeOutcome> TryMergeAsync(FakeGitHubApi api)
@@ -482,9 +568,11 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         return await NewService(ctx, api).TryMergeAsync(InstallationId, Repository, Number, HeadSha);
     }
 
-    private WorkbenchPullRequestMergeService NewService(Data.AppDbContext ctx, FakeGitHubApi api) =>
-        new(ctx, _db.OrgContext, _db.NewGitHubAppClient(ctx, api), _db.NewOrganizationConfigService(ctx),
-            NullLogger<WorkbenchPullRequestMergeService>.Instance)
+    private WorkbenchPullRequestMergeService NewService(Data.AppDbContext ctx, FakeGitHubApi api, CapturingLoggerProvider? logs = null) =>
+        new(ctx, _db.OrgContext, _db.NewGitHubAppClient(ctx, api, logs: logs), _db.NewOrganizationConfigService(ctx),
+            logs is null
+                ? NullLogger<WorkbenchPullRequestMergeService>.Instance
+                : new LoggerFactory([logs]).CreateLogger<WorkbenchPullRequestMergeService>())
         {
             MergeablePollDelay = TimeSpan.Zero,
         };

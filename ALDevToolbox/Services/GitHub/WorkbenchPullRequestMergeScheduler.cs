@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using ALDevToolbox.Data;
 using ALDevToolbox.Services.Workers;
 using Microsoft.EntityFrameworkCore;
@@ -21,6 +22,14 @@ public sealed class WorkbenchPullRequestMergeScheduler : PolledScheduler
 {
     /// <summary>A branch the workbench has not pushed to for this long is left to people.</summary>
     internal static readonly TimeSpan MaxAge = TimeSpan.FromDays(14);
+
+    /// <summary>
+    /// Why each recorded branch head was last left open, by row id and pull request (a
+    /// row is reused when the workbench opens a new pull request on the same branch). The sweep asks every
+    /// few minutes and its attempts log at Debug, so without this nobody could see why a
+    /// pull request never merges; with it each reason is logged once, when it changes.
+    /// </summary>
+    private readonly ConcurrentDictionary<(int Id, int PullRequestNumber), string> _lastReasons = new();
 
     private readonly IServiceProvider _services;
     private readonly TimeProvider _clock;
@@ -95,11 +104,21 @@ public sealed class WorkbenchPullRequestMergeScheduler : PolledScheduler
             if (outcome == WorkbenchMergeOutcome.Merged)
             {
                 merged++;
+                _lastReasons.TryRemove((head.Id, head.PullRequestNumber), out _);
             }
             else if (outcome is WorkbenchMergeOutcome.NotOpen or WorkbenchMergeOutcome.NotWorkbenchPullRequest)
             {
                 // Merged by a person, closed, or no longer ours to merge: nothing to come back for.
                 await db.GitHubWorkbenchBranchHeads.Where(h => h.Id == head.Id).ExecuteDeleteAsync(ct).ConfigureAwait(false);
+                _lastReasons.TryRemove((head.Id, head.PullRequestNumber), out _);
+            }
+            else if (merges.LastSkipReason is { } reason
+                     && (!_lastReasons.TryGetValue((head.Id, head.PullRequestNumber), out var previous) || previous != reason))
+            {
+                _lastReasons[(head.Id, head.PullRequestNumber)] = reason;
+                _logger.LogInformation(
+                    "Left the workbench's pull request #{PullRequestNumber} on {Repository} open: {Reason}. Asking again every few minutes.",
+                    head.PullRequestNumber, head.Repository, reason);
             }
         }
         if (merged > 0)

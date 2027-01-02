@@ -32,6 +32,7 @@ public enum WorkbenchMergeOutcome
     Conflicts,
     StillWorkingOut,
     OtherChecksNotPassed,
+    MissingPermission,
     Refused,
 }
 
@@ -76,6 +77,13 @@ public sealed class WorkbenchPullRequestMergeService
 
     /// <summary>Whether the current attempt logs a pull request left open at Debug. See <see cref="TryMergeAsync"/>.</summary>
     private bool _quiet;
+
+    /// <summary>
+    /// Why the last <see cref="TryMergeAsync"/> left its pull request open, in words, or null
+    /// when it merged or had nothing to say. <see cref="WorkbenchPullRequestMergeScheduler"/>
+    /// logs it whenever it changes, since the sweep's own attempts log at Debug.
+    /// </summary>
+    public string? LastSkipReason { get; private set; }
 
     public WorkbenchPullRequestMergeService(
         AppDbContext db,
@@ -221,6 +229,7 @@ public sealed class WorkbenchPullRequestMergeService
         bool fromSweep = false)
     {
         _quiet = fromSweep;
+        LastSkipReason = null;
         var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2) return WorkbenchMergeOutcome.NotWorkbenchPullRequest;
         var (owner, repo) = (parts[0], parts[1]);
@@ -243,7 +252,13 @@ public sealed class WorkbenchPullRequestMergeService
                 return WorkbenchMergeOutcome.NotWorkbenchPullRequest;
             }
             var allowed = kind == WorkbenchPullRequestKind.VersionUpdate ? settings.VersionUpdates : settings.WorkspaceFiles;
-            if (!allowed) return WorkbenchMergeOutcome.TurnedOff;
+            if (!allowed)
+            {
+                return Skip(WorkbenchMergeOutcome.TurnedOff, repositoryFullName, number,
+                    kind == WorkbenchPullRequestKind.VersionUpdate
+                        ? "merging version update pull requests is turned off"
+                        : "merging workspace files pull requests is turned off");
+            }
 
             // Only commits the workbench pushed itself: anyone who can push to the branch
             // could otherwise get their own commits merged past the repository's reviews,
@@ -306,7 +321,20 @@ public sealed class WorkbenchPullRequestMergeService
             {
                 notPassed.Add("the workbench's own build");
             }
-            var combined = await _github.GetCombinedStatusAsync(token, owner, repo, headSha, ct);
+            string? combined;
+            try
+            {
+                combined = await _github.GetCombinedStatusAsync(token, owner, repo, headSha, ct);
+            }
+            catch (GitHubStatusesNotReadableException)
+            {
+                // A commit status the workbench cannot read may be a failing one, so this
+                // is a stop, not a pass. The app needs "Commit statuses: Read", accepted on
+                // the installation; the sweep logs this once rather than warning every run.
+                return Skip(WorkbenchMergeOutcome.MissingPermission, repositoryFullName, number,
+                    "the GitHub App cannot read commit statuses. Give it the Commit statuses: Read permission "
+                    + "and accept the request on the organisation's installation");
+            }
             if (combined is not null && combined != "success") notPassed.Add("commit status");
             if (notPassed.Count > 0)
             {
@@ -362,6 +390,7 @@ public sealed class WorkbenchPullRequestMergeService
 
     private WorkbenchMergeOutcome Skip(WorkbenchMergeOutcome outcome, string repository, int number, string reason)
     {
+        LastSkipReason = reason;
         _logger.Log(_quiet ? LogLevel.Debug : LogLevel.Information,
             "Left the workbench's pull request #{PullRequestNumber} on {Repository} open: {Reason}.", number, repository, reason);
         return outcome;
