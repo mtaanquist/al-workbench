@@ -406,7 +406,9 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         var pushBuilds = orgScope.ServiceProvider.GetRequiredService<PushBuildService>();
         var changes = orgScope.ServiceProvider.GetRequiredService<ExtensionChangeDetector>();
         var dueBuilds = await pushBuilds.ListDueAsync(push, ct, c => changes.PushChangesExtensionsAsync(
-            push.InstallationId, push.RepositoryFullName, push.HeadSha, push.ChangedPaths, c)).ConfigureAwait(false);
+            push.InstallationId, push.RepositoryFullName, push.HeadSha, push.ChangedPaths, c),
+            (builtSha, c) => changes.ChangesExtensionsSinceAsync(
+                push.InstallationId, push.RepositoryFullName, builtSha, push.HeadSha, c)).ConfigureAwait(false);
         foreach (var due in dueBuilds)
         {
             var (settled, blocked) = (true, due.Blocked);

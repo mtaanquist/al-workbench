@@ -52,9 +52,16 @@ public sealed class PushBuildService
     /// built, rather than whether the push merely followed the last one recorded, is what
     /// keeps code from going unbuilt when the push before it was forced, refused, missed,
     /// still in flight, or pushed before building on push was turned on.</para>
+    ///
+    /// <para>When the commit the push started from was never built, because that push was
+    /// skipped itself or several merges landed one after another, the pipeline's newest
+    /// build that did not fail stands in for it: <paramref name="changesExtensionsSince"/>
+    /// is asked whether anything a build compiles changed between that build's commit and
+    /// this one, once per distinct commit. Without it such a push is always built.</para>
     /// </summary>
     public async Task<List<PushBuildDue>> ListDueAsync(
-        GitHubPushJob push, CancellationToken ct = default, Func<CancellationToken, Task<bool>>? changesExtensions = null)
+        GitHubPushJob push, CancellationToken ct = default, Func<CancellationToken, Task<bool>>? changesExtensions = null,
+        Func<string, CancellationToken, Task<bool>>? changesExtensionsSince = null)
     {
         if (!IsBuildable(push)) return [];
 
@@ -116,15 +123,84 @@ public sealed class PushBuildService
             .ToListAsync(ct);
 
         var due = pipelines.Where(p => !p.AlreadyBuilt).ToList();
-        var unchanged = due.Any(p => p.BeforeBuilt)
-                        && (push.DocumentationOnly || (changesExtensions is not null && !await changesExtensions(ct)));
+
+        // Whether the push's own files change an extension: false for documentation alone,
+        // null when there is no one to ask. Asked of GitHub at most once.
+        bool? ownAnswer = null;
+        async Task<bool?> PushChangesExtensionsAsync()
+        {
+            if (push.DocumentationOnly) return false;
+            if (changesExtensions is null) return null;
+            return ownAnswer ??= await changesExtensions(ct);
+        }
+
+        var unchanged = due.Any(p => p.BeforeBuilt) && await PushChangesExtensionsAsync() == false;
+        var skipped = due.Where(p => unchanged && p.BeforeBuilt).Select(p => p.Id).ToHashSet();
+
+        // The rest started from a commit no build of theirs covers. Their newest build that
+        // did not fail may still cover everything since: a run of merges that each changed
+        // no extension must not build the second one just because the first was skipped.
+        // A push whose own files change an extension builds whatever came before it.
+        var uncovered = due.Where(p => !p.BeforeBuilt)
+            .ToDictionary(p => p.Id, p => repositoryByProject[p.ProjectId]);
+        var lastBuilt = uncovered.Count > 0 && changesExtensionsSince is not null
+            ? await LastBuiltCommitsAsync(uncovered, ct)
+            : [];
+        if (lastBuilt.Count > 0 && await PushChangesExtensionsAsync() != true)
+        {
+            foreach (var group in lastBuilt.GroupBy(b => b.Value, StringComparer.Ordinal))
+            {
+                if (group.Key == push.HeadSha || !await changesExtensionsSince!(group.Key, ct))
+                {
+                    skipped.UnionWith(group.Select(b => b.Key));
+                }
+            }
+        }
 
         return due
-            .Where(p => !(unchanged && p.BeforeBuilt))
+            .Where(p => !skipped.Contains(p.Id))
             .Select(p => p.BuildOnPushByUserId is { } userId && p.OwnerActive
                 ? new PushBuildDue(p.Id, repositoryByProject[p.ProjectId], userId, null)
                 : new PushBuildDue(p.Id, repositoryByProject[p.ProjectId], null, AutomatedBuilds.NoOwnerMessage))
             .ToList();
+    }
+
+    /// <summary>
+    /// For each pipeline in <paramref name="repositoryByPipeline"/>, the commit of its pushed repository its
+    /// newest build against the current BC version that did not fail was (or will be)
+    /// built from. A pipeline with no such build, or whose newest one has not recorded a
+    /// commit of this repository yet, is left out, and so is always built.
+    /// </summary>
+    private async Task<Dictionary<int, string>> LastBuiltCommitsAsync(
+        Dictionary<int, int> repositoryByPipeline, CancellationToken ct)
+    {
+        var found = new Dictionary<int, string>();
+        foreach (var (pipelineId, repositoryId) in repositoryByPipeline)
+        {
+            var newest = await _db.OeProjectBuilds.AsNoTracking()
+                .Where(b => b.PipelineId == pipelineId
+                            && b.BcTarget == ProjectBuildTarget.Current
+                            && b.Status != ProjectBuildStatus.Failed)
+                .OrderByDescending(b => b.Id)
+                .Select(b => new
+                {
+                    b.HeadSha,
+                    OnRepository = b.HeadRepositoryId == repositoryId,
+                    Pinned = b.RepoCommits
+                        .Where(c => c.ProjectRepositoryId == repositoryId)
+                        .Select(c => c.CommitHash)
+                        .FirstOrDefault(),
+                })
+                .FirstOrDefaultAsync(ct);
+            var sha = newest switch
+            {
+                { OnRepository: true, HeadSha: { Length: > 0 } head } => head,
+                { Pinned: { Length: > 0 } pinned } => pinned,
+                _ => null,
+            };
+            if (sha is not null) found[pipelineId] = sha;
+        }
+        return found;
     }
 
     /// <summary>

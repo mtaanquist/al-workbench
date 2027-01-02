@@ -1474,7 +1474,16 @@ dozens of repositories, or pull requests into `test` nobody needs a check on.
 - **Pushes.** The documentation-only rule widens to this one: a push that changes no
   extension is not built for a pipeline that already has a build of the commit the push
   started from. The tree is read at most once per push, and only when some pipeline could
-  skip.
+  skip. When the commit the push started from was never built (that push was skipped
+  itself, as when several workbench pull requests merge one after another, or it came
+  before building on push), the pipeline's newest build that did not fail stands in for
+  it: GitHub's comparison from that build's commit to the pushed one decides, under the
+  same rule, with one call per distinct commit. A comparison that is not `ahead` or
+  `identical` (the branch was rewritten), lists 300 files or more, or fails builds. No
+  such build at all builds, as before, and a push whose own files change an extension
+  builds without comparing. As with the commit the push started from, a build still
+  queued counts; if it later fails, the pushes skipped on its strength wait for the next
+  push or a manual Build.
 - **Which pull requests are built** (`organization_settings.pull_request_build_branches`,
   `pull_request_build_branch_list`, Administration -> Repositories, "Which pull requests to
   build"): all branches (the default), only the repository's default branch, or a listed
