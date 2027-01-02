@@ -49,7 +49,8 @@ public static class GitHubCheckConclusion
 
     /// <summary>
     /// The workbench could not start or finish the build (interrupted, could not start,
-    /// could not run). Nothing was learned about the code, so it is not a failure, and
+    /// could not run), or stopped it because its pull request was merged or closed.
+    /// Nothing was learned about the code, so it is not a failure, and
     /// it does not pass a required check.
     /// </summary>
     public const string Cancelled = "cancelled";

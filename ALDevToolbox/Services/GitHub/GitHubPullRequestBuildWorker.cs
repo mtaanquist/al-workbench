@@ -163,6 +163,12 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         await using var scope = _services.CreateAsyncScope();
         var activity = scope.ServiceProvider.GetRequiredService<GitHubBranchActivityService>();
 
+        // First, so the build slot is free before anything else is asked of GitHub.
+        if (job is GitHubMergedPullRequestJob mergedNow)
+        {
+            await StopBuildsOfClosedPullRequestAsync(mergedNow, mergedNow.Number, mergedNow.MergedAt, merged: true, scope, ct).ConfigureAwait(false);
+        }
+
         var matched = job switch
         {
             GitHubPushJob push => await activity.RecordPushAsync(push, ct).ConfigureAwait(false),
@@ -266,7 +272,8 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
 
     /// <summary>
     /// A pull request closed without merging: nothing landed, so nothing is recorded
-    /// about the branch, but one the workbench opened stops showing as waiting (#1942).
+    /// about the branch, but its builds stop (#1973) and one the workbench opened stops
+    /// showing as waiting (#1942).
     /// </summary>
     private async Task FollowClosedPullRequestAsync(GitHubClosedPullRequestJob closed, CancellationToken ct)
     {
@@ -281,7 +288,65 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
 
         using var orgScope = AmbientOrganizationScope.Enter(resolved.Value.Identity);
         await using var scope = _services.CreateAsyncScope();
+        await StopBuildsOfClosedPullRequestAsync(closed, closed.Number, closed.ClosedAt, merged: false, scope, ct).ConfigureAwait(false);
         await RefreshRepositoryAfterCloseAsync(closed.RepositoryFullName, closed.Number, closed, scope, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>What a build stopped because its pull request was merged says, on the build and on its check run.</summary>
+    internal const string MergedMessage = "Stopped because the pull request was merged.";
+
+    /// <summary>What a build stopped because its pull request was closed says, on the build and on its check run.</summary>
+    internal const string ClosedMessage = "Stopped because the pull request was closed. Reopen it to build it again.";
+
+    /// <summary>
+    /// Stops the builds of a pull request that was merged or closed (#1973): nobody is
+    /// waiting for them, and each would hold a build slot ahead of the builds of the
+    /// branch it merged into. The waiting and running builds of that pull request on
+    /// that repository are failed with the reason, a running one is stopped through the
+    /// token a newer commit stops it with, and each check run is completed as
+    /// <c>cancelled</c>. Closed first, stopped second, like the stuck-build sweep: the
+    /// run finds its build closed and leaves the row and the check as they are here, and
+    /// a build still waiting steps aside the moment a worker takes it. A reopened pull
+    /// request is a new delivery and builds as any other; only builds started before
+    /// <paramref name="closedAt"/>, GitHub's time for the close, are stopped, so a
+    /// <c>closed</c> delivery that arrives late or is resent after the reopen leaves the
+    /// new build alone. Best-effort: a failure is logged, and the builds run to their
+    /// end as they did before.
+    /// </summary>
+    private async Task StopBuildsOfClosedPullRequestAsync(
+        GitHubWebhookJob job, int number, DateTime? closedAt, bool merged, AsyncServiceScope orgScope, CancellationToken ct)
+    {
+        // A close GitHub put no time on cannot be told from a stale one.
+        if (closedAt is not { } at) return;
+        try
+        {
+            var db = orgScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var repositoryIds = await GitHubRepositoryMatch.TrackingRepositoryIdsAsync(db, job.CloneUrl, ct).ConfigureAwait(false);
+            var message = merged ? MergedMessage : ClosedMessage;
+            var closed = await orgScope.ServiceProvider.GetRequiredService<ProjectBuildImporter>()
+                .ClosePullRequestBuildsAsync(repositoryIds, number, at, message, ct).ConfigureAwait(false);
+            if (closed.Count == 0) return;
+
+            foreach (var build in closed)
+            {
+                if (build.ReleaseId is int releaseId) _queue.CancelBuild(releaseId);
+            }
+
+            var checks = orgScope.ServiceProvider.GetRequiredService<GitHubCheckRunService>();
+            foreach (var build in closed)
+            {
+                if (build.CheckRunId is not long checkRunId) continue;
+                await checks.AbandonAsync(
+                    job.InstallationId, job.RepositoryFullName, checkRunId, message, ct,
+                    title: merged ? "Stopped: the pull request was merged" : "Stopped: the pull request was closed",
+                    conclusion: GitHubCheckConclusion.Cancelled).ConfigureAwait(false);
+            }
+            _logger.LogInformation("Stopped {Count} build(s) for {Job}.", closed.Count, Describe(job));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Could not stop the builds for {Job}.", Describe(job));
+        }
     }
 
     /// <summary>
