@@ -144,6 +144,12 @@ The container should *not* terminate TLS itself. Run it behind a reverse proxy (
 
 For operators who don't already run an ingress, `compose.yaml` ships an **optional, commented-out `caddy` service** (with a `Caddyfile` at the repo root) that fronts the app on 80/443 and provisions Let's Encrypt certificates automatically — uncomment it, set `SITE_ADDRESS` + `ACME_EMAIL`, and uncomment the `caddy-data` / `caddy-config` volumes. It's a convenience, not a new fence: bring-your-own Traefik/nginx is unchanged, and the app still terminates HTTP only. Caddy preserves the inbound `Host` header and sets `X-Forwarded-Proto`, so request-derived absolute URLs (email links, OAuth issuer) resolve to the public `https://` domain with no extra config; passkeys still need `Auth__WebAuthn__RpId` / `OriginsCsv` set to that domain. See `README.md` → "HTTPS with Caddy (optional)".
 
+### Compression
+
+The app serves its stylesheets and scripts precompressed, but not its pages; the reverse proxy should compress those. The shipped `Caddyfile` does it with `encode zstd gzip`, and a bring-your-own proxy needs the equivalent (nginx `gzip on` with `gzip_proxied any`, Traefik's `compress` middleware). It matters most on a slow connection: in production `/repositories` was 527 kB of HTML and went to 38 kB (#2006). Nearly all of that page is markup repeated on every row, so compressing it takes away most of what trimming the markup would.
+
+Compressing signed-in pages over HTTPS is what the BREACH attack needs. It also needs another site to make the browser send many signed-in requests with text of its choosing. The sign-in cookie is `SameSite=Lax`, so another site's background requests do not carry it, and antiforgery tokens are different in every response. Keep both true if either is changed.
+
 ### Public origin and `AllowedHosts`
 
 Email links that carry a credential — password reset, magic link, invite accept, email-change confirm, signup verification — used to be built by interpolating the inbound request's `Host` header. Anyone could therefore have a genuine reset email delivered to a victim with the token pointing at their own site. Two settings close that, and a deployment should set both:
