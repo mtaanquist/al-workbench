@@ -260,7 +260,7 @@ To build the image locally instead of pulling it, comment out `image:` and uncom
 
 ## HTTPS with Caddy (optional)
 
-[`compose.yaml`](./compose.yaml) ships an optional, commented-out `caddy` service that fronts the app on ports 80/443 and provisions Let's Encrypt certificates automatically. Bring-your-own Traefik/nginx still works; this is just a batteries-included path. To enable it (one-time setup):
+[`compose.yaml`](./compose.yaml) ships an optional, commented-out `caddy` service that fronts the app on ports 80/443 and provisions Let's Encrypt certificates automatically. Bring-your-own Traefik/nginx still works; this is just a batteries-included path. If you do bring your own, turn compression on there: the app sends its pages uncompressed. To enable it (one-time setup):
 
 1. Point a DNS `A`/`AAAA` record at the host and open ports **80** and **443**.
 2. In `.env`, set `SITE_ADDRESS` (your domain) and `ACME_EMAIL` (for Let's Encrypt expiry notices). Both are required once the service is enabled.
