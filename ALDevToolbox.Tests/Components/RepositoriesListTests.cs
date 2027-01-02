@@ -397,6 +397,77 @@ public sealed class RepositoriesListTests : IDisposable
     }
 
     [Fact]
+    public async Task A_paused_solution_is_marked_filtered_and_taken_over_from_the_selection()
+    {
+        // The person who turned automatic pull requests on has left. An Editor who can
+        // reach the repository finds the row under Paused and takes it over from there.
+        await ReadyAsync();
+        await SeedAsync();
+        const string reason = "Anna Berg no longer has access on GitHub.";
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjects.Where(p => p.Name == "CRONUS A/S payments").ExecuteUpdateAsync(u => u
+                .SetProperty(p => p.AutoUpdatePullRequests, true)
+                .SetProperty(p => p.AutoUpdatePullRequestsBlocked, reason));
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi().LinkedAccountCan("write", RepoA));
+        _auth.SetRoles(HttpOrganizationContext.EditorRole);
+        _ctx.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>().NavigateTo("/repositories?show=paused");
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+
+        // The notification's link opens the list on Paused: only the paused row, with why.
+        cut.Find("button.pill-tab.is-active").TextContent.Should().Contain("Paused").And.Contain("1");
+        cut.Markup.Should().NotContain(RepoB);
+        cut.Find(".repos__paused").TextContent.Should().Contain("Paused").And.Contain($"Automatic pull requests paused: {reason}");
+
+        cut.WaitForAssertion(() =>
+        {
+            if (cut.FindAll(".bulk-bar").Count == 0)
+            {
+                cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
+                    .QuerySelector("td.data-table__col-check input")!.Change(true);
+            }
+            cut.Find(".bulk-bar button:contains('Take over')");
+        }, WaitTimeout);
+        // Not awaited: the click's handler waits for the dialog's answer.
+        var click = cut.Find(".bulk-bar button:contains('Take over')").ClickAsync(new());
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("will run in your name from now on"), WaitTimeout);
+        cut.FindAll(".confirm-dialog__actions .btn").First(b => b.TextContent.Trim() == "Take over").Click();
+        await click;
+
+        await using var read = _db.NewContext();
+        var solution = await read.OeProjects.AsNoTracking().SingleAsync(p => p.Name == "CRONUS A/S payments");
+        solution.AutoUpdatePullRequestsByUserId.Should().Be(UserId);
+        solution.AutoUpdatePullRequestsBlocked.Should().BeNull();
+        // Nothing is paused any more, and the filter says so rather than showing a bare table.
+        cut.WaitForAssertion(() => cut.Markup.Should().Contain("Nothing is paused"), WaitTimeout);
+    }
+
+    [Fact]
+    public async Task Take_over_is_not_offered_for_rows_with_nothing_paused()
+    {
+        await ReadyAsync();
+        await SeedAsync();
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+        _auth.SetRoles(HttpOrganizationContext.EditorRole);
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+        cut.FindAll(".repos__paused").Should().BeEmpty();
+        cut.WaitForAssertion(() =>
+        {
+            if (cut.FindAll(".bulk-bar").Count == 0)
+            {
+                cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
+                    .QuerySelector("td.data-table__col-check input")!.Change(true);
+            }
+            cut.Find(".bulk-bar button:contains('Take over')").HasAttribute("disabled").Should().BeTrue();
+        }, WaitTimeout);
+    }
+
+    [Fact]
     public async Task Check_all_again_rests_for_a_while_after_a_check()
     {
         await ReadyAsync();

@@ -41,6 +41,8 @@ public static class GitHubRegistration
         // (#630). Scoped: the release import enters an organisation scope and
         // calls the scan; the Solutions panel opens one per read.
         services.AddScoped<DependencyDriftService>();
+        services.AddScoped<AutomationPauseService>();
+        services.AddScoped<AutomationTakeoverService>();
         services.AddScoped<RepositoryListService>();
         services.AddScoped<RepositoryRenameService>();
         services.AddScoped<PullRequestRebuildService>();

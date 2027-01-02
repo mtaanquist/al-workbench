@@ -241,6 +241,16 @@
                                     {
                                         <span class="cell-stack__sub"><FreshnessLine Summary="@fresh" /></span>
                                     }
+                                    @if (p.BuildOnPushBlocked is { Length: > 0 } && !p.Disabled)
+                                    {
+                                        @* A link, as the preview check's pause is: the pipeline page says why and offers the fix. *@
+                                        <span class="cell-stack__sub">
+                                            <a class="pl-paused" href="@($"/pipelines/{p.Id}")">
+                                                <Icon Name="circle-pause" Width="13" Height="13" />
+                                                <span>Builds on new commits paused - see why</span>
+                                            </a>
+                                        </span>
+                                    }
                                     @if (p.PreviewCheck && !p.Disabled)
                                     {
                                         <span class="cell-stack__sub">

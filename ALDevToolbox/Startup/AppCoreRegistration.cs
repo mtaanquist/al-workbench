@@ -70,6 +70,7 @@ public static class AppCoreRegistration
         services.AddScoped<UpgradeActionNotifier>();
         services.AddScoped<UpgradeCheckNotifier>();
         services.AddScoped<GatewayNotifier>();
+        services.AddScoped<AutomationPauseNotifier>();
         services.AddScoped<EnvironmentUpdateNotifier>();
         services.AddScoped<LicenceExpiryNotifier>();
         services.AddScoped<NotificationDigestService>();

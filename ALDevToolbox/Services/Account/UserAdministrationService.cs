@@ -56,11 +56,15 @@ public sealed class UserAdministrationService
     private readonly IOpenIddictTokenManager _oauthTokens;
     private readonly IOrganizationContext _orgContext;
     private readonly ILogger<UserAdministrationService> _logger;
+    private readonly ALDevToolbox.Services.GitHub.AutomationPauseService? _automationPauses;
 
+    /// <param name="automationPauses">Pauses what a disabled person turned on to run on its own (#1990).</param>
     public UserAdministrationService(
         AppDbContext db, TimeProvider clock, IOpenIddictTokenManager oauthTokens, IOrganizationContext orgContext,
-        ILogger<UserAdministrationService> logger)
+        ILogger<UserAdministrationService> logger,
+        ALDevToolbox.Services.GitHub.AutomationPauseService? automationPauses = null)
     {
+        _automationPauses = automationPauses;
         _db = db;
         _clock = clock;
         _oauthTokens = oauthTokens;
@@ -134,7 +138,8 @@ public sealed class UserAdministrationService
     /// are still pending, and their open Sealed links. The PAT and OAuth request
     /// paths already refuse a non-active user on every call, so this is belt
     /// and braces there; it also means re-enabling the account later does not
-    /// quietly bring old tokens back to life.
+    /// quietly bring old tokens back to life. What they turned on to run on its own is
+    /// paused (<see cref="ALDevToolbox.Services.GitHub.AutomationPauseService"/>).
     /// </summary>
     public async Task DisableUserAsync(int userId, int actingOrgId, CancellationToken ct = default)
     {
@@ -212,6 +217,10 @@ public sealed class UserAdministrationService
         {
             _logger.LogInformation("Closed {Count} Sealed links of disabled user {UserId}.", closedLinks, userId);
         }
+        // The automatic pull requests and builds they turned on stop now, with their
+        // name on the reason and one notice to the Admins, rather than one by one as
+        // each next runs. After the commit: it never undoes the disable.
+        if (_automationPauses is not null) await _automationPauses.PauseForDeactivatedAsync(userId, ct);
     }
 
     /// <summary>

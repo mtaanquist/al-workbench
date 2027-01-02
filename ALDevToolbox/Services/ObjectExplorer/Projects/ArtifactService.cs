@@ -245,6 +245,7 @@ public sealed class ArtifactService
             .Select(p => new
             {
                 p.Id, p.Name, p.ProjectId, p.PreviewCheck, p.PreviewCheckBlocked, p.AutoVersion, p.ChangedAppsOnly, p.DisabledAt,
+                p.BuildOnPush, p.BuildOnPushBlocked,
                 ProjectName = p.Project!.Name,
                 OwnerName = p.Project.CreatedByUser != null ? p.Project.CreatedByUser.DisplayName : null,
             })
@@ -305,7 +306,8 @@ public sealed class ArtifactService
                 PreviewCheckBlocked: p.PreviewCheck ? p.PreviewCheckBlocked : null,
                 AutoVersion: p.AutoVersion,
                 ChangedAppsOnly: p.ChangedAppsOnly,
-                Disabled: p.DisabledAt != null));
+                Disabled: p.DisabledAt != null,
+                BuildOnPushBlocked: p.BuildOnPush ? p.BuildOnPushBlocked : null));
         }
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -999,7 +1001,9 @@ public sealed record PipelineArtifactsRow(
     /// <summary>Whether the pipeline's builds publish only the extensions that changed since it last produced them.</summary>
     bool ChangedAppsOnly = true,
     /// <summary>Whether the pipeline is disabled, so it starts no build (#1131).</summary>
-    bool Disabled = false);
+    bool Disabled = false,
+    /// <summary>Why new commits are not being built on their own, when building on new commits is on and paused.</summary>
+    string? BuildOnPushBlocked = null);
 
 /// <summary>
 /// A pipeline's header for the pipeline detail page (its project + owner drive the

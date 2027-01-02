@@ -1,0 +1,76 @@
+@*
+    The automations one person turned on were paused because that person left: GitHub
+    says they can no longer reach the repositories, or their account was disabled
+    (issue #1990). Sent once per event to the organisation's Admins, listing the
+    solutions: see .design/notifications.md, "Paused automation".
+*@
+<EmailLayout Preheader="@Preheader" OrganizationName="@OrganizationName" Reason="@Reason" SettingsUrl="@SettingsUrl">
+    <EmailParagraph>Hi @DisplayName,</EmailParagraph>
+    @if (Deactivated)
+    {
+        <EmailParagraph><strong>@PersonName</strong> is no longer active in AL Workbench, so the automatic pull requests and automatic builds they turned on have been paused.</EmailParagraph>
+    }
+    else
+    {
+        <EmailParagraph><strong>@PersonName</strong> can no longer reach the repositories on GitHub, so the automatic pull requests and automatic builds they turned on have been paused.</EmailParagraph>
+    }
+    <EmailParagraph>@(Solutions.Count == 1 ? "This solution is affected:" : $"These {Solutions.Count} solutions are affected:")</EmailParagraph>
+    @foreach (var solution in Solutions.Take(MaxListed))
+    {
+        <EmailParagraph>@solution</EmailParagraph>
+    }
+    @if (Solutions.Count > MaxListed)
+    {
+        <EmailParagraph>and @(Solutions.Count - MaxListed) more.</EmailParagraph>
+    }
+    <EmailParagraph>Someone who manages a solution can take its automation over: on the Repositories list, show Paused, select the rows and choose Take over.</EmailParagraph>
+    <EmailButton Href="@RepositoriesUrl">Open Repositories</EmailButton>
+</EmailLayout>
+
+@code {
+    /// <summary>How many solutions the email names before "and N more".</summary>
+    public const int MaxListed = 30;
+
+    [Parameter, EditorRequired] public string DisplayName { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string OrganizationName { get; set; } = string.Empty;
+    /// <summary>The person who turned the automations on.</summary>
+    [Parameter, EditorRequired] public string PersonName { get; set; } = string.Empty;
+    /// <summary>True when their account was disabled; false when GitHub says they lost access.</summary>
+    [Parameter, EditorRequired] public bool Deactivated { get; set; }
+    [Parameter, EditorRequired] public IReadOnlyList<string> Solutions { get; set; } = [];
+    [Parameter, EditorRequired] public string RepositoriesUrl { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string SettingsUrl { get; set; } = string.Empty;
+
+    private string Preheader => Solutions.Count == 1
+        ? $"Automatic pull requests and builds are paused on {Solutions[0]}."
+        : $"Automatic pull requests and builds are paused on {Solutions.Count} solutions.";
+
+    private const string Reason = "You received this because you are an administrator of this organisation.";
+
+    public static string SubjectFor(string personName, bool deactivated) => deactivated
+        ? $"Automation paused: {personName} is no longer active in AL Workbench"
+        : $"Automation paused: {personName} no longer has access on GitHub";
+
+    public static Task<EmailContent> RenderAsync(
+        EmailRenderer renderer,
+        string displayName,
+        string organizationName,
+        string personName,
+        bool deactivated,
+        IReadOnlyList<string> solutions,
+        string repositoriesUrl,
+        string settingsUrl,
+        CancellationToken ct = default)
+        => renderer.RenderAsync<AutomationPausedEmail>(
+            SubjectFor(personName, deactivated),
+            new Dictionary<string, object?>
+            {
+                [nameof(DisplayName)] = displayName,
+                [nameof(OrganizationName)] = organizationName,
+                [nameof(PersonName)] = personName,
+                [nameof(Deactivated)] = deactivated,
+                [nameof(Solutions)] = solutions,
+                [nameof(RepositoriesUrl)] = repositoriesUrl,
+                [nameof(SettingsUrl)] = settingsUrl,
+            }, ct);
+}

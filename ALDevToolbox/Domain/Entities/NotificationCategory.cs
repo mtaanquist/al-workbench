@@ -27,6 +27,12 @@ public enum NotificationCategory
     /// Admins only. See <c>.design/on-prem-gateway.md</c>, "Online and offline".
     /// </summary>
     Gateways,
+
+    /// <summary>
+    /// The automatic pull requests and builds one person turned on were paused because
+    /// that person left (#1990). Sent to the organisation's Admins only, once per event.
+    /// </summary>
+    Automation,
 }
 
 /// <summary>
@@ -44,6 +50,7 @@ public static class NotificationCategories
         NotificationCategory.Solutions => "Solutions you follow",
         NotificationCategory.SealedLinks => "Sealed links you send",
         NotificationCategory.Gateways => "Gateways",
+        NotificationCategory.Automation => "Paused automation",
         _ => category.ToString(),
     };
 }

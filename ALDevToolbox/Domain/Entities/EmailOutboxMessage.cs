@@ -61,6 +61,9 @@ public enum EmailPurpose
     /// <summary>A gateway notification: an on-premises gateway went offline or came back. To Admins.</summary>
     GatewayNotification,
 
+    /// <summary>A paused automation notification: the person who turned automatic pull requests or builds on left. To Admins.</summary>
+    AutomationNotification,
+
     /// <summary>"A passkey was added to your account", to the account's own address. Queued, like every security notice.</summary>
     PasskeyAdded,
 

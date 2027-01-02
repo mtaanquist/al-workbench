@@ -183,24 +183,38 @@
     </Search>
     <Trailing>
         <div class="pill-tabs" role="tablist" aria-label="Show">
-            <button type="button" class="pill-tab @(!_onlyUpdates ? "is-active" : "")" role="tab"
-                    aria-selected="@(!_onlyUpdates ? "true" : "false")" @onclick="() => _onlyUpdates = false">
+            <button type="button" class="pill-tab @(_show == Show.All ? "is-active" : "")" role="tab"
+                    aria-selected="@(_show == Show.All ? "true" : "false")" @onclick="() => _show = Show.All">
                 All<span class="pill-tab__count">@(_rows?.Count ?? 0)</span>
             </button>
-            <button type="button" class="pill-tab @(_onlyUpdates ? "is-active" : "")" role="tab"
-                    aria-selected="@(_onlyUpdates ? "true" : "false")" @onclick="() => _onlyUpdates = true">
+            <button type="button" class="pill-tab @(_show == Show.Updates ? "is-active" : "")" role="tab"
+                    aria-selected="@(_show == Show.Updates ? "true" : "false")" @onclick="() => _show = Show.Updates">
                 Updates available<span class="pill-tab__count">@(_rows?.Count(HasUpdate) ?? 0)</span>
+            </button>
+            @* Rows whose solution's automatic pull requests or builds have stopped (#1990). *@
+            <button type="button" class="pill-tab @(_show == Show.Paused ? "is-active" : "")" role="tab"
+                    aria-selected="@(_show == Show.Paused ? "true" : "false")" @onclick="() => _show = Show.Paused">
+                Paused<span class="pill-tab__count">@(_rows?.Count(r => r.Paused is not null) ?? 0)</span>
             </button>
         </div>
     </Trailing>
     <NoMatches>
         <div class="card">
-            @if (_onlyUpdates && string.IsNullOrWhiteSpace(_search))
+            @if (_show == Show.Updates && string.IsNullOrWhiteSpace(_search))
             {
                 <EmptyState Icon="circle-check" Title="Every repository is up to date">
                     <Text>No repository's app.json asks for an older Business Central than its customer runs, and every workspace file matches your setup.</Text>
                     <Action>
-                        <button type="button" class="btn" @onclick="() => _onlyUpdates = false">Show all repositories</button>
+                        <button type="button" class="btn" @onclick="() => _show = Show.All">Show all repositories</button>
+                    </Action>
+                </EmptyState>
+            }
+            else if (_show == Show.Paused && string.IsNullOrWhiteSpace(_search))
+            {
+                <EmptyState Icon="circle-check" Title="Nothing is paused">
+                    <Text>Automatic pull requests and automatic builds are running on every solution that has them turned on.</Text>
+                    <Action>
+                        <button type="button" class="btn" @onclick="() => _show = Show.All">Show all repositories</button>
                     </Action>
                 </EmptyState>
             }
@@ -234,6 +248,15 @@
                         <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="SetAutomaticAsync">
                             <Icon Name="git-pull-request" Width="14" Height="14" />
                             <span>Automatic pull requests</span>
+                        </button>
+                    }
+                    @if (_canUseGitHub)
+                    {
+                        var anyPaused = SelectedRows().Any(r => r.Paused is not null);
+                        <button type="button" class="btn btn--sm" disabled="@(_busy || !anyPaused)" @onclick="TakeOverAsync"
+                                title="@(anyPaused ? "Run the paused automatic pull requests and builds of the selected repositories' solutions in your name" : "Nothing is paused on the selected repositories' solutions")">
+                            <Icon Name="circle-play" Width="14" Height="14" />
+                            <span>Take over</span>
                         </button>
                     }
                     <button type="button" class="btn btn--sm" disabled="@_busy" @onclick="() => _selected.Clear()">
@@ -329,6 +352,14 @@
                             @if (_sharedIds.Contains(row.SolutionId))
                             {
                                 <span class="repos__shared-pill"><StatusPill Tone="muted"><span>Shared extension</span></StatusPill></span>
+                            }
+                            @if (row.Paused is { } paused)
+                            {
+                                @* Why, in words, beside the mark: a tooltip would hide it from a keyboard and a phone. *@
+                                <span class="repos__paused">
+                                    <StatusPill Tone="warn"><span>Paused</span></StatusPill>
+                                    <span class="repos__paused-why">@paused.What paused: @paused.Reason</span>
+                                </span>
                             }
                         </td>
                         <td>
@@ -542,6 +573,19 @@
     </div>
 </ConfirmDialog>
 
+@* Makes the person pressing it the one the paused automations run for, on many
+   solutions at once, after someone left (#1990). Asked first: it puts their name behind
+   pull requests and builds on every solution selected. *@
+<ConfirmDialog @ref="_takeOverDialog" Title="Take over paused automation" ConfirmLabel="Take over"
+               ConfirmButtonClass="btn--primary" ConfirmIcon="circle-play" HeadIcon="circle-play">
+    <p>
+        The automatic pull requests and automatic builds that are paused on
+        @(_takeOverSolutionCount == 1 ? "the selected solution" : $"the {_takeOverSolutionCount} selected solutions")
+        will run in your name from now on, for as long as you can reach their repositories on GitHub.
+    </p>
+    <p class="field__hint">AL Workbench checks your access on GitHub first. A solution whose repositories you cannot reach, or that you do not manage, stays paused and says so on its row.</p>
+</ConfirmDialog>
+
 @* For a pull request whose check never finished on GitHub, so nobody has to push an
    empty commit or merge past a required check to get it built. *@
 <ConfirmDialog @ref="_rebuildDialog" Title="Build a pull request again" ConfirmLabel="Build again"
@@ -588,7 +632,16 @@
     private bool _busy;
     private bool _openingAll;
     private bool _checkingAll;
-    private bool _onlyUpdates;
+    /// <summary>Which rows the tabs above the table show.</summary>
+    private enum Show { All, Updates, Paused }
+
+    private Show _show;
+
+    /// <summary>"paused" opens the list on its Paused tab: where the paused automation notification links.</summary>
+    [SupplyParameterFromQuery(Name = "show")] public string? ShowQuery { get; set; }
+
+    private ConfirmDialog? _takeOverDialog;
+    private int _takeOverSolutionCount;
     private string _search = string.Empty;
     private string? _error;
 
@@ -698,6 +751,7 @@
     protected override async Task OnInitializedAsync()
     {
         _identity = AmbientOrganizationScope.Capture(OrgContext);
+        if (string.Equals(ShowQuery, "paused", StringComparison.OrdinalIgnoreCase)) _show = Show.Paused;
         var user = AuthState is null ? null : (await AuthState).User;
         _canEdit = user is not null
             && (user.IsInRole(HttpOrganizationContext.AdminRole) || user.IsInRole(HttpOrganizationContext.EditorRole)
@@ -967,7 +1021,8 @@
     {
         if (_rows is null) return [];
         IEnumerable<RepositoryListRow> rows = _rows;
-        if (_onlyUpdates) rows = rows.Where(HasUpdate);
+        if (_show == Show.Updates) rows = rows.Where(HasUpdate);
+        if (_show == Show.Paused) rows = rows.Where(r => r.Paused is not null);
         var term = _search.Trim();
         if (term.Length > 0)
         {
@@ -1012,7 +1067,7 @@
     private void ClearFilters()
     {
         _search = string.Empty;
-        _onlyUpdates = false;
+        _show = Show.All;
     }
 
     private RenderFragment AppJsonCell(RepositoryListRow row) => __builder =>
@@ -1597,6 +1652,84 @@
             .Select(r => r.SolutionId)
             .Distinct()
             .ToList();
+
+    /// <summary>
+    /// Makes this person the one the paused automations of the ticked rows' solutions run
+    /// for, one solution at a time: each row says how it went, and a solution GitHub says
+    /// they cannot reach, or that they do not manage, stays paused and says why.
+    /// </summary>
+    private async Task TakeOverAsync()
+    {
+        if (_takeOverDialog is null || _busy) return;
+        var solutions = PausedSelectedSolutionIds();
+        if (solutions.Count == 0) return;
+
+        _takeOverSolutionCount = solutions.Count;
+        // The dialog reads its wording from this page's fields: yielding renders them first.
+        await Task.Yield();
+        if (!await _takeOverDialog.OpenAsync(
+                $"Take over paused automation for {solutions.Count} {(solutions.Count == 1 ? "solution" : "solutions")}",
+                string.Empty, "Take over", "btn--primary", "circle-play")) return;
+        // The list refreshes while the dialog is open: leave out a solution that is no longer paused.
+        solutions = PausedSelectedSolutionIds();
+        if (solutions.Count == 0) return;
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            for (var i = 0; i < solutions.Count; i++)
+            {
+                _bulkProgress = $"Taking over {i + 1} of {solutions.Count}...";
+                StateHasChanged();
+                var (result, unreachable) = await TakeOverOneAsync(solutions[i]);
+                foreach (var row in _rows!.Where(r => r.SolutionId == solutions[i]))
+                {
+                    _results[row.RepositoryId] = row.FullName is not null && unreachable.Contains(row.FullName, StringComparer.OrdinalIgnoreCase)
+                        ? new RowResult("Taken over for its solution, but you cannot reach this repository on GitHub, so it is left out.", null, IsProblem: true)
+                        : result;
+                }
+            }
+            _selected.Clear();
+        }
+        finally
+        {
+            _busy = false;
+            _bulkProgress = null;
+        }
+        await ReloadKeepingResultsAsync();
+    }
+
+    /// <summary>The ticked rows' solutions that have something paused, as the list shows now.</summary>
+    private List<int> PausedSelectedSolutionIds() =>
+        Filtered()
+            .Where(r => _selected.Contains(r.RepositoryId) && r.FullName is not null && r.Paused is not null)
+            .Select(r => r.SolutionId)
+            .Distinct()
+            .ToList();
+
+    private async Task<(RowResult Result, IReadOnlyList<string> Unreachable)> TakeOverOneAsync(int solutionId)
+    {
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var taken = await scope.ServiceProvider.GetRequiredService<AutomationTakeoverService>().TakeOverAsync(solutionId);
+            return (new RowResult(taken.Message, null, IsProblem: taken.PullRequestsRefused), taken.Unreachable);
+        }
+        catch (PlanValidationException ex)
+        {
+            return (new RowResult(ex.Errors.Values.First(), null, IsProblem: true), []);
+        }
+        catch (ProjectAccessDeniedException)
+        {
+            return (new RowResult("Not taken over: only people who manage this solution can take over its automation.", null, IsProblem: true), []);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "Could not take over the paused automation of solution {SolutionId}.", solutionId);
+            return (new RowResult("Something went wrong, so nothing was taken over. Try again in a moment.", null, IsProblem: true), []);
+        }
+    }
 
     private async Task<RowResult> SetOneAutomaticAsync(int solutionId, bool? updates, bool? files)
     {

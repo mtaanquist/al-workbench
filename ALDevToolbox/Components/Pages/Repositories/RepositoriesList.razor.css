@@ -127,3 +127,21 @@
 .repos__pull-title { font-weight: 600; overflow-wrap: anywhere; }
 
 .repos__pull-sub { color: var(--ink-3); font-size: var(--text-xs); }
+
+/* The solution's automatic pull requests or builds have stopped (#1990): the mark,
+   and why in words under it, kept narrow so a long reason wraps instead of
+   widening the column. */
+.repos__paused {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-1);
+    margin-top: var(--space-1);
+}
+
+.repos__paused-why {
+    max-width: 38ch;
+    font-size: var(--text-xs);
+    color: var(--ink-3);
+    white-space: normal;
+}

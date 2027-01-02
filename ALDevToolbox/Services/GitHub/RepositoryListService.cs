@@ -45,6 +45,13 @@ public sealed record RepositoryListFiles(
     public int Count => Missing.Count + Changed.Count;
 }
 
+/// <summary>
+/// The automatic pull requests or automatic builds of a row's solution are paused
+/// (#1990): what stopped, and the stored reason, which is a sentence of its own.
+/// </summary>
+/// <param name="What">"Automatic pull requests", "Automatic builds" or "Automatic pull requests and builds".</param>
+public sealed record RepositoryListPause(string What, string Reason);
+
 /// <summary>One repository on the Repositories list (issue #1719).</summary>
 /// <param name="Repository">
 /// <c>owner/name</c> for a GitHub repository, else the display name it was added with.
@@ -59,6 +66,7 @@ public sealed record RepositoryListFiles(
 /// <param name="Changes">What an update pull request would move. Empty when it is up to date.</param>
 /// <param name="PullRequest">The update pull request already open for the version it would move to, if any.</param>
 /// <param name="Files">What the last workspace files check found. Null when it has not been checked.</param>
+/// <param name="Paused">What on its solution has stopped running on its own, and why. Null when nothing has.</param>
 public sealed record RepositoryListRow(
     int RepositoryId,
     string Repository,
@@ -77,7 +85,8 @@ public sealed record RepositoryListRow(
     RepositoryListPullRequest? PullRequest,
     RepositoryListFiles? Files = null,
     IReadOnlyList<AppVersionOffer>? VersionOffers = null,
-    bool SolutionOnPremises = false)
+    bool SolutionOnPremises = false,
+    RepositoryListPause? Paused = null)
 {
     /// <summary>
     /// The extensions here that number themselves rather than after Business Central,
@@ -214,6 +223,49 @@ public sealed class RepositoryListService
         return answers;
     }
 
+    /// <summary>
+    /// What has stopped running on its own on each of <paramref name="projectIds"/>, by
+    /// solution: its automatic pull requests, and the nightly check or builds on new
+    /// commits of any of its pipelines. The reason shown is the pull requests' when both
+    /// stopped; when one person left, they are the same sentence.
+    /// </summary>
+    private async Task<Dictionary<int, RepositoryListPause>> PausedAsync(List<int> projectIds, CancellationToken ct)
+    {
+        var pullRequests = await _db.OeProjects.AsNoTracking()
+            .Where(p => projectIds.Contains(p.Id)
+                && (p.AutoUpdatePullRequests || p.AutoWorkspaceFilesPullRequests)
+                && p.AutoUpdatePullRequestsBlocked != null && p.AutoUpdatePullRequestsBlocked != "")
+            .Select(p => new { p.Id, Reason = p.AutoUpdatePullRequestsBlocked! })
+            .ToDictionaryAsync(p => p.Id, p => p.Reason, ct);
+        var builds = (await _db.OePipelines.AsNoTracking()
+                .Where(p => projectIds.Contains(p.ProjectId) && p.DeletedAt == null && p.DisabledAt == null
+                    && ((p.BuildOnPush && p.BuildOnPushBlocked != null && p.BuildOnPushBlocked != "")
+                        || (p.PreviewCheck && p.PreviewCheckBlocked != null && p.PreviewCheckBlocked != "")))
+                .OrderBy(p => p.Id)
+                .Select(p => new { p.ProjectId, p.BuildOnPush, p.BuildOnPushBlocked, p.PreviewCheckBlocked })
+                .ToListAsync(ct))
+            .GroupBy(p => p.ProjectId)
+            .ToDictionary(g => g.Key, g => g
+                .Select(p => p.BuildOnPush && !string.IsNullOrEmpty(p.BuildOnPushBlocked) ? p.BuildOnPushBlocked! : p.PreviewCheckBlocked!)
+                .First());
+
+        var paused = new Dictionary<int, RepositoryListPause>();
+        foreach (var projectId in pullRequests.Keys.Union(builds.Keys))
+        {
+            var hasPullRequests = pullRequests.TryGetValue(projectId, out var pullRequestReason);
+            var hasBuilds = builds.TryGetValue(projectId, out var buildReason);
+            paused[projectId] = new RepositoryListPause(
+                (hasPullRequests, hasBuilds) switch
+                {
+                    (true, true) => "Automatic pull requests and builds",
+                    (true, false) => "Automatic pull requests",
+                    _ => "Automatic builds",
+                },
+                hasPullRequests ? pullRequestReason! : buildReason!);
+        }
+        return paused;
+    }
+
     private sealed record BuildRow(int RepositoryId, int BuildId, string Status, DateTime StartedAt, DateTime? FinishedAt, int? PipelineId);
 
     /// <summary>
@@ -252,6 +304,7 @@ public sealed class RepositoryListService
             repositories.Select(r => new RepositoryBuildKey(r.Id, r.ProjectId, r.Slug)).ToList(), ct);
 
         var environments = await _drift.YardstickEnvironmentsAsync(projectIds, ct);
+        var paused = await PausedAsync(projectIds, ct);
 
         var checks = (await _db.GitHubRepositoryChecks.AsNoTracking().ToListAsync(ct))
             .ToDictionary(c => c.Repository, StringComparer.OrdinalIgnoreCase);
@@ -346,7 +399,8 @@ public sealed class RepositoryListService
                         files.BranchCount)
                     : null,
                 offers,
-                OeProject.IsOnPremisesHosting(r.HostingType)));
+                OeProject.IsOnPremisesHosting(r.HostingType),
+                paused.GetValueOrDefault(r.ProjectId)));
         }
 
         return rows

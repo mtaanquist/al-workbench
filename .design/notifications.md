@@ -36,6 +36,7 @@ Agreed with the maintainer on 2026-10-03:
 | Upgrades | A change someone scheduled on an environment ran, failed or could not be confirmed; a booked install, or the rest of its batch, was moved to the window's next opening because the window closed first (#1575); an environment someone is to check on a planned upgrade reached the target version (ready to check) | #1046, #1047 |
 | Solutions | Update scheduled, update moved, latest date a week away, for solutions you follow; an on-premises environment's licence expiring in 30 days, in 7 days, or expired | #1049, #1369 |
 | Gateways | An on-premises gateway went offline (three missed heartbeats) or came back; to the organisation's Admins only, so only they see its row on the account page. See `on-prem-gateway.md`, "Online and offline" | #1361 |
+| Paused automation | The automatic pull requests and builds one person turned on were paused because that person can no longer reach the repositories on GitHub or was disabled; once per person leaving, listing the solutions; to the organisation's Admins only, so only they see its row on the account page | #1990 |
 | Sealed links you send | A Sealed link you created was opened, or locked after too many wrong passphrases (see `sealed.md`) | |
 
 ## How it works
@@ -270,6 +271,20 @@ before anything goes out, so an hourly sweep never repeats one, and a licence fi
 threshold sends only the nearest. A send that fails puts its claim back, so the next sweep sends
 it. A new expiry date starts again. Days are counted in the solution's Business Central time zone
 (UTC when it has none). See `on-prem-gateway.md`, "Licences, as built".
+
+## Paused automation (#1990)
+
+`AutomationPauseNotifier` tells the organisation's Admins that everything one person turned
+on to run by itself (automatic pull requests, builds on new commits, nightly preview
+checks) has been paused because that person left. `AutomationPauseService` decides what an
+event is and calls it once: the first run to find the person gone, or an Admin disabling
+their account. Later runs that find the same thing send nothing, so it is one notification
+per person leaving, not one per solution or per night. It names the person and lists the
+affected solutions (the first five in the one-line form, up to thirty in the email), and
+links to the Repositories list on its Paused tab, where Take over is. It carries no
+solution of its own, so the access re-check does not apply; Admins can see every solution.
+Like Gateways it goes to Admins only. See `github-integration-phase2.md`, "When the person
+behind an automation leaves".
 
 ## Digests (#1037)
 

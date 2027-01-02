@@ -19,7 +19,7 @@
         <div>
             <h2 class="card__title">Notifications</h2>
             <p class="card__sub">
-                About work you started or set up, and about solutions you follow@(IsAdmin ? ". As an administrator, also about on-premises gateways" : "").
+                About work you started or set up, and about solutions you follow@(IsAdmin ? ". As an administrator, also about on-premises gateways and paused automation" : "").
                 Choose whether each kind shows on your <a href="/notifications">Notifications page</a> and when it is emailed;
                 changes save as you make them. Digests arrive at @DigestTime UTC, the weekly one on Mondays.
             </p>
@@ -93,8 +93,8 @@
 
 @code {
     /// <summary>
-    /// Whether the person is an organisation Admin. Gateway notifications go to
-    /// Admins only, so nobody else is offered a choice about them.
+    /// Whether the person is an organisation Admin. Gateway and paused automation
+    /// notifications go to Admins only, so nobody else is offered a choice about them.
     /// </summary>
     [Parameter] public bool IsAdmin { get; set; }
 
@@ -158,7 +158,8 @@
         }
     }
 
-    private bool Applies(NotificationCategory category) => category != NotificationCategory.Gateways || IsAdmin;
+    private bool Applies(NotificationCategory category) =>
+        category is not (NotificationCategory.Gateways or NotificationCategory.Automation) || IsAdmin;
 
     private static string Name(NotificationCategory category) => NotificationCategories.Label(category);
 
@@ -179,6 +180,8 @@
             "A Sealed link you sent is opened, or locks after too many wrong passphrases.",
         NotificationCategory.Gateways =>
             "An on-premises gateway stops checking in, or starts checking in again. Sent to administrators only.",
+        NotificationCategory.Automation =>
+            "Automatic pull requests and builds are paused because the person who turned them on left or lost access on GitHub. One notification lists every solution affected. Sent to administrators only.",
         _ => string.Empty,
     };
 

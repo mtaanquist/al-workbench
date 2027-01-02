@@ -1773,6 +1773,62 @@ under the wrong name.
 - Not offered through MCP: it changes a repository's settings on GitHub, and nothing an
   agent reads depends on it.
 
+### When the person behind an automation leaves (#1990)
+
+Three things run on their own on a named person's standing: a solution's automatic pull
+requests (`auto_update_pull_requests_by_user_id`) and a pipeline's builds on new commits
+and nightly preview check (`build_on_push_by_user_id`, `preview_check_by_user_id`). Each
+used to pause by itself, on its own page, when its next run found the person gone, so one
+colleague leaving meant finding and resuming every solution and pipeline one at a time
+(R9 in the 2027-01-02 review). Decided by Mads on 2027-01-02: a person who left is **one
+event for the organisation**.
+
+- **What counts as leaving.** A run finds that GitHub says the person can no longer reach
+  any of the repositories it needs (the "no access" pause of "the same writes when nobody
+  is at the keyboard"), or an Admin disables their account
+  (`UserAdministrationService.DisableUserAsync`). Losing one repository of several is not
+  leaving: that repository is skipped and named, as before. Nor is an unlinked GitHub
+  account, a person who can no longer manage one solution, or a night GitHub did not
+  answer.
+- **Everything they turned on pauses together** (`AutomationPauseService`), with one
+  reason that names them: "Anna Berg no longer has access on GitHub." or "Anna Berg is no
+  longer active in AL Workbench." It is stored in the same three `*_blocked` columns, so
+  the solution's Repositories tab and the pipeline page show it with their existing
+  Resume buttons, and no schema changed.
+- **Once per event.** Every later run finds the same thing and calls the same service.
+  Only a run whose own automation did not already carry the reason is an event; the rest
+  write nothing and tell nobody. One person's pause is serialised on that person's row, so a push and the nightly pass that notice together make one event.
+- **A pause still clears itself.** An automation the person can in fact still run (they
+  lost one customer's repositories, not the others) clears its pause on its next run, as
+  any pause does, and the ones still stuck do not pause it again. So the notification can
+  list a solution that is running again the next morning; taking it over is still right
+  when the person has left.
+- **The Admins hear once** (`AutomationPauseNotifier`, category Paused automation; see
+  `notifications.md`): one notification listing the affected solutions, linking to the
+  Repositories list on its Paused tab (`/repositories?show=paused`).
+- **The Repositories list** marks a row whose solution has anything paused with "Paused"
+  and the reason in words (automatic pull requests, automatic builds, or both), and has a
+  **Paused** tab beside Updates available. The Pipelines list shows "Builds on new commits
+  paused - see why" on a pipeline, the way it already showed a paused preview check.
+- **Take over** is on the list's bulk bar (Editors and above select; the service checks
+  that the person manages each solution). For each selected row's solution,
+  `AutomationTakeoverService` asks GitHub, with the installation's token, what the person
+  pressing it may do in the solution's repositories, and makes them the person behind
+  what is paused there: automatic pull requests need write access to at least one
+  repository, automatic builds read access to at least one, the runs' own rule. A solution
+  they cannot reach or do not manage stays paused and its rows say why, naming the
+  repositories; a repository they cannot reach on a solution they otherwise can is named
+  on its row. An answer GitHub did not give, or no GitHub account connected, refuses.
+  Only what is paused is taken over; an automation that is running keeps its person. The
+  per-page Resume buttons are unchanged (they make no GitHub check before the next run
+  does).
+- **Left out.** Rows of repositories that are not on GitHub cannot be selected, so a
+  paused preview check on an Azure DevOps solution is resumed on its pipeline page.
+  Deploy without approval (`deploy_without_approval_by_user_id`) uses no GitHub
+  credential and is not part of this. A person whose account is deleted rather than
+  disabled leaves the generic "no longer has an active account" reason, since no name is
+  left to show.
+
 ## #633 MCP parity for the GitHub workflows
 
 **Decisions**

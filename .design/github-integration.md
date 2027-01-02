@@ -47,7 +47,11 @@ read; pull requests and releases need write.
   business, as it is for a pull request a developer opens themselves.
 - **No**: the automation is paused with a plain reason, through the blocked-reason
   fields it already had. Losing one repository of several skips that repository with
-  the reason instead and leaves the rest running.
+  the reason instead and leaves the rest running. A no for every repository a run needs
+  is the person having left: everything they turned on in the organisation pauses
+  together with their name on the reason, the Admins hear once, and someone else takes
+  over from the Repositories list (`github-integration-phase2.md`, "When the person
+  behind an automation leaves").
 - **No answer** (GitHub unreachable, rate limited): the run is skipped and tried again
   at its next occasion. Nothing is paused and nothing is remembered.
 - **Not asked**: a repository outside the installation (another organisation, or not

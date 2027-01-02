@@ -914,6 +914,7 @@ public sealed class TestDb : IDisposable
         services.AddSingleton<ALDevToolbox.Services.ObjectExplorer.Explore.ObjectExplorerLinks>();
         services.AddScoped<ALDevToolbox.Services.GitHub.DependencyDriftService>();
         services.AddScoped<ALDevToolbox.Services.GitHub.RepositoryListService>();
+        services.AddScoped<ALDevToolbox.Services.GitHub.AutomationTakeoverService>();
         // The organisation's scan gate is process-wide, and every test class acts as the
         // same organisation: a gate per fixture keeps one class's check from making
         // another's step aside (#1942).

@@ -1,6 +1,7 @@
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
+using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Services.ObjectExplorer.Import;
 using Microsoft.EntityFrameworkCore;
 
@@ -29,12 +30,16 @@ public sealed class PreviewCheckService
     private readonly AppDbContext _db;
     private readonly BcArtifactService _artifacts;
     private readonly ILogger<PreviewCheckService> _logger;
+    private readonly AutomationPauseService? _pauses;
 
-    public PreviewCheckService(AppDbContext db, BcArtifactService artifacts, ILogger<PreviewCheckService> logger)
+    /// <param name="pauses">Pauses everything a person turned on when a check finds them gone (#1990).</param>
+    public PreviewCheckService(
+        AppDbContext db, BcArtifactService artifacts, ILogger<PreviewCheckService> logger, AutomationPauseService? pauses = null)
     {
         _db = db;
         _artifacts = artifacts;
         _logger = logger;
+        _pauses = pauses;
     }
 
     /// <summary>
@@ -232,8 +237,13 @@ public sealed class PreviewCheckService
     /// Records why <paramref name="pipelineId"/>'s check could not start, or clears it
     /// with null. Writes only when the value changes.
     /// </summary>
-    public Task SetBlockedAsync(int pipelineId, string? reason, CancellationToken ct = default) =>
-        AutomatedBuilds.SetBlockedAsync(_db, pipelineId, PipelineAutomation.PreviewCheck, reason, ct);
+    public async Task SetBlockedAsync(int pipelineId, string? reason, CancellationToken ct = default)
+    {
+        // The person behind it is gone: that pauses everything they turned on, with one
+        // reason naming them, instead of this pipeline alone.
+        if (_pauses is not null && await _pauses.PauseIfDepartedAsync(AutomationRef.PreviewCheck(pipelineId), reason, ct)) return;
+        await AutomatedBuilds.SetBlockedAsync(_db, pipelineId, PipelineAutomation.PreviewCheck, reason, ct);
+    }
 
     private async Task<string?> ResolveVersionAsync(string country, string target, CancellationToken ct)
     {

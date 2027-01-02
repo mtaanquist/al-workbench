@@ -116,6 +116,42 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_disabled_person_pauses_everything_they_turned_on_with_their_name_on_it()
+    {
+        // With the organisation-wide pause wired in (#1990, part 2), the first solution
+        // to find its person gone pauses the rest of theirs too, and says who.
+        var projectId = await SeedAsync(UserStatus.Disabled);
+        var ownerId = await OwnerIdAsync(projectId);
+        int pipelineId;
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.Users.Add(new User
+            {
+                OrganizationId = TestDb.DefaultOrgId, Email = "admin@cronus.example", DisplayName = "Admin",
+                PasswordHash = "x", Role = UserRole.Admin, Status = UserStatus.Active, CreatedAt = DateTime.UtcNow,
+            });
+            var pipeline = new OePipeline
+            {
+                OrganizationId = TestDb.DefaultOrgId, ProjectId = projectId, Name = "main", Branch = "main",
+                BuildOnPush = true, BuildOnPushByUserId = ownerId, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+            };
+            ctx.OePipelines.Add(pipeline);
+            await ctx.SaveChangesAsync();
+            pipelineId = pipeline.Id;
+        }
+
+        await NewScheduler(pauses: true).SweepAsync(CancellationToken.None);
+        await NewScheduler(pauses: true).SweepAsync(CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).AutoUpdatePullRequestsBlocked
+            .Should().Be("Gone is no longer active in AL Workbench.");
+        (await read.OePipelines.AsNoTracking().SingleAsync(p => p.Id == pipelineId)).BuildOnPushBlocked
+            .Should().Be("Gone is no longer active in AL Workbench.");
+        (await read.UserNotifications.AsNoTracking().CountAsync()).Should().Be(1, "the second night is the same event");
+    }
+
+    [Fact]
     public async Task A_run_that_goes_through_clears_what_held_the_last_one_up()
     {
         var projectId = await SeedAsync(UserStatus.Active, blocked: "stale");
@@ -510,10 +546,32 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
     /// The scheduler over a provider that hands out the fixture's drift service, talking
     /// to <paramref name="api"/> - by default a GitHub that answers nothing.
     /// </summary>
-    private DependencyDriftScheduler NewScheduler(FakeGitHubApi? api = null)
+    /// <param name="pauses">Also registers the organisation-wide pause (#1990, part 2), as the app does.</param>
+    private DependencyDriftScheduler NewScheduler(FakeGitHubApi? api = null, bool pauses = false)
     {
         var services = new ServiceCollection();
         services.AddScoped(_ => _db.NewContext());
+        if (pauses)
+        {
+            services.AddScoped(sp =>
+            {
+                var ctx = sp.GetRequiredService<AppDbContext>();
+                var notifications = new ALDevToolbox.Services.Notifications.NotificationService(
+                    ctx, _db.NewContextFactory(),
+                    new ALDevToolbox.Services.Notifications.NotificationPreferenceService(
+                        ctx, _db.OrgContext, TimeProvider.System,
+                        NullLogger<ALDevToolbox.Services.Notifications.NotificationPreferenceService>.Instance),
+                    new CapturingEmailService(),
+                    new ALDevToolbox.Services.Email.EmailRenderer(sp, Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance),
+                    new ALDevToolbox.Endpoints.PublicOrigin(null), _db.OrgContext, TimeProvider.System,
+                    NullLogger<ALDevToolbox.Services.Notifications.NotificationService>.Instance);
+                return new AutomationPauseService(
+                    ctx,
+                    new ALDevToolbox.Services.Notifications.AutomationPauseNotifier(
+                        ctx, notifications, NullLogger<ALDevToolbox.Services.Notifications.AutomationPauseNotifier>.Instance),
+                    NullLogger<AutomationPauseService>.Instance);
+            });
+        }
         services.AddScoped(sp =>
         {
             var ctx = sp.GetRequiredService<AppDbContext>();
