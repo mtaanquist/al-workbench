@@ -282,7 +282,7 @@ public sealed class ProjectServiceTests : IDisposable
         await ctx.OeProjects.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
             .SetProperty(p => p.AutoUpdatePullRequests, true)
             .SetProperty(p => p.AutoUpdatePullRequestsByUserId, (int?)null)
-            .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "the person they are opened as no longer has an active account."));
+            .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "the person who turned this on no longer has an active account."));
         await LinkGitHubAsync(OwnerUserId);
 
         await Svc(_db.NewContext()).ResumeAutoUpdatePullRequestsAsync(id);
@@ -300,7 +300,7 @@ public sealed class ProjectServiceTests : IDisposable
         await ctx.OeProjects.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
             .SetProperty(p => p.AutoWorkspaceFilesPullRequests, true)
             .SetProperty(p => p.AutoUpdatePullRequestsByUserId, (int?)null)
-            .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "the person they are opened as no longer has an active account."));
+            .SetProperty(p => p.AutoUpdatePullRequestsBlocked, "the person who turned this on no longer has an active account."));
         await LinkGitHubAsync(OwnerUserId);
 
         await Svc(_db.NewContext()).ResumeAutoUpdatePullRequestsAsync(id);
@@ -315,7 +315,7 @@ public sealed class ProjectServiceTests : IDisposable
     {
         await using var ctx = _db.NewContext();
         var id = await Svc(ctx).CreateProjectAsync(NewInput("CRONUS A/S"));
-        const string held = "the person they are opened as no longer has an active account.";
+        const string held = "the person who turned this on no longer has an active account.";
         await ctx.OeProjects.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
             .SetProperty(p => p.AutoUpdatePullRequests, true)
             .SetProperty(p => p.AutoUpdatePullRequestsByUserId, (int?)null)

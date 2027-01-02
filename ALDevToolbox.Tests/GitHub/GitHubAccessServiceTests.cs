@@ -850,6 +850,283 @@ public sealed class GitHubAccessServiceTests : IDisposable
         (await service.CanAccessRepoAsync(UserId, "cronus-dk/app")).Should().BeTrue();
     }
 
+    // --- What the installation is told about a linked account (#1990) -------
+
+    private const string TrackedRepo = "cronus-dk/payment-import";
+    private const string PermissionRoute = "repos/cronus-dk/payment-import/collaborators/";
+
+    /// <summary>A linked account, and an installation that can mint a token and look the account up by its id.</summary>
+    private static FakeGitHubApi InstallationApi(string login = "cronus-dev") =>
+        LinkableApi()
+            .On(HttpMethod.Post, "/app/installations/42/access_tokens", HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+            .On(HttpMethod.Get, "/user/4711", HttpStatusCode.OK, FakeGitHubApi.UserJson(4711, login));
+
+    [Theory]
+    [InlineData("admin", GitHubLinkedPermission.Write)]
+    [InlineData("write", GitHubLinkedPermission.Write)]
+    [InlineData("read", GitHubLinkedPermission.Read)]
+    [InlineData("none", GitHubLinkedPermission.None)]
+    public async Task The_installation_is_asked_what_the_linked_account_may_do(string answer, GitHubLinkedPermission expected)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi().On(HttpMethod.Get, PermissionRoute, HttpStatusCode.OK, FakeGitHubApi.PermissionJson(answer));
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        var access = await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo);
+
+        access.Permission.Should().Be(expected);
+        access.CanRead.Should().Be(answer != "none");
+        access.CanWrite.Should().Be(answer is "admin" or "write");
+        access.InstallationToken.Should().Be(answer == "none" ? null : "ghs_installation");
+        api.Credentials.Where(c => c.Call.Contains("/user/4711") || c.Call.Contains(PermissionRoute))
+            .Should().HaveCount(2).And.OnlyContain(c => c.Token == "ghs_installation", "the person's own token is not what asks");
+    }
+
+    [Fact]
+    public async Task An_expired_personal_token_does_not_change_the_answer()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-09-04T09:00:00Z"));
+        var api = InstallationApi()
+            .OnSequence(HttpMethod.Post, "login/oauth/access_token",
+                (HttpStatusCode.OK, FakeGitHubApi.TokenJson()),
+                (HttpStatusCode.BadRequest, "{\"message\":\"refresh token expired\"}"))
+            .On(HttpMethod.Get, PermissionRoute, HttpStatusCode.OK, FakeGitHubApi.PermissionJson("write"));
+        var (service, ctx) = NewService(api, clock);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+        clock.Advance(TimeSpan.FromHours(9));
+        (await service.ResolveUserTokenAsync(UserId)).Should().BeNull("the person's token has lapsed and cannot be renewed");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission.Should().Be(GitHubLinkedPermission.Write);
+    }
+
+    [Fact]
+    public async Task A_renamed_account_is_asked_about_under_its_new_login()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        // Linked as cronus-dev; GitHub now calls account 4711 mette-hansen.
+        var api = InstallationApi(login: "mette-hansen")
+            .On(HttpMethod.Get, PermissionRoute + "mette-hansen/permission", HttpStatusCode.OK,
+                FakeGitHubApi.PermissionJson("write", 4711, "mette-hansen"));
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission.Should().Be(GitHubLinkedPermission.Write);
+        api.Calls.Should().NotContain(c => c.Contains(PermissionRoute + "cronus-dev"), "the old login may be somebody else's by now");
+    }
+
+    [Fact]
+    public async Task An_answer_about_another_account_is_no_access()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        // The login changed hands between the two calls: the answer is about account 9000.
+        var api = InstallationApi()
+            .On(HttpMethod.Get, PermissionRoute, HttpStatusCode.OK, FakeGitHubApi.PermissionJson("admin", id: 9000));
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        var access = await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo);
+
+        access.Permission.Should().Be(GitHubLinkedPermission.None);
+        access.InstallationToken.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task An_answer_that_names_no_account_is_no_access()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        // Nothing to compare the linked id with, so the answer cannot be trusted to be about them.
+        var api = InstallationApi()
+            .On(HttpMethod.Get, PermissionRoute, HttpStatusCode.OK, "{\"permission\":\"admin\",\"role_name\":\"admin\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        var access = await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo);
+
+        access.Permission.Should().Be(GitHubLinkedPermission.None);
+        access.InstallationToken.Should().BeNull();
+    }
+
+    /// <summary>
+    /// An uninstalled or suspended App is a standing refusal, not a bad minute at GitHub:
+    /// asking again tomorrow gets the same answer, so it must not read as "unknown",
+    /// which only ever skips.
+    /// </summary>
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task An_installation_GitHub_will_not_issue_a_token_for_is_not_installed(HttpStatusCode refusal)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi()
+            .On(HttpMethod.Post, "/app/installations/42/access_tokens", refusal, "{\"message\":\"Integration not found\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        var access = await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo);
+
+        access.Permission.Should().Be(GitHubLinkedPermission.AppNotInstalled);
+        access.InstallationToken.Should().BeNull();
+        access.CanRead.Should().BeFalse();
+        api.Calls.Should().NotContain(c => c.Contains(PermissionRoute));
+    }
+
+    [Fact]
+    public async Task A_token_GitHub_could_not_issue_just_now_is_still_unknown()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi()
+            .On(HttpMethod.Post, "/app/installations/42/access_tokens", HttpStatusCode.ServiceUnavailable);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission.Should().Be(GitHubLinkedPermission.Unknown);
+    }
+
+    [Fact]
+    public async Task An_account_github_no_longer_has_is_no_access()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi().On(HttpMethod.Get, "/user/4711", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission.Should().Be(GitHubLinkedPermission.None);
+        api.Calls.Should().NotContain(c => c.Contains(PermissionRoute));
+    }
+
+    [Fact]
+    public async Task A_repository_the_installation_cannot_see_is_outside_it()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi().On(HttpMethod.Get, PermissionRoute, HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo))
+            .Should().Be(GitHubLinkedAccess.Outside, "the person's own credentials are what reach it, as before");
+    }
+
+    [Fact]
+    public async Task A_repository_of_another_owner_is_outside_the_installation_without_asking()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+        var calls = api.Calls.Count;
+
+        (await service.TryGetLinkedPermissionAsync(UserId, "customer-org/payment-import")).Should().Be(GitHubLinkedAccess.Outside);
+        api.Calls.Count.Should().Be(calls);
+    }
+
+    [Fact]
+    public async Task Without_a_connected_organisation_every_repository_is_outside_the_installation()
+    {
+        await ConfigureDeploymentAsync();
+        var api = InstallationApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Should().Be(GitHubLinkedAccess.Outside);
+    }
+
+    [Fact]
+    public async Task Someone_with_no_linked_account_is_not_linked_and_github_is_not_asked()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi();
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission.Should().Be(GitHubLinkedPermission.NotLinked);
+        api.Calls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(FakeGitHubApi.Unreachable)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task A_permission_github_would_not_give_is_unknown_and_is_asked_again(HttpStatusCode status)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi()
+            .OnSequence(HttpMethod.Get, PermissionRoute,
+                (status, status == FakeGitHubApi.Unreachable ? null : "{\"message\":\"You have exceeded a secondary rate limit.\"}"),
+                (HttpStatusCode.OK, FakeGitHubApi.PermissionJson("write")));
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        var first = await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo);
+        first.Permission.Should().Be(GitHubLinkedPermission.Unknown);
+        (first.CanRead, first.InstallationToken).Should().Be((false, null), "no answer is never access");
+
+        // No clock advance: the failure was not remembered.
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission.Should().Be(GitHubLinkedPermission.Write);
+    }
+
+    [Fact]
+    public async Task An_answer_that_names_no_known_level_is_unknown()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi().On(HttpMethod.Get, PermissionRoute, HttpStatusCode.OK, "{\"user\":{\"id\":4711}}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission.Should().Be(GitHubLinkedPermission.Unknown);
+    }
+
+    [Fact]
+    public async Task A_definite_permission_is_reused_within_the_window_and_asked_again_after_it()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-09-04T09:00:00Z"));
+        var api = InstallationApi()
+            .OnSequence(HttpMethod.Get, PermissionRoute,
+                (HttpStatusCode.OK, FakeGitHubApi.PermissionJson("write")),
+                (HttpStatusCode.OK, FakeGitHubApi.PermissionJson("none")));
+        var (service, ctx) = NewService(api, clock);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).CanWrite.Should().BeTrue();
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).CanWrite.Should().BeTrue();
+        api.Calls.Count(c => c.Contains(PermissionRoute)).Should().Be(1);
+
+        clock.Advance(TimeSpan.FromSeconds(31));
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission
+            .Should().Be(GitHubLinkedPermission.None, "access taken away on GitHub takes effect on the next run");
+    }
+
     // --- The installation-claim gate ---------------------------------------
 
     [Fact]

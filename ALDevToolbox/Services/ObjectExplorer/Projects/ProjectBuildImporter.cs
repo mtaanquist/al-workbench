@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
+using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Services.ObjectExplorer.Import;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -84,8 +85,10 @@ public sealed class ProjectBuildImporter
     /// Starts one build of the nightly preview check: the same pipeline build as
     /// <see cref="StartBuildAsync"/>, against <paramref name="bcTarget"/> (next minor
     /// or next major) and marked <see cref="ProjectBuildTrigger.PreviewCheck"/>. The
-    /// caller runs it as the person who turned the check on, so the access check and
-    /// the clone credential are theirs. See <see cref="PreviewCheckScheduler"/>.
+    /// caller runs it as the person who turned the check on, so the access check is
+    /// theirs; the clone credential is the GitHub App's where it covers the repository
+    /// (<see cref="CloneCredentialResolver.ResolveForAutomationAsync"/>). See
+    /// <see cref="PreviewCheckScheduler"/>.
     /// </summary>
     public Task<int> StartPreviewCheckAsync(int pipelineId, string bcTarget, CancellationToken ct = default)
     {
@@ -110,8 +113,9 @@ public sealed class ProjectBuildImporter
     /// <paramref name="headSha"/> was pushed to its branch in the solution repository
     /// <paramref name="repositoryId"/>. The caller runs it as the person who turned
     /// building on push on (<see cref="OePipeline.BuildOnPushByUserId"/>), so the
-    /// access check and the clone credential are theirs, as for the nightly preview
-    /// check.
+    /// access check is theirs, as for the nightly preview check; the clone credential
+    /// is the GitHub App's where it covers the repository and GitHub says that person
+    /// can read it (<see cref="CloneCredentialResolver.ResolveForAutomationAsync"/>).
     ///
     /// <para>Unlike <see cref="StartBuildAsync"/> it is not refused while another build
     /// of the pipeline runs: it waits behind it. The import worker runs one build at a
@@ -308,6 +312,8 @@ public sealed class ProjectBuildImporter
                 ConfirmedCount = p.Project.Repositories.Count(r => r.AccessConfirmedAt != null),
                 // Only a confirmed repository is cloned, so only its host needs a credential.
                 Providers = p.Project.Repositories.Where(r => r.AccessConfirmedAt != null).Select(r => r.Provider).Distinct().ToList(),
+                Confirmed = p.Project.Repositories.Where(r => r.AccessConfirmedAt != null)
+                    .OrderBy(r => r.Id).Select(r => new { r.Provider, r.Url }).ToList(),
             })
             .FirstOrDefaultAsync(ct)
             ?? throw new PlanValidationException(new Dictionary<string, string>
@@ -347,10 +353,51 @@ public sealed class ProjectBuildImporter
             });
         }
 
+        // A build the pipeline starts on its own clones with the GitHub App, on the
+        // standing of the person who turned it on (#1990): GitHub is asked, with the
+        // installation token, whether their linked account can still read each
+        // repository the App covers. When it can read none of them the refusal pauses
+        // the automation with the reason on the pipeline; one repository of several is
+        // left out of the build instead, which says why. When GitHub could not be asked,
+        // nothing is started and nothing is paused.
+        var ownCredentialProviders = pipeline.Providers;
+        if (trigger is ProjectBuildTrigger.Push or ProjectBuildTrigger.PreviewCheck)
+        {
+            var (readable, refused) = (0, 0);
+            var own = new HashSet<RepositoryProvider>();
+            foreach (var repository in pipeline.Confirmed)
+            {
+                var clone = await _credentials.ResolveForAutomationAsync(repository.Provider, repository.Url, ct);
+                switch (clone.Checked)
+                {
+                    case GitHubLinkedPermission.Unknown: throw new AutomationSkippedException();
+                    case GitHubLinkedPermission.AppNotInstalled:
+                        throw new PlanValidationException(new Dictionary<string, string>
+                        {
+                            ["Pipeline"] = AutomatedBuilds.AppNotInstalledMessage,
+                        });
+                    case GitHubLinkedPermission.None: refused++; break;
+                    case null: own.Add(repository.Provider); break;
+                    default: readable++; break;
+                }
+            }
+            // Only when nothing is left to build from: a repository the person clones
+            // with their own credentials still builds, and the refused one is left out.
+            if (refused > 0 && readable == 0 && own.Count == 0)
+            {
+                throw new PlanValidationException(new Dictionary<string, string>
+                {
+                    ["Pipeline"] = AutomatedBuilds.NoGitHubAccessMessage,
+                });
+            }
+            ownCredentialProviders = own.ToList();
+        }
+
         // A manual build clones as the person who pressed Build. Without a credential
         // for one of the repositories it would be skipped and the build would fail
         // with nothing to compile, so refuse before a build exists and say what to set
-        // up. A build on push is refused the same way, and the refusal pauses building
+        // up. A build on push is refused the same way for the repositories it clones
+        // with the person's own credentials, and the refusal pauses building
         // on push with the reason on the pipeline. The preview check is left to fail
         // its build: it runs unattended, and a refusal here would pause the check
         // rather than report one bad night.
@@ -358,7 +405,7 @@ public sealed class ProjectBuildImporter
         {
             // Every missing host at once, so fixing one doesn't reveal the next.
             var missing = new List<string>();
-            foreach (var provider in pipeline.Providers.OrderBy(p => p))
+            foreach (var provider in ownCredentialProviders.OrderBy(p => p))
             {
                 if ((await _credentials.ResolveAsync(provider, ct)).Count == 0)
                 {
@@ -566,8 +613,8 @@ public sealed class ProjectBuildImporter
     /// people other than the one it runs as read it.
     /// </summary>
     internal static string NothingToCloneWithOnPush(RepositoryProvider provider) => provider == RepositoryProvider.GitHub
-        ? "the person it runs as has no GitHub account connected and no GitHub token under Account → Repository access."
-        : $"the person it runs as has no {provider.DisplayName()} token under Account → Repository access.";
+        ? "the person who turned this on has no GitHub account connected and no GitHub token under Account → Repository access."
+        : $"the person who turned this on has no {provider.DisplayName()} token under Account → Repository access.";
 
     /// <summary>
     /// Creates an ingesting project Release for a pull-request build and queues

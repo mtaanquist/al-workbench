@@ -172,6 +172,138 @@ public sealed class GitHubReleaseServiceTests : IDisposable
     }
 
     /// <summary>
+    /// A build a push started is the authoriser's standing, not their sign-in (#1990):
+    /// the App asks GitHub what their linked account may do, so a personal
+    /// authorisation that lapsed months ago does not hold the release back.
+    /// </summary>
+    [Fact]
+    public async Task A_push_build_is_published_on_its_authorisers_standing_after_their_own_token_lapsed()
+    {
+        await ConnectOrganisationAsync();
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await MakeItAPushBuildWithALapsedTokenAsync(seed.BuildId);
+        // The person's own read of the repository is not routed: asking it would fail.
+        var api = PublishableApi(existingRelease: false, userCanPush: false).LinkedAccountCan("write", Repo);
+
+        await using var ctx = _db.NewContext();
+        var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+
+        result.Published.Should().BeTrue();
+        api.Calls.Should().Contain(c => c.Contains($"/repos/{Repo}/collaborators/cronus-dev/permission"));
+    }
+
+    [Fact]
+    public async Task A_push_build_is_not_published_when_its_authoriser_can_only_read_the_repository()
+    {
+        await ConnectOrganisationAsync();
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await MakeItAPushBuildWithALapsedTokenAsync(seed.BuildId);
+        var api = PublishableApi(existingRelease: false).LinkedAccountCan("read", Repo);
+
+        await using (var ctx = _db.NewContext())
+        {
+            var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+            result.Published.Should().BeFalse();
+        }
+
+        api.Calls.Should().NotContain(c => c.Contains("/releases"));
+        await AssertBuildStillReadyAsync(seed.BuildId, "can't publish to");
+    }
+
+    [Fact]
+    public async Task A_push_build_is_not_published_when_GitHub_cannot_say_what_its_authoriser_may_do()
+    {
+        await ConnectOrganisationAsync();
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await MakeItAPushBuildWithALapsedTokenAsync(seed.BuildId);
+        var api = PublishableApi(existingRelease: false)
+            .On(HttpMethod.Get, "/user/4711", HttpStatusCode.ServiceUnavailable);
+
+        await using (var ctx = _db.NewContext())
+        {
+            var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+            result.Published.Should().BeFalse();
+        }
+
+        api.Calls.Should().NotContain(c => c.Contains("/releases"));
+        await AssertBuildStillReadyAsync(seed.BuildId, "couldn't be reached");
+    }
+
+    [Fact]
+    public async Task A_push_build_the_GitHub_App_was_not_given_the_repository_for_does_not_blame_the_person()
+    {
+        await ConnectOrganisationAsync();
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await MakeItAPushBuildWithALapsedTokenAsync(seed.BuildId);
+        var api = PublishableApi(existingRelease: false)
+            .On(HttpMethod.Get, "/user/4711", HttpStatusCode.OK, FakeGitHubApi.UserJson())
+            .On(HttpMethod.Get, $"/repos/{Repo}/collaborators/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+
+        await using (var ctx = _db.NewContext())
+        {
+            var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+            result.Published.Should().BeFalse();
+            result.Error.Should().Contain("was not given access to").And.NotContain("The person");
+        }
+
+        api.Calls.Should().NotContain(c => c.Contains("/releases"));
+        await AssertBuildStillReadyAsync(seed.BuildId, "AL Workbench GitHub App was not given access");
+    }
+
+    [Fact]
+    public async Task A_push_build_is_not_published_when_its_authoriser_has_no_github_account_connected()
+    {
+        await ConnectOrganisationAsync(linkUser: false);
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjectBuilds.Where(b => b.Id == seed.BuildId)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.Trigger, ProjectBuildTrigger.Push));
+        }
+        var api = PublishableApi(existingRelease: false);
+
+        await using (var ctx = _db.NewContext())
+        {
+            var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+            result.Published.Should().BeFalse();
+        }
+
+        api.Calls.Should().NotContain(c => c.Contains("/releases"));
+        await AssertBuildStillReadyAsync(seed.BuildId, "They need a connected GitHub account");
+    }
+
+    [Fact]
+    public async Task A_push_build_is_not_published_when_the_GitHub_App_is_no_longer_installed()
+    {
+        await ConnectOrganisationAsync();
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await MakeItAPushBuildWithALapsedTokenAsync(seed.BuildId);
+        var api = PublishableApi(existingRelease: false)
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Forbidden, "{\"message\":\"This installation has been suspended\"}");
+
+        await using (var ctx = _db.NewContext())
+        {
+            var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+            result.Published.Should().BeFalse();
+        }
+
+        await AssertBuildStillReadyAsync(seed.BuildId, "no longer installed");
+    }
+
+    private async Task MakeItAPushBuildWithALapsedTokenAsync(int buildId)
+    {
+        await using var ctx = _db.NewContext();
+        await ctx.OeProjectBuilds.Where(b => b.Id == buildId)
+            .ExecuteUpdateAsync(s => s.SetProperty(b => b.Trigger, ProjectBuildTrigger.Push));
+        await ctx.UserExternalLogins.ExecuteUpdateAsync(s => s
+            // The numeric GitHub id a real link stores; the shared helper writes a stand-in.
+            .SetProperty(l => l.Subject, "4711")
+            .SetProperty(l => l.AccessTokenExpiresAt, DateTime.UtcNow.AddDays(-1))
+            .SetProperty(l => l.RefreshTokenEncrypted, (string?)null));
+    }
+
+    /// <summary>
     /// Disabling a pipeline is how a person stops a bad release going out, and it can
     /// happen while the build compiles. The build stays ready; only the release is held
     /// back, with the reason on the build (#1335).

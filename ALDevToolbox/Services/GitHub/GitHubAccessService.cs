@@ -63,6 +63,58 @@ public enum GitHubInstallationClaim
 }
 
 /// <summary>
+/// What a person's linked GitHub account may do in one repository, as the GitHub App's
+/// installation was told. See <see cref="GitHubAccessService.TryGetLinkedPermissionAsync"/>.
+/// </summary>
+public enum GitHubLinkedPermission
+{
+    /// <summary>GitHub could not be asked. Never treated as access, and never as the lack of it.</summary>
+    Unknown,
+
+    /// <summary>The person has no GitHub account linked, so there is nobody to ask about.</summary>
+    NotLinked,
+
+    /// <summary>
+    /// The repository is not one the connected installation covers: no organisation is
+    /// connected, it belongs to another owner, or the App was not given it.
+    /// </summary>
+    OutsideInstallation,
+
+    /// <summary>
+    /// GitHub refused to let the workbench act as the installation at all: the App was
+    /// uninstalled from the organisation or suspended there. A definite answer, unlike
+    /// <see cref="Unknown"/>: asking again tomorrow gets the same refusal, so the
+    /// automation is paused and says so rather than skipping in silence.
+    /// </summary>
+    AppNotInstalled,
+
+    /// <summary>GitHub says the account cannot open the repository.</summary>
+    None,
+
+    /// <summary>The account can read it (GitHub's read and triage roles).</summary>
+    Read,
+
+    /// <summary>The account can write to it (GitHub's write, maintain and admin roles).</summary>
+    Write,
+}
+
+/// <summary>
+/// The answer to "may the workbench act in this repository on this person's standing",
+/// with the installation token to act with when the answer allows at least reading.
+/// </summary>
+public sealed record GitHubLinkedAccess(GitHubLinkedPermission Permission, string? InstallationToken)
+{
+    /// <summary>The answer for a repository the installation does not cover.</summary>
+    public static readonly GitHubLinkedAccess Outside = new(GitHubLinkedPermission.OutsideInstallation, null);
+
+    /// <summary>True when the account can at least read the repository.</summary>
+    public bool CanRead => Permission is GitHubLinkedPermission.Read or GitHubLinkedPermission.Write;
+
+    /// <summary>True when the account can write to the repository.</summary>
+    public bool CanWrite => Permission == GitHubLinkedPermission.Write;
+}
+
+/// <summary>
 /// The per-user half of the GitHub integration (issue #621): the account link
 /// itself, the token pair behind it, and the three questions every later
 /// feature asks about what one person may see.
@@ -77,7 +129,10 @@ public enum GitHubInstallationClaim
 /// somebody else's repository go out on <em>that person's</em> token, so GitHub
 /// enforces their own permissions natively and we never have to get a
 /// permission gate right ourselves. The installation token stays for org-level
-/// acts. See <c>.design/github-integration.md</c>.</para>
+/// acts, and for automation with nobody at the keyboard (#1990), which first asks
+/// GitHub what its named authoriser's linked account may do in the repository
+/// (<see cref="TryGetLinkedPermissionAsync"/>). See
+/// <c>.design/github-integration.md</c>.</para>
 ///
 /// <para><strong>Tenant fence.</strong> Every read and write is pinned to the
 /// acting user through <see cref="IOrganizationContext"/>, and the query filter
@@ -87,6 +142,14 @@ public enum GitHubInstallationClaim
 /// </summary>
 public sealed class GitHubAccessService
 {
+    /// <summary>
+    /// The pause an automation shows when GitHub no longer lets the workbench act as the
+    /// organisation's installation (<see cref="GitHubLinkedPermission.AppNotInstalled"/>).
+    /// </summary>
+    public const string AppNotInstalledMessage =
+        "the AL Workbench GitHub App is no longer installed for this organisation, or is suspended there. "
+        + "An administrator connects GitHub again under Administration → Repositories.";
+
     /// <summary>Provider discriminator stamped on the rows this service owns.</summary>
     public const string ProviderName = "github";
 
@@ -134,6 +197,10 @@ public sealed class GitHubAccessService
     private readonly IDataProtector _refreshProtector;
     private readonly TimeProvider _clock;
     private readonly ILogger<GitHubAccessService> _logger;
+
+    /// <summary>What GitHub said a linked account may do in a repository, each valid for <see cref="AnswerWindow"/>.</summary>
+    private readonly Dictionary<string, (GitHubLinkedPermission Permission, DateTimeOffset AskedAt)> _linkedPermissions =
+        new(StringComparer.Ordinal);
 
     /// <summary>Answers from this instance, each valid for <see cref="AnswerWindow"/>. See its note.</summary>
     private readonly Dictionary<string, (bool Answer, DateTimeOffset AskedAt)> _answers = new(StringComparer.Ordinal);
@@ -318,6 +385,7 @@ public sealed class GitHubAccessService
         _db.UserExternalLogins.Remove(row);
         await _db.SaveChangesAsync(ct);
         _answers.Clear();
+        _linkedPermissions.Clear();
         _logger.LogInformation("User {UserId} unlinked GitHub account {GitHubLogin}.", userId, row.DisplayIdentity);
     }
 
@@ -396,6 +464,133 @@ public sealed class GitHubAccessService
                 userId, repoFullName);
             return null;
         }
+    }
+
+    /// <summary>
+    /// What <paramref name="userId"/>'s linked GitHub account may do in
+    /// <paramref name="repoFullName"/> (<c>owner/name</c>), asked with the
+    /// <em>installation</em> token instead of the person's own - the check behind
+    /// everything the workbench does on its own in somebody's name (automatic pull
+    /// requests, builds on push, the nightly preview check; issue #1990). The person's
+    /// token is not used, so one that expired or was revoked changes nothing here.
+    ///
+    /// <para>GitHub's route takes a login, and a login can be renamed and claimed by
+    /// someone else. The link stores the numeric id, so the current login is looked up
+    /// from it first and the id in the answer is compared with it: an answer about any
+    /// other account is a no.</para>
+    ///
+    /// <para><see cref="GitHubLinkedPermission.Unknown"/> means GitHub could not be
+    /// asked; it is never promoted to an allowed level and is not remembered. When the
+    /// answer allows at least reading, the installation token to act with comes back
+    /// with it. Only repositories of the connected GitHub organisation are asked about:
+    /// anything else is <see cref="GitHubLinkedPermission.OutsideInstallation"/>, and the
+    /// caller keeps using the person's own credentials there.</para>
+    /// </summary>
+    public async Task<GitHubLinkedAccess> TryGetLinkedPermissionAsync(
+        int userId, string repoFullName, CancellationToken ct = default)
+    {
+        var parts = (repoFullName ?? string.Empty).Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2) return GitHubLinkedAccess.Outside;
+
+        var settings = (await _orgConfig.GetCurrentAsync(ct)).Settings;
+        if (settings.GitHubInstallationId is not { } installationId
+            || string.IsNullOrWhiteSpace(settings.GitHubOrgLogin)
+            || !string.Equals(parts[0], settings.GitHubOrgLogin, StringComparison.OrdinalIgnoreCase))
+        {
+            return GitHubLinkedAccess.Outside;
+        }
+
+        var subject = await _db.UserExternalLogins.AsNoTracking()
+            .Where(l => l.UserId == userId && l.Provider == ProviderName)
+            .Select(l => l.Subject)
+            .FirstOrDefaultAsync(ct);
+        if (!long.TryParse(subject, out var gitHubUserId)) return new(GitHubLinkedPermission.NotLinked, null);
+
+        var key = $"{userId}:{repoFullName!.ToLowerInvariant()}";
+        try
+        {
+            string token;
+            try
+            {
+                token = await _github.GetInstallationTokenAsync(installationId, ct);
+            }
+            catch (GitHubApiException ex) when (IsInstallationGone(ex))
+            {
+                _logger.LogWarning(ex,
+                    "GitHub would not issue a token for installation {InstallationId} ({StatusCode}): the GitHub App is uninstalled or suspended there, so nothing runs on user {UserId}'s behalf in {RepoFullName}.",
+                    installationId, (int)ex.StatusCode, userId, repoFullName);
+                return new(GitHubLinkedPermission.AppNotInstalled, null);
+            }
+            if (_linkedPermissions.TryGetValue(key, out var entry) && _clock.GetUtcNow() - entry.AskedAt <= AnswerWindow)
+            {
+                return Answer(entry.Permission, token);
+            }
+
+            var permission = await AskLinkedPermissionAsync(token, userId, gitHubUserId, parts[0], parts[1], ct);
+            _linkedPermissions[key] = (permission, _clock.GetUtcNow());
+            return Answer(permission, token);
+        }
+        catch (Exception ex) when (IsGitHubUnreachable(ex, ct))
+        {
+            _logger.LogWarning(ex,
+                "Could not ask GitHub what user {UserId} may do in {RepoFullName}; nothing is done there on their behalf this time.",
+                userId, repoFullName);
+            return new(GitHubLinkedPermission.Unknown, null);
+        }
+
+        static GitHubLinkedAccess Answer(GitHubLinkedPermission permission, string token) =>
+            new(permission, permission is GitHubLinkedPermission.Read or GitHubLinkedPermission.Write ? token : null);
+    }
+
+    /// <summary>
+    /// Whether GitHub's refusal to mint an installation token is a standing one: 401
+    /// (the App's key no longer speaks for it), 403 (the installation is suspended) or
+    /// 404 (it was uninstalled). A rate limit also answers 403 and is not one of these.
+    /// </summary>
+    private static bool IsInstallationGone(GitHubApiException ex) =>
+        !ex.IsRateLimited
+        && ex.StatusCode is System.Net.HttpStatusCode.Unauthorized
+            or System.Net.HttpStatusCode.Forbidden
+            or System.Net.HttpStatusCode.NotFound;
+
+    private async Task<GitHubLinkedPermission> AskLinkedPermissionAsync(
+        string installationToken, int userId, long gitHubUserId, string owner, string repo, CancellationToken ct)
+    {
+        var account = await _github.GetUserByIdAsync(installationToken, gitHubUserId, ct);
+        if (account is null)
+        {
+            _logger.LogWarning(
+                "GitHub has no account numbered {GitHubUserId} any more, which user {UserId} linked; they have no access to {Owner}/{Repo}.",
+                gitHubUserId, userId, owner, repo);
+            return GitHubLinkedPermission.None;
+        }
+
+        var answer = await _github.GetCollaboratorPermissionAsync(installationToken, owner, repo, account.Login, ct);
+        if (answer is null)
+        {
+            _logger.LogInformation(
+                "The GitHub App cannot see {Owner}/{Repo}, so user {UserId}'s own credentials are used there.",
+                owner, repo, userId);
+            return GitHubLinkedPermission.OutsideInstallation;
+        }
+        if (answer.UserId != gitHubUserId)
+        {
+            _logger.LogWarning(
+                "GitHub answered about account {AnsweredId} when asked about {GitHubLogin} ({GitHubUserId}), which user {UserId} linked; treated as no access to {Owner}/{Repo}.",
+                answer.UserId, account.Login, gitHubUserId, userId, owner, repo);
+            return GitHubLinkedPermission.None;
+        }
+
+        var permission = answer.Permission switch
+        {
+            GitHubRepositoryPermission.Admin or GitHubRepositoryPermission.Write => GitHubLinkedPermission.Write,
+            GitHubRepositoryPermission.Read => GitHubLinkedPermission.Read,
+            _ => GitHubLinkedPermission.None,
+        };
+        _logger.LogInformation(
+            "GitHub says {GitHubLogin}, linked by user {UserId}, has {Permission} access to {Owner}/{Repo}.",
+            account.Login, userId, permission, owner, repo);
+        return permission;
     }
 
     /// <summary>

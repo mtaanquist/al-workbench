@@ -409,12 +409,15 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
             push.InstallationId, push.RepositoryFullName, push.HeadSha, push.ChangedPaths, c),
             (builtSha, c) => changes.ChangesExtensionsSinceAsync(
                 push.InstallationId, push.RepositoryFullName, builtSha, push.HeadSha, c)).ConfigureAwait(false);
+        var putOff = false;
         foreach (var due in dueBuilds)
         {
             var (settled, blocked) = (true, due.Blocked);
             if (due.UserId is { } userId)
             {
-                (settled, blocked) = await StartPushBuildAsync(push, identity, due, userId, ct).ConfigureAwait(false);
+                bool skipped;
+                (settled, blocked, skipped) = await StartPushBuildAsync(push, identity, due, userId, ct).ConfigureAwait(false);
+                putOff |= skipped;
             }
             else
             {
@@ -426,6 +429,53 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
                 await pushBuilds.SetBlockedAsync(due.PipelineId, blocked, ct).ConfigureAwait(false);
             }
         }
+        if (putOff) RetryPushLater(push, ct);
+    }
+
+    /// <summary>How long a push waits before its one retry, when GitHub could not be asked about the person. Settable for tests.</summary>
+    internal TimeSpan SkippedPushRetryDelay { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>The retry most recently put aside by <see cref="RetryPushLater"/>, for tests to wait on.</summary>
+    internal Task PendingPushRetry { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
+    /// Puts <paramref name="push"/> back on the queue once, after
+    /// <see cref="SkippedPushRetryDelay"/>, when GitHub could not say whether the person
+    /// a pipeline builds on push as still has access (#1990). Without this a minute's
+    /// trouble at GitHub would leave the commit unbuilt until somebody pushed again.
+    /// The push goes through the worker again as a redelivery does, so a pipeline that
+    /// did build it the first time is not built twice. A retry that is put off again is
+    /// dropped: the next push asks again.
+    /// </summary>
+    private void RetryPushLater(GitHubPushJob push, CancellationToken ct)
+    {
+        if (push.Retried)
+        {
+            _logger.LogWarning(
+                "GitHub still could not say who may build {Job} on the retry; it is left for the next push.", Describe(push));
+            return;
+        }
+        PendingPushRetry = RequeueAsync();
+
+        async Task RequeueAsync()
+        {
+            try
+            {
+                await Task.Delay(SkippedPushRetryDelay, ct).ConfigureAwait(false);
+                if (_queue.TryEnqueue(push with { Retried = true }))
+                {
+                    _logger.LogInformation("Put {Job} back on the queue to ask GitHub again.", Describe(push));
+                }
+                else
+                {
+                    _logger.LogWarning("The queue was full, so {Job} was not retried; it is left for the next push.", Describe(push));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Shutting down: the retry goes with everything else the queue held.
+            }
+        }
     }
 
     /// <summary>
@@ -433,7 +483,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
     /// attempt settles the pipeline's pause, and the pause to show: null when it
     /// queued, the reason when it was refused. An unexpected failure settles nothing.
     /// </summary>
-    private async Task<(bool Settled, string? Blocked)> StartPushBuildAsync(
+    private async Task<(bool Settled, string? Blocked, bool Skipped)> StartPushBuildAsync(
         GitHubPushJob push, AmbientOrganizationScope.OrganizationIdentity identity, PushBuildDue due, int userId, CancellationToken ct)
     {
         var outcome = await AutomatedBuilds.StartAsAsync(
@@ -445,14 +495,23 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
             // Not something the pipeline can be told to fix: log it and leave any
             // pause as it is. The next push tries again.
             _logger.LogError(error, "Could not start a build on push of pipeline {PipelineId} for {Job}.", due.PipelineId, Describe(push));
-            return (false, null);
+            return (false, null, false);
+        }
+        if (outcome.Skipped)
+        {
+            // Neither a yes nor a no about the person: nothing is built and nothing is
+            // paused. The push is tried once more in a little while.
+            _logger.LogInformation(
+                "Did not build pipeline {PipelineId} for {Job}: GitHub did not say whether user {UserId} still has access.",
+                due.PipelineId, Describe(push), userId);
+            return (false, null, true);
         }
         if (outcome.Refusal is { } reason)
         {
             _logger.LogInformation(
                 "Paused building on push for pipeline {PipelineId} ({Job}) as user {UserId}: {Reason}", due.PipelineId, Describe(push), userId, reason);
         }
-        return (true, outcome.Refusal);
+        return (true, outcome.Refusal, false);
     }
 
     private async Task BuildPullRequestAsync(GitHubPullRequestJob job, CancellationToken ct)

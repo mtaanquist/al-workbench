@@ -23,10 +23,49 @@ convenience one:
 | Act | Credential | Why |
 | --- | --- | --- |
 | List the org's repositories, read org/team membership, create a repository | **Installation token** (the App, acting as the org) | Org-level authority the App was granted at install time |
-| Commit, open a pull request, write a file into an existing repository | **The acting user's linked token** | GitHub enforces that user's own repository permissions natively, and a PR authored by the user can't be approved by the same person who wrote it via a bot identity |
+| Commit, open a pull request, write a file into an existing repository, **when a person pressed the button** | **The acting user's linked token** | GitHub enforces that user's own repository permissions natively |
+| The same writes and the clones **when nobody is at the keyboard** (#1990): automatic update and workspace files pull requests, builds on push, the nightly preview check, and the GitHub release of a build on push | **Installation token**, after asking GitHub what the named authoriser's linked account may do in that repository | A person's sign-in lapses (six months unused, a password change, leaving and returning) and took the automation with it; their standing in the repository is what was meant |
 
-The consequence is that a write never needs a separate "may this user write here?"
-gate that we could get wrong: the write is attempted as the user and GitHub answers.
+The consequence is that an interactive write never needs a separate "may this user
+write here?" gate that we could get wrong: the write is attempted as the user and
+GitHub answers.
+
+Automation does need one, and it is GitHub's answer rather than ours
+(`GitHubAccessService.TryGetLinkedPermissionAsync`). Each run keeps its named authoriser
+(the `*_by_user_id` fields, and the "whoever last saved" takeover that sets them). Per
+repository, immediately before the first write or clone, the installation asks
+`GET /repos/{owner}/{repo}/collaborators/{username}/permission` for the authoriser's
+linked account, whose current login is resolved from the numeric id stored at linking
+(`GET /user/{id}`) and whose id is compared with the answer, so a renamed account is
+followed and a login somebody else took over is not. The route needs only the
+installation's repository Metadata: read, which every installation has. Builds need
+read; pull requests and releases need write.
+
+- **Yes**: the run goes ahead with the installation token. A pull request it opens is
+  authored by the App and its body names the authoriser in plain text. The authoriser
+  may approve it: how many reviews a pull request needs is the repository ruleset's
+  business, as it is for a pull request a developer opens themselves.
+- **No**: the automation is paused with a plain reason, through the blocked-reason
+  fields it already had. Losing one repository of several skips that repository with
+  the reason instead and leaves the rest running; a repository written or cloned with
+  the person's own credential counts as one of the rest.
+- **No answer** (GitHub unreachable, rate limited): the run is skipped and tried again
+  at its next occasion. Nothing is paused and nothing is remembered. A push is put back
+  on the queue once, two minutes later, so a bad minute at GitHub does not leave the
+  commit unbuilt until the next push; a build whose turn comes while GitHub is not
+  answering is refused with that as its reason, which sends no build notification.
+- **The App is gone** (GitHub answers 401, 403 or 404 when asked for an installation
+  token: uninstalled or suspended): a standing refusal, not a missing answer, so the
+  automation is paused and says the App is no longer installed.
+- **Not asked**: a repository outside the installation (another organisation, or not
+  among the repositories the App was installed on), Azure DevOps, a build a person
+  started by hand and every write from a page keep the person's own credential. An
+  authoriser with no linked GitHub account pauses pull requests, and builds with their
+  build token where they have one.
+
+Revoking the App's authorisation on GitHub without unlinking the account in AL Workbench
+does not pause anything: the link and the repository access are both still there.
+Definite answers are remembered for thirty seconds, the same as the other access checks.
 Reads through the installation token *do* need a gate, because the installation can
 see every repository the App was installed on - that gate is
 `GitHubAccessService.CanAccessRepoAsync`.

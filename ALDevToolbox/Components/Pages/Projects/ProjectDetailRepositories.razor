@@ -202,7 +202,7 @@
 
 @* Automatic pull requests: Business Central version updates (#1104) and workspace files.
    Only an existing solution with a GitHub repository can have them: the pull requests go
-   to GitHub, as the person who last turned either on. *@
+   to GitHub from the GitHub App, on the standing of the person who last turned either on. *@
 @if (LoadedProject is not null && (AnyEditOn || (LoadedProject.IsOnPremises && LoadedProject.BcVersionOverride is not null) || Edit.Repos.Any(r => r.Provider == RepositoryProvider.GitHub && !r.IsBlank())))
 {
     <div class="form-sec__head">
@@ -217,7 +217,7 @@
                     @if (CanManage)
                     {
                         <button type="button" class="btn btn--sm" @onclick="ResumeAsync" disabled="@(Saving || _resuming)">
-                            <span>@(_resuming ? "Resuming..." : "Resume with my GitHub account")</span>
+                            <span>@(_resuming ? "Resuming..." : "Resume with my access")</span>
                         </button>
                     }
                 </Alert>
@@ -313,7 +313,7 @@
     /// <summary>The signed-in person, so text about the person the pull requests are opened as can be worded to them when it is them.</summary>
     [Parameter] public int? ViewerUserId { get; set; }
 
-    /// <summary>"Resume with my GitHub account": the page makes this person the one update pull requests are opened as.</summary>
+    /// <summary>"Resume with my access": the page makes this person the one whose access the pull requests rest on.</summary>
     [Parameter] public EventCallback OnResumeAutoUpdates { get; set; }
 
     /// <summary>"Confirm access" on a saved row: the page checks this person can read it, and puts it into builds if so.</summary>
@@ -358,28 +358,28 @@
         }
     }
 
-    /// <summary>Whose GitHub account the pull requests go out as, said the way the person will see it on GitHub.</summary>
+    /// <summary>What opens the pull requests (the GitHub App) and whose access on GitHub keeps them coming (#1990).</summary>
     private string OwnerHint
     {
         get
         {
             if (!AnyEditOn || !AnySavedOn)
             {
-                return "Pull requests will be opened with your GitHub account.";
+                return "Runs with the AL Workbench GitHub App. It keeps running for as long as you can reach the repository on GitHub.";
             }
             if (ViewerUserId is { } viewer && viewer != LoadedProject!.AutoUpdatePullRequestsByUserId && AddsGitHubRepository)
             {
                 // Saving hands the pull requests to whoever adds a repository; say so
                 // before they press Save rather than after.
-                return "You are adding a repository, so once you save, pull requests will be opened with your GitHub account.";
+                return "Runs with the AL Workbench GitHub App. You are adding a repository, so once you save, it keeps running for as long as you can reach the repositories on GitHub.";
             }
             if (LoadedProject!.AutoUpdatePullRequestsByUserId is { } runAs && runAs == ViewerUserId)
             {
-                return "Pull requests are opened with your GitHub account.";
+                return "Runs with the AL Workbench GitHub App. It keeps running for as long as you can reach the repository on GitHub.";
             }
             return LoadedProject.AutoUpdatePullRequestsByUser is { } owner
-                ? $"Pull requests are opened with {owner.DisplayName}'s GitHub account."
-                : "Pull requests are opened with the GitHub account of whoever last turned on either option or changed the repositories.";
+                ? $"Runs with the AL Workbench GitHub App. It keeps running for as long as {owner.DisplayName} can reach the repository on GitHub."
+                : "Runs with the AL Workbench GitHub App. It keeps running for as long as whoever last turned on either option or changed the repositories can reach the repository on GitHub.";
         }
     }
 
@@ -421,7 +421,7 @@
     /// <summary>Whether either kind of automatic pull request is ticked on the page.</summary>
     private bool AnyEditOn => Edit.AutoUpdatePullRequests || Edit.AutoWorkspaceFilesPullRequests;
 
-    /// <summary>Whether either kind is on as last saved, which is when a person they are opened as exists.</summary>
+    /// <summary>Whether either kind is on as last saved, which is when a person who turned them on exists.</summary>
     private bool AnySavedOn => LoadedProject is { } p && (p.AutoUpdatePullRequests || p.AutoWorkspaceFilesPullRequests);
 
     private async Task ResumeAsync()

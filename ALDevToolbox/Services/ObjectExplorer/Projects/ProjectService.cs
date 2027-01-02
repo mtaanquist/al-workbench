@@ -424,7 +424,7 @@ public sealed class ProjectService
 
     /// <summary>
     /// Makes the acting person the one automatic update pull requests are opened as,
-    /// and clears whatever held the last run up - "Resume with my GitHub account" on the
+    /// and clears whatever held the last run up - "Resume with my access" on the
     /// Repositories tab (#1104). Nothing happens when the setting is off.
     /// </summary>
     /// <exception cref="PlanValidationException">The solution is gone, or the caller has no GitHub account connected.</exception>

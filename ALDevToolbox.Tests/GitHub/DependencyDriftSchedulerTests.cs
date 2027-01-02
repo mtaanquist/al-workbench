@@ -144,13 +144,32 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
     }
 
     [Fact]
-    public async Task A_rate_limited_person_stops_for_the_night_across_their_solutions_and_neither_says_it_is_stuck()
+    public async Task A_rate_limit_stops_the_organisations_pass_for_the_night_and_no_solution_says_it_is_stuck()
     {
+        // The writes are the installation's, so the limit is too (#1990): the second
+        // solution waits although somebody else turned its pull requests on.
         const string repoA = "cronus-dk/payment-import";
         const string repoB = "cronus-dk/warehouse-ext";
         var first = await SeedAsync(UserStatus.Active, blocked: "stale", repository: repoA);
         var ownerId = await OwnerIdAsync(first);
-        var second = await SeedSolutionAsync("CRONUS warehouse", repoB, ownerId, blocked: "stale too");
+        int colleagueId;
+        await using (var ctx = _db.NewContext())
+        {
+            var colleague = new User
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                Email = "colleague@cronus.example",
+                DisplayName = "Colleague",
+                PasswordHash = "x",
+                Role = UserRole.User,
+                Status = UserStatus.Active,
+                CreatedAt = DateTime.UtcNow,
+            };
+            ctx.Users.Add(colleague);
+            await ctx.SaveChangesAsync();
+            colleagueId = colleague.Id;
+        }
+        var second = await SeedSolutionAsync("CRONUS warehouse", repoB, colleagueId, blocked: "stale too");
         _db.OrgContext.CurrentUserId = ownerId;
         await ConnectGitHubAsync();
 
@@ -159,7 +178,8 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
                 HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
             .On(HttpMethod.Get, "/installation/repositories", HttpStatusCode.OK,
                 FakeGitHubApi.InstallationRepositoriesJson(repoA, repoB))
-            .On(HttpMethod.Get, "/repos/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+            .On(HttpMethod.Get, "/repos/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .LinkedAccountCan("write", repoA, repoB);
         foreach (var name in new[] { repoA, repoB })
         {
             api.On(HttpMethod.Get, $"/repos/{name}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(name))
@@ -178,13 +198,83 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
 
         api.Calls.Should().Contain(c => c.StartsWith("POST") && c.Contains($"/repos/{repoA}/git/blobs"));
         api.Calls.Should().NotContain(c => c.Contains($"/repos/{repoB}/pulls") && c.Contains("bump-bc"),
-            "the person's other solution waits for the next night");
+            "the organisation's other solution waits for the next night");
+        api.Calls.Should().NotContain(c => c.Contains($"/repos/{repoB}/collaborators/"));
         await using var read = _db.NewContext();
         var blocked = await read.OeProjects.AsNoTracking()
             .Where(p => p.Id == first || p.Id == second)
             .ToDictionaryAsync(p => p.Id, p => p.AutoUpdatePullRequestsBlocked);
         blocked[first].Should().Be("stale");
         blocked[second].Should().Be("stale too");
+    }
+
+    [Fact]
+    public async Task A_night_GitHub_cannot_be_asked_about_the_person_changes_nothing_the_solution_says()
+    {
+        const string repo = "cronus-dk/payment-import";
+        var projectId = await SeedAsync(UserStatus.Active, blocked: "stale", repository: repo);
+        _db.OrgContext.CurrentUserId = await OwnerIdAsync(projectId);
+        await ConnectGitHubAsync();
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+            .On(HttpMethod.Get, "/installation/repositories", HttpStatusCode.OK,
+                FakeGitHubApi.InstallationRepositoriesJson(repo))
+            .On(HttpMethod.Get, "/repos/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .On(HttpMethod.Get, $"/repos/{repo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(repo))
+            .On(HttpMethod.Get, $"/repos/{repo}/git/trees/main", HttpStatusCode.OK,
+                "{\"sha\":\"tree\",\"truncated\":false,\"tree\":[{\"path\":\"app.json\",\"type\":\"blob\",\"sha\":\"b\"}]}")
+            .On(HttpMethod.Get, $"/repos/{repo}/contents/app.json", HttpStatusCode.OK,
+                FakeGitHubApi.FileContentsJson("app.json", BehindManifest))
+            .On(HttpMethod.Get, $"/repos/{repo}/pulls", HttpStatusCode.OK, "[]")
+            .On(HttpMethod.Get, "/user/4711", FakeGitHubApi.Unreachable);
+
+        (await NewScheduler(api).SweepAsync(CancellationToken.None)).Should().Be(0);
+
+        api.Calls.Should().Contain(c => c.EndsWith("/user/4711"), "the person's access was asked about");
+        api.Calls.Should().NotContain(c => !c.StartsWith("GET") && c.Contains("/repos/"));
+        await using var read = _db.NewContext();
+        (await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).AutoUpdatePullRequestsBlocked
+            .Should().Be("stale", "no answer is neither a reason to pause nor proof the old reason has gone");
+    }
+
+    /// <summary>
+    /// The pause for lost access is not a latch: the night GitHub says the person can
+    /// write again, the pull request is opened and the solution stops saying it is stuck.
+    /// </summary>
+    [Fact]
+    public async Task A_pause_for_lost_access_clears_the_night_the_person_can_write_again()
+    {
+        const string repo = "cronus-dk/payment-import";
+        var projectId = await SeedAsync(
+            UserStatus.Active, blocked: DependencyDriftService.AutomaticNoGitHubAccessMessage, repository: repo);
+        _db.OrgContext.CurrentUserId = await OwnerIdAsync(projectId);
+        await ConnectGitHubAsync();
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+            .On(HttpMethod.Get, "/installation/repositories", HttpStatusCode.OK,
+                FakeGitHubApi.InstallationRepositoriesJson(repo))
+            .On(HttpMethod.Get, "/repos/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .On(HttpMethod.Get, $"/repos/{repo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(repo))
+            .On(HttpMethod.Get, $"/repos/{repo}/git/trees/main", HttpStatusCode.OK,
+                "{\"sha\":\"tree\",\"truncated\":false,\"tree\":[{\"path\":\"app.json\",\"type\":\"blob\",\"sha\":\"b\"}]}")
+            .On(HttpMethod.Get, $"/repos/{repo}/contents/app.json", HttpStatusCode.OK,
+                FakeGitHubApi.FileContentsJson("app.json", BehindManifest))
+            .On(HttpMethod.Get, $"/repos/{repo}/pulls", HttpStatusCode.OK, "[]")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/ref/heads/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/ref/heads/main", HttpStatusCode.OK, "{\"object\":{\"sha\":\"main-head\"}}")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/commits/", HttpStatusCode.OK, "{\"sha\":\"parent\",\"tree\":{\"sha\":\"base-tree\"}}")
+            .On(HttpMethod.Post, $"/repos/{repo}/git/", HttpStatusCode.Created, FakeGitHubApi.ShaJson("new"))
+            .On(HttpMethod.Post, $"/repos/{repo}/pulls", HttpStatusCode.Created,
+                $"{{\"number\":12,\"html_url\":\"https://github.com/{repo}/pull/12\"}}")
+            .LinkedAccountCan("write", repo);
+
+        (await NewScheduler(api).SweepAsync(CancellationToken.None)).Should().Be(1);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).AutoUpdatePullRequestsBlocked
+            .Should().BeNull("the person can write again, so nothing is left to say");
     }
 
     [Fact]

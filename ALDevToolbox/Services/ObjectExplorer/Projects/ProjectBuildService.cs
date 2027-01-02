@@ -184,9 +184,13 @@ public sealed class ProjectBuildService
         // deleted or disabled is checked on every pickup - a first run, a build resumed
         // after a restart, a Retry or a Recover symbols - because each can wait in the
         // queue, and the page promises a disabled pipeline won't build (#1335).
-        if (build is { Trigger: ProjectBuildTrigger.Push or ProjectBuildTrigger.PreviewCheck, FinishedAt: null })
+        // Such a first run is also the one that clones with the GitHub App rather than
+        // with the person's own credentials (#1990); a rerun is a person's, and clones as them.
+        var automated = build is { Trigger: ProjectBuildTrigger.Push or ProjectBuildTrigger.PreviewCheck, FinishedAt: null };
+        if (automated)
         {
-            await EnsureAutomationStillOnAsync(build, project.CreatedByUserId, ct);
+            await EnsureAutomationStillOnAsync(build!, project.CreatedByUserId, ct);
+            await EnsureAutomationCanCloneAsync(project, ct);
         }
         else if (build is { PipelineId: not null })
         {
@@ -291,7 +295,7 @@ public sealed class ProjectBuildService
             // branch its pipeline watches; a pull-request build keeps its own head and
             // ignores it (#963).
             var branch = build is not null && build.Trigger != ProjectBuildTrigger.PullRequest ? build.Branch : null;
-            var clones = await CloneRepositoriesAsync(project, buildRoot, results, logs, options, branch, ct);
+            var clones = await CloneRepositoriesAsync(project, buildRoot, results, logs, options, branch, automated, ct);
 
             // A build of the default branch records which branch that was, so the
             // pipeline can name it. A pull-request build is labelled by its head ref.
@@ -1365,7 +1369,57 @@ public sealed class ProjectBuildService
     [
         PipelineDeletedRefusal, PipelineDisabledRefusal, PushTurnedOffRefusal, PreviewCheckTurnedOffRefusal,
         TakenOverRefusal, InactiveRefusal, NoAccessRefusal,
+        GitHubUnansweredRefusal, GitHubNoAccessRefusal, GitHubAppNotInstalledRefusal,
     ];
+
+    /// <summary>Why an automatic build did not run when GitHub could not be asked about the person it runs as (#1990).</summary>
+    public const string GitHubUnansweredRefusal =
+        "GitHub did not say whether the person this build runs as can still open the solution's repositories, so nothing was built. The next build asks again.";
+
+    /// <summary>Why an automatic build did not run when GitHub says that person can open none of the repositories it would clone.</summary>
+    public const string GitHubNoAccessRefusal =
+        "The person this build runs as can no longer open this solution's repositories on GitHub.";
+
+    /// <summary>Why an automatic build did not run when the GitHub App was uninstalled or suspended.</summary>
+    public const string GitHubAppNotInstalledRefusal =
+        "The AL Workbench GitHub App is no longer installed for this organisation, or is suspended there, so nothing was built.";
+
+    /// <summary>
+    /// Refuses a build the pipeline started on its own when GitHub, asked again as the
+    /// build's turn comes, no longer lets it clone on that person's standing (#1990): it
+    /// could not say, the GitHub App is gone, or the person can open none of the
+    /// repositories. Refused as a whole, with the reason as the build's message, rather
+    /// than run with repositories missing: a nightly preview check that compiled
+    /// nothing because GitHub was down for a minute is not a compatibility failure, and
+    /// <see cref="AutomationRefusals"/> keeps it from being reported as one. Losing one
+    /// repository of several still builds the rest; the clone leaves that one out.
+    /// </summary>
+    private async Task EnsureAutomationCanCloneAsync(OeProject project, CancellationToken ct)
+    {
+        var (refused, cloneable) = (0, 0);
+        foreach (var repo in project.Repositories.Where(r => r.IsAccessConfirmed))
+        {
+            var clone = await _credentials.ResolveForAutomationAsync(repo.Provider, repo.Url, ct);
+            if (AutomationCloneRefusal(clone.Checked) is { } reason)
+            {
+                throw new PlanValidationException(new Dictionary<string, string> { ["Build"] = reason });
+            }
+            if (clone.Checked == ALDevToolbox.Services.GitHub.GitHubLinkedPermission.None) refused++;
+            else cloneable++;
+        }
+        if (refused > 0 && cloneable == 0)
+        {
+            throw new PlanValidationException(new Dictionary<string, string> { ["Build"] = GitHubNoAccessRefusal });
+        }
+    }
+
+    /// <summary>The answers about the person that stop a whole automatic build, and what the build says.</summary>
+    private static string? AutomationCloneRefusal(ALDevToolbox.Services.GitHub.GitHubLinkedPermission? answer) => answer switch
+    {
+        ALDevToolbox.Services.GitHub.GitHubLinkedPermission.Unknown => GitHubUnansweredRefusal,
+        ALDevToolbox.Services.GitHub.GitHubLinkedPermission.AppNotInstalled => GitHubAppNotInstalledRefusal,
+        _ => null,
+    };
 
     /// <summary>
     /// Refuses a pipeline build whose pipeline was deleted or disabled while it waited
@@ -1911,7 +1965,7 @@ public sealed class ProjectBuildService
 
     private async Task<List<ClonedRepo>> CloneRepositoriesAsync(
         OeProject project, string buildRoot, List<BuildAppResult> results, List<PendingLog> logs,
-        ProjectBuildOptions options, string? branch, CancellationToken ct)
+        ProjectBuildOptions options, string? branch, bool automated, CancellationToken ct)
     {
         var gitPath = NullIfBlank(Environment.GetEnvironmentVariable("GIT_PATH")) ?? "git";
         var clones = new List<ClonedRepo>();
@@ -1949,13 +2003,36 @@ public sealed class ProjectBuildService
             // clone with: it clones as the app's installation instead, in the same
             // http.extraHeader shape a token travels in (#627). A manual build
             // clones as the person who started it - their connected GitHub
-            // account first, their stored build token after that.
+            // account first, their stored build token after that. A build the
+            // pipeline started on its own clones as the installation too, once
+            // GitHub has said the person who turned that on can still read the
+            // repository; asked here, right before the clone, because the build
+            // may have waited in the queue since it was started (#1990).
             IReadOnlyList<CloneCredential> credentials;
             if (options.InstallationToken is not null)
             {
                 credentials = repo.Provider == RepositoryProvider.GitHub
                     ? [new CloneCredential(options.InstallationToken, "the installation")]
                     : [];
+            }
+            else if (automated)
+            {
+                var clone = await _credentials.ResolveForAutomationAsync(repo.Provider, repo.Url, ct);
+                // No answer, a minute after there was one: the build stops with that as
+                // its reason rather than compiling with a repository missing.
+                if (AutomationCloneRefusal(clone.Checked) is { } stop)
+                {
+                    throw new PlanValidationException(new Dictionary<string, string> { ["Build"] = stop });
+                }
+                if (clone.Refusal is { } refusal)
+                {
+                    // Failed, for want of a "skipped" result status: the message says why.
+                    results.Add(new BuildAppResult(repo.DisplayName, string.Empty, ProjectBuildResultStatus.Failed,
+                        refusal, RepoUrl: repo.Url));
+                    logs.Add(new PendingLog(repo.Id, repo.DisplayName, $"Skipped: {refusal}"));
+                    continue;
+                }
+                credentials = clone.Credentials;
             }
             else
             {

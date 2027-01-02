@@ -130,16 +130,33 @@ public enum RepositoryCheckOutcome
 /// when nothing did.
 /// </param>
 /// <param name="RateLimited">
-/// True when GitHub said the person's account was making changes too fast, so the run
-/// stopped where it was. That is not something the solution has to fix: the next night
-/// carries on, and nothing else is opened as that person in the meantime.
+/// True when GitHub said changes were being made too fast, so the run stopped where it
+/// was. That is not something the solution has to fix: the next night carries on, and
+/// nothing else is opened in the organisation in the meantime.
 /// </param>
-public sealed record AutomaticUpdatePullRequests(int Opened, string? Blocked, bool RateLimited = false);
+/// <param name="Unanswered">
+/// True when GitHub could not be asked whether the person who turned this on still has
+/// access, so the run stopped before writing. Nothing is shown on the solution and
+/// whatever it said before stays: the next night asks again.
+/// </param>
+public sealed record AutomaticUpdatePullRequests(int Opened, string? Blocked, bool RateLimited = false, bool Unanswered = false);
 
 /// <summary>
-/// When the automatic run last wrote to GitHub with one person's account. The nightly
-/// pass keeps one per person and hands it to each of their solutions in turn, so the
-/// spacing holds across solutions, not only within one.
+/// What one repository's automatic pull request is written with, or why it is not
+/// written. See <see cref="DependencyDriftService.ResolveAutomaticWriteAsync"/>.
+/// </summary>
+/// <param name="Token">The credential to write with; null when nothing is written.</param>
+/// <param name="AsInstallation">True when <paramref name="Token"/> is the GitHub App's installation token.</param>
+/// <param name="Blocked">Set when the whole run stops with a reason for the solution to show.</param>
+/// <param name="Unanswered">True when GitHub could not be asked, so the run stops without a reason.</param>
+/// <param name="NoAccess">True when the person can no longer write to this repository, so it is skipped.</param>
+internal sealed record AutomaticWrite(
+    string? Token, bool AsInstallation, string? Blocked = null, bool Unanswered = false, bool NoAccess = false);
+
+/// <summary>
+/// When the automatic run last wrote to GitHub. The nightly pass keeps one per
+/// organisation, which is one per installation of the GitHub App, and hands it to each
+/// solution in turn, so the spacing holds across solutions, not only within one.
 /// </summary>
 public sealed class GitHubWritePace
 {
@@ -154,10 +171,13 @@ public sealed class GitHubWritePace
 /// <para><strong>The scan is the organisation's, the pull request is the
 /// person's.</strong> Reading every tracked repository's <c>app.json</c> happens
 /// when a release is imported, with nobody watching, so it runs on the
-/// installation token - the same read repository discovery does. Writing runs on
-/// the acting user's own token through
+/// installation token - the same read repository discovery does. A pull request a
+/// person asks for is written with their own token through
 /// <see cref="GitHubRepositoryService.ResolveAsync"/>, so GitHub enforces their
-/// permissions and the pull request is genuinely theirs.</para>
+/// permissions and the pull request is genuinely theirs. The nightly run has nobody
+/// present: it writes with the installation token, after asking GitHub whether the
+/// person who turned it on can still write to that repository
+/// (<see cref="ResolveAutomaticWriteAsync"/>, #1990).</para>
 ///
 /// <para><strong>Only what actually moved is edited.</strong> A manifest is a
 /// file people maintain; a pull request that reflows it is one nobody can
@@ -1224,8 +1244,10 @@ public sealed class DependencyDriftService
 
     /// <summary>
     /// Opens the update pull request on each of <paramref name="projectId"/>'s GitHub
-    /// repositories that the last scan found behind, as the person in scope - the one
-    /// who turned automatic update pull requests on. Run by
+    /// repositories that the last scan found behind, on the standing of the person in
+    /// scope - the one who turned automatic update pull requests on - and with the GitHub
+    /// App's installation token once GitHub has said that person can still write to the
+    /// repository (<see cref="ResolveAutomaticWriteAsync"/>). Run by
     /// <see cref="DependencyDriftScheduler"/> after the nightly scan.
     ///
     /// <para>Each Business Central version is offered once per repository: while its
@@ -1240,10 +1262,10 @@ public sealed class DependencyDriftService
     /// Central, and a pull request moving them onto it is not this solution's to open.</para>
     ///
     /// <para>Writes are paced (<see cref="WriteSpacing"/>), and the run stops at the first
-    /// sign that GitHub is rate limiting the person's account.</para>
+    /// sign that GitHub is rate limiting the writes.</para>
     /// </summary>
     /// <param name="pace">
-    /// The person's pace so far in this pass, shared with their other solutions; null
+    /// The organisation's pace so far in this pass, shared with its other solutions; null
     /// starts a fresh one.
     /// </param>
     public async Task<AutomaticUpdatePullRequests> OpenAutomaticPullRequestsAsync(
@@ -1259,6 +1281,9 @@ public sealed class DependencyDriftService
                 p.CreatedByUserId,
                 p.AutoUpdatePullRequests,
                 Urls = p.Repositories.Where(r => r.Provider == RepositoryProvider.GitHub).Select(r => r.Url).ToList(),
+                Confirmed = p.Repositories
+                    .Where(r => r.Provider == RepositoryProvider.GitHub && r.AccessConfirmedAt != null)
+                    .Select(r => r.Url).ToList(),
             })
             .FirstOrDefaultAsync(ct);
         if (project is null || !project.AutoUpdatePullRequests) return new AutomaticUpdatePullRequests(0, null);
@@ -1295,18 +1320,27 @@ public sealed class DependencyDriftService
             return new AutomaticUpdatePullRequests(0, null);
         }
 
-        var (token, readiness) = await ResolveWriteTokenAsync(userId, ct);
-        if (token is null) return new AutomaticUpdatePullRequests(0, AutomaticReadinessRefusal(readiness));
-
+        var confirmed = project.Confirmed.Select(ToFullName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var visible = await VisibleRepositoryNamesAsync(ct);
         var opened = 0;
         string? blocked = null;
         var rateLimited = false;
+        var noAccess = new List<string>();
         _pace = pace ?? new GitHubWritePace();
         foreach (var name in due)
         {
             ct.ThrowIfCancellationRequested();
-            var result = await TryOpenOneAsync(token, name, visible, automatic: true, adoptVersions: false, ct);
+            // Asked per repository, right before anything is written to it (#1990).
+            var write = await ResolveAutomaticWriteAsync(userId, name, confirmed.Contains(name), ct);
+            if (write.Unanswered) return new AutomaticUpdatePullRequests(opened, null, Unanswered: true);
+            if (write.Blocked is not null) return new AutomaticUpdatePullRequests(opened, write.Blocked);
+            if (write.NoAccess)
+            {
+                noAccess.Add(name);
+                continue;
+            }
+            var token = write.Token!;
+            var result = await TryOpenOneAsync(token, name, visible, automatic: true, adoptVersions: false, ct, write.AsInstallation);
             if (result.PullRequest is { } pullRequest)
             {
                 if (result.IsNewPullRequest) opened++;
@@ -1325,15 +1359,16 @@ public sealed class DependencyDriftService
 
             if (rateLimited)
             {
-                // Every further write on this account is refused until GitHub lets up.
-                // Stop here rather than spend the rest of the list on refusals; the next
-                // night carries on.
+                // Every further write is refused until GitHub lets up. Stop here rather
+                // than spend the rest of the list on refusals; the next night carries on.
                 _logger.LogWarning(
-                    "GitHub is rate limiting user {UserId}, so the automatic update pull requests of solution {ProjectId} stopped at {RepoFullName}.",
-                    userId, projectId, name);
+                    "GitHub is rate limiting writes, so the automatic update pull requests of solution {ProjectId} (turned on by user {UserId}) stopped at {RepoFullName}.",
+                    projectId, userId, name);
                 break;
             }
         }
+        var all = project.Urls.Select(ToFullName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        blocked = await AutomaticNoAccessReasonAsync(userId, noAccess, all, confirmed, ct) ?? blocked;
 
         _logger.LogInformation(
             "Automatic update pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories behind, {OpenedCount} pull requests opened.",
@@ -1352,13 +1387,110 @@ public sealed class DependencyDriftService
     internal Task<bool> CanManageProjectAsync(int projectId, int? createdByUserId, CancellationToken ct) =>
         _projectAccess.CanManageAsync(projectId, createdByUserId, ct);
 
-    /// <summary>The pause when the person automatic update pull requests are opened as can no longer manage the solution.</summary>
+    /// <summary>
+    /// The credential one repository's automatic pull request is written with (#1990).
+    ///
+    /// <para>A confirmed repository of the connected GitHub organisation is written with
+    /// the GitHub App's installation token, once GitHub has said that the linked account
+    /// of <paramref name="userId"/> - the person who turned automatic pull requests on -
+    /// can still write there. Asked per repository, right before its first write: the
+    /// installation can write where that person cannot, so this question is the only
+    /// thing standing between someone without write access and a branch. No answer
+    /// means no write. The person's own token is not needed, so one that expired does
+    /// not stop the run.</para>
+    ///
+    /// <para>Any other repository keeps the person's own token, with GitHub enforcing
+    /// what they may do.</para>
+    /// </summary>
+    internal async Task<AutomaticWrite> ResolveAutomaticWriteAsync(
+        int userId, string fullName, bool confirmed, CancellationToken ct)
+    {
+        var access = confirmed
+            ? await _access.TryGetLinkedPermissionAsync(userId, fullName, ct)
+            : GitHubLinkedAccess.Outside;
+        switch (access.Permission)
+        {
+            case GitHubLinkedPermission.Write:
+                return new AutomaticWrite(access.InstallationToken, AsInstallation: true);
+            case GitHubLinkedPermission.Read or GitHubLinkedPermission.None:
+                _logger.LogInformation(
+                    "Nothing is written to {RepoFullName} automatically: user {UserId}, who turned it on, has {Permission} access there on GitHub.",
+                    fullName, userId, access.Permission);
+                return new AutomaticWrite(null, false, NoAccess: true);
+            case GitHubLinkedPermission.Unknown:
+                return new AutomaticWrite(null, false, Unanswered: true);
+            case GitHubLinkedPermission.NotLinked:
+                return new AutomaticWrite(null, false, Blocked: AutomaticNotLinkedMessage);
+            case GitHubLinkedPermission.AppNotInstalled:
+                return new AutomaticWrite(null, false, Blocked: AutomaticAppNotInstalledMessage);
+        }
+
+        var (token, readiness) = await ResolveWriteTokenAsync(userId, ct);
+        return token is null
+            ? new AutomaticWrite(null, false, Blocked: AutomaticReadinessRefusal(readiness))
+            : new AutomaticWrite(token, AsInstallation: false);
+    }
+
+    /// <summary>
+    /// What a solution shows when the person who turned its automatic pull requests on
+    /// could not write to <paramref name="refused"/>: null when there were none, the
+    /// repository that was skipped when they can still reach another of the solution's
+    /// repositories, and <see cref="AutomaticNoGitHubAccessMessage"/> when GitHub says
+    /// they can reach none of them.
+    ///
+    /// <para><paramref name="solutionRepositories"/> is every GitHub repository on the
+    /// solution. One that is not in <paramref name="confirmed"/>, or that the GitHub App
+    /// does not cover, is written with the person's own account and was never asked
+    /// about, so it counts as one they can still reach: the pause is only for a person
+    /// with nothing left.</para>
+    /// </summary>
+    internal async Task<string?> AutomaticNoAccessReasonAsync(
+        int userId, IReadOnlyList<string> refused, IReadOnlyCollection<string> solutionRepositories,
+        IReadOnlySet<string> confirmed, CancellationToken ct)
+    {
+        if (refused.Count == 0) return null;
+        foreach (var other in solutionRepositories.Except(refused, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!confirmed.Contains(other))
+            {
+                return $"{refused[0]} — {AutomaticRepositoryNoAccessMessage}";
+            }
+            // Only a definite no counts towards "none of them"; an answer GitHub did not
+            // give leaves this the one repository's trouble.
+            var access = await _access.TryGetLinkedPermissionAsync(userId, other, ct);
+            if (access.Permission is not (GitHubLinkedPermission.None or GitHubLinkedPermission.Read))
+            {
+                return $"{refused[0]} — {AutomaticRepositoryNoAccessMessage}";
+            }
+        }
+        return AutomaticNoGitHubAccessMessage;
+    }
+
+    /// <summary>
+    /// The line a pull request the GitHub App opened on its own ends with, naming the
+    /// person who turned that on as plain text (no @, so nobody is notified by it).
+    /// </summary>
+    internal async Task<string> AutomaticAuthoriserLineAsync(CancellationToken ct)
+    {
+        var userId = RequireUserId();
+        var name = await _db.Users.AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => u.DisplayName)
+            .FirstOrDefaultAsync(ct);
+        // An @ that starts a word is what GitHub reads as a mention; one inside an email address is not.
+        name = name is null ? null : System.Text.RegularExpressions.Regex.Replace(name, @"(?<!\w)@", string.Empty).Trim();
+        return string.IsNullOrEmpty(name)
+            ? "Opened automatically by AL Workbench."
+            : $"Opened automatically by AL Workbench. {name} turned this on for the solution.";
+    }
+
+    /// <summary>The pause when the person who turned automatic pull requests on can no longer manage the solution.</summary>
     public const string AutomaticNoAccessMessage =
-        "the person they are opened as can no longer manage this solution.";
+        "the person who turned this on can no longer manage this solution.";
 
     /// <summary>The pause when that person no longer has an active account.</summary>
     public const string AutomaticNoOwnerMessage =
-        "the person they are opened as no longer has an active account.";
+        "the person who turned this on no longer has an active account.";
 
     /// <summary>
     /// The pause when that person has no GitHub account connected - also what a solution
@@ -1366,19 +1498,33 @@ public sealed class DependencyDriftService
     /// becomes that person (see <c>ProjectService.UpdateProjectAsync</c>).
     /// </summary>
     public const string AutomaticNotLinkedMessage =
-        "the person they are opened as has not connected their GitHub account. They connect it on their "
+        "the person who turned this on has no GitHub account connected. They connect it on their "
         + "account page under Repository access.";
 
+    /// <summary>The pause when the GitHub App was uninstalled from the organisation or suspended there.</summary>
+    public const string AutomaticAppNotInstalledMessage = GitHubAccessService.AppNotInstalledMessage;
+
+    /// <summary>The pause when GitHub says that person can no longer write to any of the solution's repositories.</summary>
+    public const string AutomaticNoGitHubAccessMessage =
+        "the person who turned this on no longer has access to this solution's repositories on GitHub.";
+
+    /// <summary>What follows a repository's name when that person can no longer write to it but still reaches another.</summary>
+    public const string AutomaticRepositoryNoAccessMessage =
+        "skipped, because the person who turned this on can no longer write to it on GitHub.";
+
     /// <summary>
-    /// <paramref name="blocked"/> as the person the pull requests are opened as should read
-    /// it about themselves: "you have not connected your GitHub account" rather than "the
-    /// person they are opened as has not". Any other reason is returned unchanged.
+    /// <paramref name="blocked"/> as the person who turned the pull requests on should read
+    /// it about themselves: "you have no GitHub account connected" rather than "the
+    /// person who turned this on has no". Any other reason is returned unchanged.
     /// </summary>
     public static string ForTheRunAsPerson(string blocked) => blocked switch
     {
         AutomaticNotLinkedMessage =>
-            "you have not connected your GitHub account. Connect it on your account page under Repository access.",
+            "you have no GitHub account connected. Connect it on your account page under Repository access.",
         AutomaticNoAccessMessage => "you can no longer manage this solution.",
+        AutomaticNoGitHubAccessMessage => "you no longer have access to this solution's repositories on GitHub.",
+        _ when blocked.EndsWith(AutomaticRepositoryNoAccessMessage, StringComparison.Ordinal) =>
+            blocked[..^AutomaticRepositoryNoAccessMessage.Length] + "skipped, because you can no longer write to it on GitHub.",
         _ => blocked,
     };
 
@@ -1547,11 +1693,12 @@ public sealed class DependencyDriftService
 
     /// <summary><see cref="OpenOneAsync"/>, with every refusal turned into an answer rather than an exception.</summary>
     private async Task<DependencyDriftPullRequest> TryOpenOneAsync(
-        string token, string name, IReadOnlySet<string> visible, bool automatic, bool adoptVersions, CancellationToken ct)
+        string token, string name, IReadOnlySet<string> visible, bool automatic, bool adoptVersions, CancellationToken ct,
+        bool asInstallation = false)
     {
         try
         {
-            return await OpenOneAsync(token, name, visible, automatic, adoptVersions, ct);
+            return await OpenOneAsync(token, name, visible, automatic, adoptVersions, ct, asInstallation);
         }
         catch (PlanValidationException ex)
         {
@@ -1573,8 +1720,14 @@ public sealed class DependencyDriftService
         }
     }
 
+    /// <param name="asInstallation">
+    /// True when <paramref name="token"/> is the GitHub App's installation token, which
+    /// only the automatic run passes, after <see cref="ResolveAutomaticWriteAsync"/> has
+    /// established that the person who turned it on can write to the repository.
+    /// </param>
     private async Task<DependencyDriftPullRequest> OpenOneAsync(
-        string token, string fullName, IReadOnlySet<string> visible, bool automatic, bool adoptVersions, CancellationToken ct)
+        string token, string fullName, IReadOnlySet<string> visible, bool automatic, bool adoptVersions, CancellationToken ct,
+        bool asInstallation = false)
     {
         if (!visible.Contains(fullName))
         {
@@ -1594,7 +1747,11 @@ public sealed class DependencyDriftService
                 IsUpToDate: true);
         }
 
-        var repo = await _repositories.ResolveAsync(fullName, ct);
+        // The person's own access was already asked about for an installation write, and
+        // their token may no longer work, so the repository is read as the installation.
+        var repo = asInstallation
+            ? await _github.GetRepositoryAsync(token, fullName.Split('/')[0], fullName.Split('/')[1], ct)
+            : await _repositories.ResolveAsync(fullName, ct);
         if (repo is null)
         {
             return new DependencyDriftPullRequest(fullName, null, false, 0,
@@ -1687,7 +1844,8 @@ public sealed class DependencyDriftService
             title: $"Target Business Central {version}",
             head: target.Branch,
             baseBranch: repo.DefaultBranch,
-            body: await BuildBodyAsync(version, edited, release, environment, setByHand, ct),
+            body: await BuildBodyAsync(version, edited, release, environment, setByHand, ct)
+                  + (asInstallation ? "\n\n" + await AutomaticAuthoriserLineAsync(ct) : string.Empty),
             ct);
 
         await RecordPullRequestAsync(

@@ -59,6 +59,21 @@ public sealed record GitHubInstallationRepositories(
 /// <summary>Who a user-to-server token belongs to: GitHub's stable numeric id and the renameable login.</summary>
 public sealed record GitHubUserIdentity(long Id, string Login);
 
+/// <summary>GitHub's four answers to "what may this account do in this repository" (maintain reads as write, triage as read).</summary>
+public enum GitHubRepositoryPermission
+{
+    None,
+    Read,
+    Write,
+    Admin,
+}
+
+/// <summary>
+/// One account's permission in one repository, as the installation was told, with the
+/// numeric id of the account the answer is about (null when GitHub left it out).
+/// </summary>
+public sealed record GitHubCollaboratorPermission(GitHubRepositoryPermission Permission, long? UserId);
+
 /// <summary>
 /// One entry from <c>GET /user/installations</c>: an installation of this App
 /// and the account it sits on.
@@ -344,6 +359,102 @@ public sealed partial class GitHubAppClient
     }
 
     /// <summary>
+    /// The account GitHub numbers <paramref name="id"/>, under the login it has now, or
+    /// null when there is none. The id is what a link stores, because a login can be
+    /// renamed and then claimed by somebody else.
+    /// </summary>
+    public async Task<GitHubUserIdentity?> GetUserByIdAsync(string credential, long id, CancellationToken ct = default)
+    {
+        using var request = NewRequest(HttpMethod.Get, $"user/{id}", credential);
+        using var document = await SendOrNotFoundAsync(request, ct);
+        if (document is null) return null;
+        var root = document.RootElement;
+        var found = root.TryGetProperty("id", out var idElement) && idElement.TryGetInt64(out var idValue) ? idValue : 0;
+        var login = root.TryGetProperty("login", out var loginElement) ? loginElement.GetString() ?? string.Empty : string.Empty;
+        return found > 0 && login.Length > 0 ? new GitHubUserIdentity(found, login) : null;
+    }
+
+    /// <summary>
+    /// What the account called <paramref name="username"/> may do in
+    /// <c>{owner}/{repo}</c>, asked with the <em>installation</em> token rather than the
+    /// person's own (<c>GET /repos/{owner}/{repo}/collaborators/{username}/permission</c>,
+    /// which GitHub lists under the repository "Metadata" read permission every App has,
+    /// for installation tokens). Null when the installation cannot see the repository.
+    ///
+    /// <para>The answer carries the numeric id of the account it is about, so a caller
+    /// that looked the login up from an id can tell when the name changed hands in
+    /// between. A renamed repository is followed once, as in
+    /// <see cref="GetUserRepositoryAccessAsync"/>. An answer that does not name one of
+    /// GitHub's four levels throws rather than reading as any of them.</para>
+    /// </summary>
+    /// <exception cref="GitHubApiException">GitHub did not answer the question.</exception>
+    public async Task<GitHubCollaboratorPermission?> GetCollaboratorPermissionAsync(
+        string installationToken, string owner, string repo, string username, CancellationToken ct = default)
+    {
+        using var request = NewRequest(
+            HttpMethod.Get, $"{RepoPath(owner, repo)}/collaborators/{Uri.EscapeDataString(username)}/permission", installationToken);
+        using var response = await SendRawAsync(request, ct);
+        if (response.StatusCode != HttpStatusCode.MovedPermanently)
+        {
+            return await ReadCollaboratorPermissionAsync(response, request, ct);
+        }
+        using var moved = NewRequest(HttpMethod.Get, MovedLocation(response).ToString(), installationToken);
+        using var movedResponse = await SendRawAsync(moved, ct);
+        return await ReadCollaboratorPermissionAsync(movedResponse, moved, ct);
+    }
+
+    private async Task<GitHubCollaboratorPermission?> ReadCollaboratorPermissionAsync(
+        HttpResponseMessage response, HttpRequestMessage request, CancellationToken ct)
+    {
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!response.IsSuccessStatusCode)
+        {
+            var (message, documentationUrl) = ReadError(body);
+            _logger.LogWarning(
+                "GitHub refused {Method} {Path} with {Status}: {Message}",
+                request.Method, request.RequestUri, (int)response.StatusCode, message);
+            throw new GitHubApiException(response.StatusCode, message, documentationUrl);
+        }
+
+        using var document = ParseOrThrow(body, request.RequestUri?.ToString());
+        var root = document.RootElement;
+        var level = root.TryGetProperty("permission", out var permission) ? permission.GetString() : null;
+        GitHubRepositoryPermission? parsed = level switch
+        {
+            "admin" => GitHubRepositoryPermission.Admin,
+            "write" => GitHubRepositoryPermission.Write,
+            "read" => GitHubRepositoryPermission.Read,
+            "none" => GitHubRepositoryPermission.None,
+            _ => null,
+        };
+        if (parsed is null)
+        {
+            throw new GitHubApiException(HttpStatusCode.BadGateway, "GitHub did not say what that account may do in the repository.");
+        }
+        long? userId = root.TryGetProperty("user", out var user) && user.ValueKind == JsonValueKind.Object
+            && user.TryGetProperty("id", out var idElement) && idElement.TryGetInt64(out var idValue)
+            ? idValue
+            : null;
+        return new GitHubCollaboratorPermission(parsed.Value, userId);
+    }
+
+    /// <summary>Where a 301 says a repository moved to, when that is somewhere on the API host; throws otherwise.</summary>
+    private static Uri MovedLocation(HttpResponseMessage response)
+    {
+        var location = response.Headers.Location;
+        if (location is null
+            || !location.IsAbsoluteUri
+            || !string.Equals(location.Host, new Uri(ApiBaseUrl).Host, StringComparison.OrdinalIgnoreCase)
+            || location.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new GitHubApiException(HttpStatusCode.BadGateway,
+                "GitHub said the repository moved but not to where it could be read.");
+        }
+        return location;
+    }
+
+    /// <summary>
     /// Whether <paramref name="userToken"/>'s owner can see
     /// <c>{owner}/{repo}</c>.
     ///
@@ -387,16 +498,7 @@ public sealed partial class GitHubAppClient
         using var response = await SendRawAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.MovedPermanently)
         {
-            var location = response.Headers.Location;
-            if (location is null
-                || !location.IsAbsoluteUri
-                || !string.Equals(location.Host, new Uri(ApiBaseUrl).Host, StringComparison.OrdinalIgnoreCase)
-                || location.Scheme != Uri.UriSchemeHttps)
-            {
-                throw new GitHubApiException(HttpStatusCode.BadGateway,
-                    "GitHub said the repository moved but not to where it could be read.");
-            }
-            using var moved = NewRequest(HttpMethod.Get, location.ToString(), userToken);
+            using var moved = NewRequest(HttpMethod.Get, MovedLocation(response).ToString(), userToken);
             using var movedResponse = await SendRawAsync(moved, ct);
             return await ReadRepositoryAccessAsync(movedResponse, moved, ct);
         }

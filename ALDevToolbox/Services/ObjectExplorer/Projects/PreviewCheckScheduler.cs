@@ -114,9 +114,17 @@ public sealed class PreviewCheckScheduler : PolledScheduler
         foreach (var pipeline in (await checks.ListDueAsync(nowUtc, ct).ConfigureAwait(false)).GroupBy(d => d.PipelineId))
         {
             var blocked = pipeline.Select(d => d.Blocked).FirstOrDefault(b => b is not null);
+            var skipped = false;
             foreach (var due in pipeline.Where(d => d.Blocked is null && d.BcTarget is not null))
             {
-                var (started, refused) = await StartAsync(orgId, isSystem, due, ct).ConfigureAwait(false);
+                var (started, refused, putOff) = await StartAsync(orgId, isSystem, due, ct).ConfigureAwait(false);
+                if (putOff)
+                {
+                    // GitHub could not be asked about the person tonight. Whatever the
+                    // pipeline says stays, and tomorrow night asks again.
+                    skipped = true;
+                    break;
+                }
                 if (refused is not null)
                 {
                     blocked = refused;
@@ -124,6 +132,7 @@ public sealed class PreviewCheckScheduler : PolledScheduler
                 }
                 if (started) queued++;
             }
+            if (skipped) continue;
             await checks.SetBlockedAsync(pipeline.Key, blocked, ct).ConfigureAwait(false);
         }
         return queued;
@@ -131,10 +140,10 @@ public sealed class PreviewCheckScheduler : PolledScheduler
 
     /// <summary>
     /// Starts one preview build as the person who turned the check on. Returns whether
-    /// it started, and why the check is paused when the refusal is one the pipeline
-    /// should show.
+    /// it started, why the check is paused when the refusal is one the pipeline
+    /// should show, and whether it was only put off for the night.
     /// </summary>
-    private async Task<(bool Started, string? Blocked)> StartAsync(int orgId, bool isSystem, PreviewCheckDue due, CancellationToken ct)
+    private async Task<(bool Started, string? Blocked, bool PutOff)> StartAsync(int orgId, bool isSystem, PreviewCheckDue due, CancellationToken ct)
     {
         var outcome = await AutomatedBuilds.StartAsAsync(
             _services, orgId, isSystem, due.UserId,
@@ -146,13 +155,20 @@ public sealed class PreviewCheckScheduler : PolledScheduler
             // rest. Tomorrow night tries again.
             _logger.LogError(error, "PreviewCheckScheduler could not start a {BcTarget} check for pipeline {PipelineId}.",
                 due.BcTarget, due.PipelineId);
-            return (false, null);
+            return (false, null, false);
+        }
+        if (outcome.Skipped)
+        {
+            _logger.LogInformation(
+                "Skipped tonight's preview check of pipeline {PipelineId}: GitHub did not say whether user {UserId} still has access.",
+                due.PipelineId, due.UserId);
+            return (false, null, true);
         }
         if (outcome.Refusal is { } reason)
         {
             _logger.LogInformation("Paused the preview check of pipeline {PipelineId} as user {UserId}: {Reason}",
                 due.PipelineId, due.UserId, reason);
         }
-        return (outcome.Started, outcome.Refusal);
+        return (outcome.Started, outcome.Refusal, false);
     }
 }

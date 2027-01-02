@@ -1072,7 +1072,7 @@ public sealed class DependencyDriftServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task The_automatic_run_opens_the_pull_request_as_the_person_and_remembers_it()
+    public async Task The_automatic_run_opens_the_pull_request_as_the_GitHub_App_and_remembers_it()
     {
         await ReadyAsync();
         await SeedCatalogueAsync("28.2.0.0");
@@ -1087,7 +1087,12 @@ public sealed class DependencyDriftServiceTests : IDisposable
 
         result.Should().Be(new AutomaticUpdatePullRequests(1, null));
         api.Calls.Should().Contain(c => c.StartsWith("POST") && c.EndsWith($"/repos/{RepoA}/pulls"));
-        api.Credentials.Where(c => c.Call.Contains("/pulls")).Should().OnlyContain(c => c.Token == "ghu_access");
+        api.Credentials.Where(c => c.Call.Contains($"/repos/{RepoA}")).Should().OnlyContain(
+            c => c.Token == "ghs_installation", "the GitHub App is the credential, and the person's token is not used (#1990)");
+        api.Bodies.Single(b => b.Call.EndsWith($"/repos/{RepoA}/pulls")).Body
+            .Should().Contain("Opened automatically by AL Workbench. consultant@cronus.example turned this on for the solution.",
+                "the person who turned it on is named as text")
+            .And.NotContain(" @", "nobody is mentioned");
         await using var read = _db.NewContext();
         (await read.GitHubUpdatePullRequests.SingleAsync()).IsAutomatic.Should().BeTrue();
         (await read.GitHubWorkbenchBranchHeads.SingleAsync()).Trusted.Should().BeTrue("the workbench made the branch itself (#1938)");
@@ -1141,7 +1146,7 @@ public sealed class DependencyDriftServiceTests : IDisposable
         await using var _ = ctx;
 
         (await service.OpenAutomaticPullRequestsAsync(projectId)).Should().Be(new AutomaticUpdatePullRequests(0, null));
-        api.Calls.Should().NotContain(c => c.StartsWith("POST"));
+        api.Calls.Should().NotContain(c => c.StartsWith("POST") && c.Contains("/repos/"));
     }
 
     [Fact]
@@ -1157,7 +1162,7 @@ public sealed class DependencyDriftServiceTests : IDisposable
         await using var _ = ctx;
 
         (await service.OpenAutomaticPullRequestsAsync(projectId)).Should().Be(new AutomaticUpdatePullRequests(0, null));
-        api.Calls.Should().NotContain(c => c.StartsWith("POST"));
+        api.Calls.Should().NotContain(c => c.StartsWith("POST") && c.Contains("/repos/"));
     }
 
     [Fact]
@@ -1296,6 +1301,239 @@ public sealed class DependencyDriftServiceTests : IDisposable
             .Should().Be(new AutomaticUpdatePullRequests(0, null, RateLimited: true));
         api.Calls.Should().NotContain(c => c.Contains("/git/trees") && c.StartsWith("POST"));
         api.Calls.Should().NotContain(c => c.Contains("/git/refs") || c.EndsWith("/pulls") && c.StartsWith("POST"));
+    }
+
+    // ── The GitHub App writes, on the person's standing (#1990) ───────────
+
+    /// <summary>A solution with automatic update pull requests on, tracking both repositories, each behind.</summary>
+    private async Task<int> SeedTwoRepositorySolutionAsync()
+    {
+        var projectId = await SeedSolutionAsync(RepoA);
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.OeProjectRepositories.Add(new OeProjectRepository
+            {
+                OrganizationId = _orgId,
+                ProjectId = projectId,
+                Provider = RepositoryProvider.GitHub,
+                Url = $"https://github.com/{RepoB}",
+                DisplayName = "warehouse-ext",
+                AccessConfirmedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        await EnableAutoUpdatesAsync(projectId);
+        var releaseId = await SeedReleaseAsync();
+        var environmentId = await EnvironmentOfAsync(projectId);
+        await SeedDriftAsync(RepoA, releaseId, environmentId);
+        await SeedDriftAsync(RepoB, releaseId, environmentId);
+        return projectId;
+    }
+
+    private static string PermissionPath(string fullName) => $"/repos/{fullName}/collaborators/cronus-dev/permission";
+
+    [Theory]
+    [InlineData("read")]
+    [InlineData("none")]
+    public async Task Nothing_is_written_when_the_person_can_no_longer_write_and_the_solution_says_so(string permission)
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA);
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        var api = WritableApi(RepoA)
+            .On(HttpMethod.Get, PermissionPath(RepoA), HttpStatusCode.OK, FakeGitHubApi.PermissionJson(permission));
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(0, DependencyDriftService.AutomaticNoGitHubAccessMessage));
+        api.Calls.Should().NotContain(c => !c.StartsWith("GET") && c.Contains("/repos/"),
+            "the installation can write where the person cannot, so the answer is what stops it");
+    }
+
+    [Fact]
+    public async Task Losing_one_repository_of_several_skips_it_and_the_others_still_get_their_pull_request()
+    {
+        await ReadyAsync();
+        var projectId = await SeedTwoRepositorySolutionAsync();
+        var api = WritableApi(RepoB, onto: WritableApi(RepoA))
+            .On(HttpMethod.Get, PermissionPath(RepoA), HttpStatusCode.OK, FakeGitHubApi.PermissionJson("none"));
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(
+            1, $"{RepoA} — {DependencyDriftService.AutomaticRepositoryNoAccessMessage}"));
+        api.Calls.Should().Contain(c => c.StartsWith("POST") && c.EndsWith($"/repos/{RepoB}/pulls"));
+        api.Calls.Should().NotContain(c => !c.StartsWith("GET") && c.Contains($"/repos/{RepoA}/"));
+    }
+
+    [Fact]
+    public async Task Losing_the_only_repository_that_is_behind_is_one_repositorys_trouble_while_another_is_still_reachable()
+    {
+        // Only RepoA is behind, and the person lost it; they still write to RepoB.
+        await ReadyAsync();
+        var projectId = await SeedTwoRepositorySolutionAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.GitHubRepositoryDrift.Where(d => d.Repository == RepoB).ExecuteDeleteAsync();
+        }
+        var api = WritableApi(RepoB, onto: WritableApi(RepoA))
+            .On(HttpMethod.Get, PermissionPath(RepoA), HttpStatusCode.OK, FakeGitHubApi.PermissionJson("read"));
+        var (service, serviceCtx) = NewService(api);
+        await using var _ = serviceCtx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(
+            0, $"{RepoA} — {DependencyDriftService.AutomaticRepositoryNoAccessMessage}"));
+    }
+
+    [Fact]
+    public async Task Losing_the_only_repository_the_GitHub_App_covers_is_one_repositorys_trouble_while_the_solution_has_one_outside_it()
+    {
+        // The other repository is in somebody else's organisation: it is written with the
+        // person's own account and was never asked about, so "none of them" would be wrong.
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA);
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.OeProjectRepositories.Add(new OeProjectRepository
+            {
+                OrganizationId = _orgId,
+                ProjectId = projectId,
+                Provider = RepositoryProvider.GitHub,
+                Url = "https://github.com/customer-org/their-app",
+                DisplayName = "their-app",
+                AccessConfirmedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        var api = WritableApi(RepoA)
+            .On(HttpMethod.Get, PermissionPath(RepoA), HttpStatusCode.OK, FakeGitHubApi.PermissionJson("none"));
+        var (service, serviceCtx) = NewService(api);
+        await using var _ = serviceCtx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(
+            0, $"{RepoA} — {DependencyDriftService.AutomaticRepositoryNoAccessMessage}"));
+    }
+
+    [Fact]
+    public async Task An_uninstalled_GitHub_App_stops_the_run_and_the_solution_says_so()
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA);
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        var api = WritableApi(RepoA)
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Blocked.Should().Be(DependencyDriftService.AutomaticAppNotInstalledMessage,
+            "skipping in silence every night would leave nobody knowing it had stopped");
+        result.Unanswered.Should().BeFalse();
+        api.Calls.Should().NotContain(c => !c.StartsWith("GET") && c.Contains("/repos/"));
+    }
+
+    [Theory]
+    [InlineData(FakeGitHubApi.Unreachable)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    public async Task When_GitHub_cannot_be_asked_about_the_person_nothing_is_written_and_nothing_is_said(HttpStatusCode status)
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA);
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        var api = WritableApi(RepoA).On(HttpMethod.Get, PermissionPath(RepoA), status);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(0, null, Unanswered: true));
+        api.Calls.Should().NotContain(c => !c.StartsWith("GET") && c.Contains("/repos/"));
+    }
+
+    [Fact]
+    public async Task A_personal_token_that_expired_does_not_stop_the_automatic_run()
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA);
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        // The access token lapsed and there is no refresh token left: the link is dead
+        // for anything done as the person, and the account is still the one linked.
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.UserExternalLogins.ExecuteUpdateAsync(s => s
+                .SetProperty(l => l.AccessTokenExpiresAt, DateTime.UtcNow.AddDays(-1))
+                .SetProperty(l => l.RefreshTokenEncrypted, (string?)null));
+        }
+        var api = WritableApi(RepoA);
+        var (service, serviceCtx) = NewService(api);
+        await using var _ = serviceCtx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(1, null));
+        api.Credentials.Where(c => c.Call.Contains("/repos/")).Should().OnlyContain(c => c.Token == "ghs_installation");
+    }
+
+    [Fact]
+    public async Task A_repository_the_GitHub_App_cannot_see_is_still_written_with_the_persons_own_token()
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA);
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        var api = WritableApi(RepoA)
+            .On(HttpMethod.Get, PermissionPath(RepoA), HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(1, null));
+        api.Credentials.Where(c => c.Call.Contains("/pulls") || c.Call.Contains("/git/"))
+            .Should().OnlyContain(c => c.Token == "ghu_access", "GitHub enforces what the person may do there, as before");
+        api.Bodies.Single(b => b.Call.EndsWith($"/repos/{RepoA}/pulls")).Body.Should().NotContain("Opened automatically");
+    }
+
+    [Fact]
+    public async Task A_repository_nobody_confirmed_is_not_written_as_the_GitHub_App()
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA, confirmed: false);
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        var api = WritableApi(RepoA);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        api.Calls.Should().NotContain(c => c.Contains("/collaborators/"));
+        api.Credentials.Where(c => c.Call.Contains("/repos/")).Should().NotContain(c => c.Token == "ghs_installation");
+    }
+
+    [Fact]
+    public void The_person_who_turned_it_on_reads_the_GitHub_reasons_about_themselves()
+    {
+        DependencyDriftService.ForTheRunAsPerson(DependencyDriftService.AutomaticNoGitHubAccessMessage)
+            .Should().Be("you no longer have access to this solution's repositories on GitHub.");
+        DependencyDriftService.ForTheRunAsPerson($"{RepoA} — {DependencyDriftService.AutomaticRepositoryNoAccessMessage}")
+            .Should().Be($"{RepoA} — skipped, because you can no longer write to it on GitHub.");
     }
 
     [Fact]
@@ -1505,7 +1743,7 @@ public sealed class DependencyDriftServiceTests : IDisposable
         var result = await service.OpenAutomaticPullRequestsAsync(projectId);
 
         result.Opened.Should().Be(0);
-        result.Blocked.Should().Contain("has not connected their GitHub account");
+        result.Blocked.Should().Be(DependencyDriftService.AutomaticNotLinkedMessage);
     }
 
     [Fact]
@@ -1711,6 +1949,8 @@ public sealed class DependencyDriftServiceTests : IDisposable
         var api = onto ?? BaseApi();
         api.On(HttpMethod.Get, "/repos/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
         api.On(HttpMethod.Get, $"/repos/{fullName}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(fullName));
+        // What the installation is told about the person the automatic run rests on (#1990).
+        api.LinkedAccountCan("write", fullName);
         api.On(HttpMethod.Get, $"/repos/{fullName}/pulls", HttpStatusCode.OK,
             openPullRequest
                 ? $"[{{\"number\":77,\"html_url\":\"https://github.com/{fullName}/pull/77\"}}]"
