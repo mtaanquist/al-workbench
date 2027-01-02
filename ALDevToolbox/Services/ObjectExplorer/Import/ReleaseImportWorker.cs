@@ -268,38 +268,40 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 return;
             }
 
-            string? installationToken = null;
-            try
-            {
-                installationToken = await github.GetInstallationTokenAsync(source.InstallationId, buildCt).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is GitHub.GitHubApiException or GitHub.GitHubAppNotConfiguredException or HttpRequestException)
-            {
-                // Without a token nothing can be cloned, and saying so on the build
-                // is more useful than a clone failure per repository.
-                const string Message = "The workbench could not get permission from GitHub to read the repository.";
-                _logger.LogWarning(ex, "Pull-request build for release {ReleaseId}: no installation token.", job.ReleaseId);
-                await importer.MarkFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
-                await buildService.MarkBuildFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
-                // Still complete the run: a check left in_progress forever is worse
-                // than one that says the build could not be started. It will most
-                // likely fail too - the same credential writes both - but the
-                // attempt costs nothing and its refusal is logged, not thrown.
-                await checks.CompleteAsync(
-                    source.InstallationId, source.RepositoryFullName, job.ReleaseId, source.ForkAuthor, ct)
-                    .ConfigureAwait(false);
-                return;
-            }
-
-            var options = new ProjectBuildOptions(
-                RepositoryId: source.RepositoryId,
-                HeadSha: source.HeadSha,
-                InstallationToken: installationToken);
             // False once the build turns out to have been closed elsewhere while it ran
             // (the stuck-build sweep): that answer, and the check run it gave, stand.
             var finished = true;
             try
             {
+                // Inside the try: a stop that lands while the token is fetched is
+                // settled by the same handlers as one that lands mid-build.
+                string? installationToken = null;
+                try
+                {
+                    installationToken = await github.GetInstallationTokenAsync(source.InstallationId, buildCt).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is GitHub.GitHubApiException or GitHub.GitHubAppNotConfiguredException or HttpRequestException)
+                {
+                    // Without a token nothing can be cloned, and saying so on the build
+                    // is more useful than a clone failure per repository.
+                    const string Message = "The workbench could not get permission from GitHub to read the repository.";
+                    _logger.LogWarning(ex, "Pull-request build for release {ReleaseId}: no installation token.", job.ReleaseId);
+                    await importer.MarkFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
+                    await buildService.MarkBuildFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
+                    // Still complete the run: a check left in_progress forever is worse
+                    // than one that says the build could not be started. It will most
+                    // likely fail too - the same credential writes both - but the
+                    // attempt costs nothing and its refusal is logged, not thrown.
+                    await checks.CompleteAsync(
+                        source.InstallationId, source.RepositoryFullName, job.ReleaseId, source.ForkAuthor, ct)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                var options = new ProjectBuildOptions(
+                    RepositoryId: source.RepositoryId,
+                    HeadSha: source.HeadSha,
+                    InstallationToken: installationToken);
                 var outcome = await buildService.BuildAsync(source.ProjectId, job.ReleaseId, options, buildCt).ConfigureAwait(false);
                 foreach (var upload in outcome.Uploads) openedStreams.Add(upload.AppStream);
                 await buildService.PersistResultsAsync(job.ReleaseId, outcome.Results, ct).ConfigureAwait(false);
@@ -341,6 +343,11 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw; // Shutdown, not a failure — see #483.
+            }
+            catch (ProjectBuildClosedException)
+            {
+                // Closed between this worker taking it and claiming it: settled below.
+                finished = false;
             }
             catch (Exception ex)
             {

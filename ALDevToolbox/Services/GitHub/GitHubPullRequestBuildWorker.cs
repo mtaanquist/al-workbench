@@ -166,7 +166,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
         // First, so the build slot is free before anything else is asked of GitHub.
         if (job is GitHubMergedPullRequestJob mergedNow)
         {
-            await StopBuildsOfClosedPullRequestAsync(mergedNow, mergedNow.Number, merged: true, scope, ct).ConfigureAwait(false);
+            await StopBuildsOfClosedPullRequestAsync(mergedNow, mergedNow.Number, mergedNow.MergedAt, merged: true, scope, ct).ConfigureAwait(false);
         }
 
         var matched = job switch
@@ -288,7 +288,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
 
         using var orgScope = AmbientOrganizationScope.Enter(resolved.Value.Identity);
         await using var scope = _services.CreateAsyncScope();
-        await StopBuildsOfClosedPullRequestAsync(closed, closed.Number, merged: false, scope, ct).ConfigureAwait(false);
+        await StopBuildsOfClosedPullRequestAsync(closed, closed.Number, closed.ClosedAt, merged: false, scope, ct).ConfigureAwait(false);
         await RefreshRepositoryAfterCloseAsync(closed.RepositoryFullName, closed.Number, closed, scope, ct).ConfigureAwait(false);
     }
 
@@ -307,19 +307,24 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
     /// <c>cancelled</c>. Closed first, stopped second, like the stuck-build sweep: the
     /// run finds its build closed and leaves the row and the check as they are here, and
     /// a build still waiting steps aside the moment a worker takes it. A reopened pull
-    /// request is a new delivery and builds as any other. Best-effort: a failure is
-    /// logged, and the builds run to their end as they did before.
+    /// request is a new delivery and builds as any other; only builds started before
+    /// <paramref name="closedAt"/>, GitHub's time for the close, are stopped, so a
+    /// <c>closed</c> delivery that arrives late or is resent after the reopen leaves the
+    /// new build alone. Best-effort: a failure is logged, and the builds run to their
+    /// end as they did before.
     /// </summary>
     private async Task StopBuildsOfClosedPullRequestAsync(
-        GitHubWebhookJob job, int number, bool merged, AsyncServiceScope orgScope, CancellationToken ct)
+        GitHubWebhookJob job, int number, DateTime? closedAt, bool merged, AsyncServiceScope orgScope, CancellationToken ct)
     {
+        // A close GitHub put no time on cannot be told from a stale one.
+        if (closedAt is not { } at) return;
         try
         {
             var db = orgScope.ServiceProvider.GetRequiredService<AppDbContext>();
             var repositoryIds = await GitHubRepositoryMatch.TrackingRepositoryIdsAsync(db, job.CloneUrl, ct).ConfigureAwait(false);
             var message = merged ? MergedMessage : ClosedMessage;
             var closed = await orgScope.ServiceProvider.GetRequiredService<ProjectBuildImporter>()
-                .ClosePullRequestBuildsAsync(repositoryIds, number, message, ct).ConfigureAwait(false);
+                .ClosePullRequestBuildsAsync(repositoryIds, number, at, message, ct).ConfigureAwait(false);
             if (closed.Count == 0) return;
 
             foreach (var build in closed)

@@ -150,12 +150,18 @@ public sealed record GitHubMergedPullRequestJob(
 /// it is followed up when the workbench opened it, so the Repositories list stops
 /// showing it as waiting (#1942).
 /// </summary>
+/// <param name="ClosedAt">
+/// The pull request's own <c>closed_at</c>. A delivery can arrive late or be resent
+/// after the pull request was reopened, so only builds started before this are
+/// stopped; null, when the payload did not say, stops none.
+/// </param>
 public sealed record GitHubClosedPullRequestJob(
     long InstallationId,
     string RepositoryFullName,
     string CloneUrl,
     string DeliveryId,
-    int Number)
+    int Number,
+    DateTime? ClosedAt = null)
     : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId);
 
 /// <summary>

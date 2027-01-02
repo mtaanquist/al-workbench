@@ -917,8 +917,17 @@ build is `failed` with the reason, as a superseded one is.
 Only builds with the pull-request trigger, that number and that repository are
 touched, so a pipeline's build of the merge commit and other pull requests' builds are
 not. The newest-head record is left alone, so a reopened pull request, which arrives as
-an ordinary `reopened` delivery, builds the same commit again. Best-effort like the
-other follow-ups: if it fails, the builds run to their end as before.
+an ordinary `reopened` delivery, builds the same commit again. A `closed` delivery can
+arrive late, or be resent by the recovery sweep, after that reopen, so the job carries
+the pull request's `closed_at` (`merged_at` for a merge) and only builds started before
+it are stopped (within the same second counts as before: GitHub's time has whole
+seconds). A close with no time stops nothing. Best-effort like the other follow-ups: if
+it fails, the builds run to their end as before.
+
+A pull-request build's claim (queued to building, in `ProjectBuildService.BuildAsync`)
+is a conditional write like its finish, so a close that lands between a worker taking
+the build and claiming it is not written over: the claim moves no row, the run steps
+aside, and the close stands.
 
 ### Branch watching (#963)
 

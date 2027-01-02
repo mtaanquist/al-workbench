@@ -667,15 +667,23 @@ public sealed class ProjectBuildImporter
     /// its own answer; the run of a closed build then steps aside and fails its release
     /// (<see cref="ProjectBuildService.GetPullRequestBuildStandingAsync"/>). Only
     /// pull-request builds are touched: a pipeline's build of the merge commit is not one.
+    ///
+    /// <para>Only builds started before <paramref name="closedAt"/> are closed. That is
+    /// GitHub's time for the close, and a <c>closed</c> delivery can arrive late or be
+    /// resent after the pull request was reopened: the build the reopen started is not
+    /// the close's to stop. GitHub's time has whole seconds, so a build started within
+    /// the second of the close counts as before it.</para>
     /// </summary>
     public async Task<List<ClosedPullRequestBuild>> ClosePullRequestBuildsAsync(
-        IReadOnlyCollection<int> repositoryIds, int pullRequestNumber, string message, CancellationToken ct = default)
+        IReadOnlyCollection<int> repositoryIds, int pullRequestNumber, DateTime closedAt, string message, CancellationToken ct = default)
     {
         if (repositoryIds.Count == 0) return [];
+        var startedBefore = closedAt.AddSeconds(1);
         var open = await _db.OeProjectBuilds.AsNoTracking()
             .Where(b => b.Trigger == ProjectBuildTrigger.PullRequest
                         && b.PullRequestNumber == pullRequestNumber
                         && b.HeadRepositoryId != null && repositoryIds.Contains(b.HeadRepositoryId.Value)
+                        && b.StartedAt < startedBefore
                         && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
             .OrderBy(b => b.Id)
             .Select(b => new ClosedPullRequestBuild(b.Id, b.ReleaseId, b.CheckRunId))

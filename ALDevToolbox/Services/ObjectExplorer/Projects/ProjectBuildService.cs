@@ -192,7 +192,25 @@ public sealed class ProjectBuildService
         {
             await EnsurePipelineStillBuildsAsync(build, project.CreatedByUserId, ct);
         }
-        if (build is not null)
+        if (build is { Trigger: ProjectBuildTrigger.PullRequest })
+        {
+            // A pull-request build can be closed by something other than its run (its
+            // pull request merged or closed, #1973, or the stuck-build sweep), and a
+            // tracked save here would write Building over that. So the claim is one
+            // conditional write, like the finish (FinishOpenBuildAsync). These builds are
+            // never retried or resumed, so an open row is the only one to claim.
+            var startedAt = _clock.GetUtcNow().UtcDateTime;
+            var claimed = await _db.OeProjectBuilds
+                .Where(b => b.Id == build.Id
+                            && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(b => b.Status, ProjectBuildStatus.Building)
+                    .SetProperty(b => b.BuildingStartedAt, startedAt)
+                    .SetProperty(b => b.FailureMessage, (string?)null), ct);
+            await _db.Entry(build).ReloadAsync(ct);
+            if (claimed == 0) throw new ProjectBuildClosedException();
+        }
+        else if (build is not null)
         {
             build.Status = ProjectBuildStatus.Building;
             build.BuildingStartedAt = _clock.GetUtcNow().UtcDateTime;
@@ -3618,6 +3636,16 @@ public sealed record ProjectBuildOutcome(
 
 /// <summary>One parsed changelog commit (short hash, author, committer date, subject).</summary>
 public sealed record ChangelogEntry(string ShortHash, string Author, DateTime? CommittedAt, string Subject, string? AuthorEmail = null);
+
+/// <summary>
+/// A pull-request build was closed between a worker taking it and claiming it, so
+/// <see cref="ProjectBuildService.BuildAsync"/> built nothing. The run steps aside:
+/// the build and its check run stay as whatever closed it left them.
+/// </summary>
+public sealed class ProjectBuildClosedException : Exception
+{
+    public ProjectBuildClosedException() : base(ReleaseImportWorker.ClosedElsewhereMessage) { }
+}
 
 /// <summary>What <see cref="ProjectBuildService.GetPullRequestBuildStandingAsync"/> found.</summary>
 /// <param name="Closed">Something else already finished the build and answered its check run.</param>
