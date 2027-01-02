@@ -601,7 +601,9 @@ on every pull request, inline in the Files tab.
   `merged: true`: both are parsed, enqueued and answered 202 behind exactly the same
   secret, size and signature checks, and neither builds anything (see **Branch
   watching** below). A tag push is 204. A pull request closed without merging is
-  enqueued too (#1942), and only followed up: see **Workspace files** below.
+  enqueued too (#1942), and only followed up: see **Workspace files** below. Either
+  kind of `closed` also stops the pull request's own builds (#1973): see **A merged or
+  closed pull request stops its builds** below.
 - **The org is resolved from `installation.id` inside the worker**, by the per-org
   ambient loop (no `IgnoreQueryFilters()`). The repository is matched to
   `oe_project_repositories` rows by normalised clone URL under that org's filter; every
@@ -896,6 +898,27 @@ when the sweep and the run finish the same build, the first one stands. A run th
 closed (while it waited, or in the index work a stop does not reach) leaves the build and
 its check run as the sweep left them, completes no check and merges nothing, and fails
 its release with the sweep's message.
+
+### A merged or closed pull request stops its builds (#1973)
+
+A pull request merged or closed while its build waits or runs used to keep its place:
+the build compiled a commit nobody would review, ahead of the build of the branch it
+had just merged into. On `pull_request` `closed`, merged or not, the worker now fails
+the queued and building pull-request builds of that pull request on that repository
+(`ProjectBuildImporter.ClosePullRequestBuildsAsync`) with "Stopped because the pull
+request was merged." or "...was closed. Reopen it to build it again.", stops a running
+one through the token a newer commit stops it with, and completes each check run as
+`cancelled`. It is the stuck-build sweep's order, closed first and stopped second, so
+the rules in the paragraph above hold: the stopped run, or a waiting build the moment a
+worker takes it, finds the build closed, leaves the row and the check run alone and
+fails its release with the same message. There is no separate cancelled status: the
+build is `failed` with the reason, as a superseded one is.
+
+Only builds with the pull-request trigger, that number and that repository are
+touched, so a pipeline's build of the merge commit and other pull requests' builds are
+not. The newest-head record is left alone, so a reopened pull request, which arrives as
+an ordinary `reopened` delivery, builds the same commit again. Best-effort like the
+other follow-ups: if it fails, the builds run to their end as before.
 
 ### Branch watching (#963)
 

@@ -657,4 +657,51 @@ public sealed class ProjectBuildImporter
             project.Name, repositoryFullName, pullRequestNumber, headSha, releaseId, build.Id);
         return (releaseId, build.Id);
     }
+
+    /// <summary>
+    /// Fails the queued and building builds of pull request <paramref name="pullRequestNumber"/>
+    /// on <paramref name="repositoryIds"/> with <paramref name="message"/>, because the pull
+    /// request was merged or closed and nobody is waiting for them (#1973). Returns the
+    /// builds this call closed, for the caller to stop and to answer on GitHub. Each write
+    /// is conditional, as every finish of a build is, so one that finished meanwhile keeps
+    /// its own answer; the run of a closed build then steps aside and fails its release
+    /// (<see cref="ProjectBuildService.GetPullRequestBuildStandingAsync"/>). Only
+    /// pull-request builds are touched: a pipeline's build of the merge commit is not one.
+    /// </summary>
+    public async Task<List<ClosedPullRequestBuild>> ClosePullRequestBuildsAsync(
+        IReadOnlyCollection<int> repositoryIds, int pullRequestNumber, string message, CancellationToken ct = default)
+    {
+        if (repositoryIds.Count == 0) return [];
+        var open = await _db.OeProjectBuilds.AsNoTracking()
+            .Where(b => b.Trigger == ProjectBuildTrigger.PullRequest
+                        && b.PullRequestNumber == pullRequestNumber
+                        && b.HeadRepositoryId != null && repositoryIds.Contains(b.HeadRepositoryId.Value)
+                        && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
+            .OrderBy(b => b.Id)
+            .Select(b => new ClosedPullRequestBuild(b.Id, b.ReleaseId, b.CheckRunId))
+            .ToListAsync(ct);
+
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var closed = new List<ClosedPullRequestBuild>(open.Count);
+        foreach (var build in open)
+        {
+            var changed = await _db.OeProjectBuilds
+                .Where(b => b.Id == build.BuildId
+                            && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(b => b.Status, ProjectBuildStatus.Failed)
+                    .SetProperty(b => b.FailureMessage, message)
+                    .SetProperty(b => b.FinishedAt, now), ct);
+            if (changed > 0) closed.Add(build);
+        }
+        if (closed.Count > 0)
+        {
+            _logger.LogInformation(
+                "Closed {Count} build(s) of pull request #{PullRequestNumber}: {Reason}", closed.Count, pullRequestNumber, message);
+        }
+        return closed;
+    }
 }
+
+/// <summary>A build <see cref="ProjectBuildImporter.ClosePullRequestBuildsAsync"/> closed: the release whose run to stop, and the check run to answer.</summary>
+public sealed record ClosedPullRequestBuild(int BuildId, int? ReleaseId, long? CheckRunId);

@@ -38,6 +38,9 @@ public static class GitHubCheckConclusion
 
     /// <summary>The build could not run at all, so nothing was learned about the code. Not a red X.</summary>
     public const string Neutral = "neutral";
+
+    /// <summary>The build was stopped because its pull request was merged or closed: there is nobody left to answer.</summary>
+    public const string Cancelled = "cancelled";
 }
 
 /// <summary>

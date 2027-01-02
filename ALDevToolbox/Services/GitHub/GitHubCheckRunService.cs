@@ -185,6 +185,9 @@ public sealed class GitHubCheckRunService
     /// everywhere else here: nothing was learned about the code. Best-effort, like
     /// the rest of this service - if GitHub refuses this too, the log is where the
     /// reason lives.</para>
+    ///
+    /// <para>A build stopped because its pull request was merged or closed passes
+    /// <see cref="GitHubCheckConclusion.Cancelled"/> as <paramref name="conclusion"/>.</para>
     /// </summary>
     public async Task AbandonAsync(
         long installationId,
@@ -192,7 +195,8 @@ public sealed class GitHubCheckRunService
         long checkRunId,
         string reason,
         CancellationToken ct = default,
-        string title = "The build could not be started")
+        string title = "The build could not be started",
+        string conclusion = GitHubCheckConclusion.Neutral)
     {
         var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2) return;
@@ -203,7 +207,7 @@ public sealed class GitHubCheckRunService
             await _github.UpdateCheckRunAsync(
                 token, parts[0], parts[1], checkRunId,
                 status: "completed",
-                conclusion: GitHubCheckConclusion.Neutral,
+                conclusion: conclusion,
                 title: title,
                 summary: reason,
                 ct: ct);

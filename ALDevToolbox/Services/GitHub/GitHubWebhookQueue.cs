@@ -127,7 +127,8 @@ public sealed record GitHubPushJob(
 /// <summary>
 /// A pull request that merged: <c>pull_request</c> with action <c>closed</c> and
 /// <c>merged: true</c>. Recorded so a pipeline can say which pull requests landed
-/// on its branch since it last built (#963); nothing is built on it.
+/// on its branch since it last built (#963); nothing is built on it, and the pull
+/// request's own builds still waiting or running are stopped (#1973).
 /// </summary>
 public sealed record GitHubMergedPullRequestJob(
     long InstallationId,
@@ -145,8 +146,9 @@ public sealed record GitHubMergedPullRequestJob(
 /// <summary>
 /// A pull request closed without merging: <c>pull_request</c> with action
 /// <c>closed</c> and <c>merged: false</c>. Nothing landed, so nothing is recorded
-/// about the branch; it is only followed up when the workbench opened it, so the
-/// Repositories list stops showing it as waiting (#1942).
+/// about the branch; its builds still waiting or running are stopped (#1973), and
+/// it is followed up when the workbench opened it, so the Repositories list stops
+/// showing it as waiting (#1942).
 /// </summary>
 public sealed record GitHubClosedPullRequestJob(
     long InstallationId,

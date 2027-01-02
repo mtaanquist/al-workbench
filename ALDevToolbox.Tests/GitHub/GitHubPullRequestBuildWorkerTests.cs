@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using ALDevToolbox.Data;
 using ALDevToolbox.Endpoints;
 using ALDevToolbox.Domain.Entities;
+using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Services;
 using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Services.ObjectExplorer;
@@ -919,6 +920,146 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         (await read.GitHubRepositoryFileChecks.IgnoreQueryFilters().AsNoTracking().SingleAsync(c => c.OrganizationId == otherOrgId))
             .PullRequestNumber.Should().Be(12, "another organisation's row is not this delivery's to change");
     }
+
+    // --- A merged or closed pull request stops its builds (#1973) ------------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_closed_or_merged_pull_request_has_its_waiting_build_cancelled(bool merged)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiChanging("app/src/Vat.Codeunit.al");
+        var worker = NewWorker(api: api);
+        await worker.RunOneAsync(NewJob(), CancellationToken.None);
+        (await AllBuildsAsync()).Should().ContainSingle().Which.Status.Should().Be(ProjectBuildStatus.Queued);
+
+        await worker.RunOneAsync(ClosedJob(7, merged), CancellationToken.None);
+
+        var build = (await AllBuildsAsync()).Should().ContainSingle().Subject;
+        build.Status.Should().Be(ProjectBuildStatus.Failed, "a cancelled build ends the way a superseded one does");
+        build.FailureMessage.Should().Be(merged
+            ? GitHubPullRequestBuildWorker.MergedMessage
+            : GitHubPullRequestBuildWorker.ClosedMessage);
+        build.FinishedAt.Should().NotBeNull();
+        var completion = api.Bodies.Should().ContainSingle(b => b.Call.StartsWith("PATCH") && b.Call.EndsWith("/check-runs/555"),
+            "the check run is not left in progress").Subject;
+        using var json = System.Text.Json.JsonDocument.Parse(completion.Body);
+        json.RootElement.GetProperty("status").GetString().Should().Be("completed");
+        json.RootElement.GetProperty("conclusion").GetString().Should().Be(GitHubCheckConclusion.Cancelled);
+        if (merged)
+        {
+            await using var ctx = _db.NewContext();
+            (await ctx.OeRepositoryMergedPullRequests.IgnoreQueryFilters().AsNoTracking().ToListAsync()) // Test read: the fixture's own rows.
+                .Should().ContainSingle("the merge is still recorded for the branch").Which.Number.Should().Be(7);
+        }
+    }
+
+    [Fact]
+    public async Task A_closed_pull_request_has_its_running_build_stopped()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiChanging("app/src/Vat.Codeunit.al");
+        var queue = new GitHubWebhookQueue();
+        var worker = NewWorker(queue, api: api);
+        var job = NewJob();
+        await worker.RunOneAsync(job, CancellationToken.None);
+        // A build worker took it: the row is building, and its run is registered with
+        // the queue the way ReleaseImportWorker registers it.
+        var releaseId = (await AllBuildsAsync()).Single().ReleaseId!.Value;
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjectBuilds.IgnoreQueryFilters() // Test setup: the fixture's own build.
+                .Where(b => b.ReleaseId == releaseId)
+                .ExecuteUpdateAsync(u => u.SetProperty(b => b.Status, ProjectBuildStatus.Building));
+        }
+        using var running = new CancellationTokenSource();
+        queue.BeginBuild(job.Key, running, releaseId);
+
+        await worker.RunOneAsync(ClosedJob(7, merged: false), CancellationToken.None);
+
+        running.IsCancellationRequested.Should().BeTrue("the run is stopped, which frees its build slot");
+        var build = (await AllBuildsAsync()).Single();
+        build.Status.Should().Be(ProjectBuildStatus.Failed);
+        build.FailureMessage.Should().Be(GitHubPullRequestBuildWorker.ClosedMessage);
+        queue.IsLatest(job.Key, job.HeadSha).Should().BeTrue("the same commit builds again when the pull request is reopened");
+        api.Bodies.Should().ContainSingle(b => b.Call.StartsWith("PATCH") && b.Call.EndsWith("/check-runs/555"))
+            .Which.Body.Should().Contain("\"cancelled\"");
+    }
+
+    [Fact]
+    public async Task A_closed_pull_request_leaves_every_other_build_alone()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        var projectId = await SeedSolutionTrackingTheRepositoryAsync();
+        var otherProjectId = await SeedSolutionTrackingTheRepositoryAsync(
+            "CRONUS Other App", "https://github.com/cronus-dk/other-app.git");
+        var api = ApiChanging("app/src/Vat.Codeunit.al")
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/pulls/8/files", HttpStatusCode.OK,
+                """[{"filename":"app/src/Vat.Codeunit.al","status":"modified"}]""")
+            .On(HttpMethod.Get, "/repos/cronus-dk/customer-app/git/trees/def5678", HttpStatusCode.OK,
+                """{"sha":"def5678","truncated":false,"tree":[{"path":"app","type":"tree","sha":"t1"},{"path":"app/app.json","type":"blob","sha":"b1"}]}""");
+        var queue = new GitHubWebhookQueue();
+        var worker = NewWorker(queue, api: api);
+        // Another pull request on the same repository, building.
+        var other = NewJob() with { PullRequestNumber = 8, HeadSha = "def5678" };
+        await worker.RunOneAsync(other, CancellationToken.None);
+        var otherRelease = (await AllBuildsAsync()).Single().ReleaseId!.Value;
+        using var otherRun = new CancellationTokenSource();
+        queue.BeginBuild(other.Key, otherRun, otherRelease);
+        int pipelineBuildId, sameNumberElsewhereId, finishedId;
+        await using (var ctx = _db.NewContext())
+        {
+            var repositories = await ctx.OeProjectRepositories.IgnoreQueryFilters().AsNoTracking() // Test setup: the fixture's own rows.
+                .ToDictionaryAsync(r => r.ProjectId, r => r.Id);
+            // A pipeline's build of the merge commit, the same number on another
+            // repository, and a build of this pull request that already finished.
+            var pipelineBuild = SeedBuild(projectId, repositories[projectId], ProjectBuildTrigger.Push, null, ProjectBuildStatus.Building);
+            var sameNumberElsewhere = SeedBuild(
+                otherProjectId, repositories[otherProjectId], ProjectBuildTrigger.PullRequest, 7, ProjectBuildStatus.Queued);
+            var finished = SeedBuild(projectId, repositories[projectId], ProjectBuildTrigger.PullRequest, 7, ProjectBuildStatus.Ready);
+            ctx.OeProjectBuilds.AddRange(pipelineBuild, sameNumberElsewhere, finished);
+            await ctx.SaveChangesAsync();
+            (pipelineBuildId, sameNumberElsewhereId, finishedId) = (pipelineBuild.Id, sameNumberElsewhere.Id, finished.Id);
+        }
+
+        await worker.RunOneAsync(ClosedJob(7, merged: true), CancellationToken.None);
+
+        var builds = (await AllBuildsAsync()).ToDictionary(b => b.Id);
+        builds.Values.Single(b => b.PullRequestNumber == 8).Status.Should().Be(ProjectBuildStatus.Queued, "another pull request is not this one");
+        otherRun.IsCancellationRequested.Should().BeFalse();
+        builds[pipelineBuildId].Status.Should().Be(ProjectBuildStatus.Building, "the build of the branch it merged into is what the slot is freed for");
+        builds[sameNumberElsewhereId].Status.Should().Be(ProjectBuildStatus.Queued, "the same number on another repository is another pull request");
+        builds[finishedId].Status.Should().Be(ProjectBuildStatus.Ready, "a finished build keeps its answer");
+        builds[finishedId].FailureMessage.Should().BeNull();
+        api.Calls.Should().NotContain(c => c.StartsWith("PATCH"), "no check run was closed");
+    }
+
+    private static GitHubWebhookJob ClosedJob(int number, bool merged)
+    {
+        var body = System.Text.Encoding.UTF8.GetBytes(GitHubWebhookPayloads.MergedPullRequest(number: number, merged: merged));
+        return merged
+            ? GitHubWebhookEndpoints.TryReadMergedPullRequest(body, "delivery", NullLogger.Instance)!
+            : GitHubWebhookEndpoints.TryReadClosedPullRequest(body, "delivery", NullLogger.Instance)!;
+    }
+
+    private static ALDevToolbox.Domain.Entities.ObjectExplorer.OeProjectBuild SeedBuild(
+        int projectId, int repositoryId, string trigger, int? pullRequestNumber, string status) => new()
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            ProjectId = projectId,
+            Trigger = trigger,
+            PullRequestNumber = pullRequestNumber,
+            HeadSha = "abc1234",
+            HeadRepositoryId = repositoryId,
+            Status = status,
+            StartedAt = DateTime.UtcNow,
+        };
 
     [Fact]
     public async Task A_merged_pull_request_the_workbench_did_not_open_asks_GitHub_nothing()
