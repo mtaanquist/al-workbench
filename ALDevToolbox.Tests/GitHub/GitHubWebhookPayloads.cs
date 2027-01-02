@@ -86,7 +86,8 @@ internal static class GitHubWebhookPayloads
         string mergedAt = "2026-09-24T08:30:00Z",
         string mergeSha = MergeSha,
         long installationId = 42,
-        string cloneUrl = "https://github.com/cronus-dk/customer-app.git") =>
+        string cloneUrl = "https://github.com/cronus-dk/customer-app.git",
+        string? closedAt = null) =>
         JsonSerializer.Serialize(new
         {
             action = "closed",
@@ -100,6 +101,7 @@ internal static class GitHubWebhookPayloads
                 author_association = "MEMBER",
                 merged,
                 merged_at = merged ? mergedAt : null,
+                closed_at = closedAt ?? mergedAt,
                 merge_commit_sha = mergeSha,
                 head = new { @ref = "feature/vat", sha = After, repo = new { full_name = "cronus-dk/customer-app" } },
                 @base = new { @ref = baseBranch, sha = Before },

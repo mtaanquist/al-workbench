@@ -601,7 +601,9 @@ on every pull request, inline in the Files tab.
   `merged: true`: both are parsed, enqueued and answered 202 behind exactly the same
   secret, size and signature checks, and neither builds anything (see **Branch
   watching** below). A tag push is 204. A pull request closed without merging is
-  enqueued too (#1942), and only followed up: see **Workspace files** below.
+  enqueued too (#1942), and only followed up: see **Workspace files** below. Either
+  kind of `closed` also stops the pull request's own builds (#1973): see **A merged or
+  closed pull request stops its builds** below.
 - **The org is resolved from `installation.id` inside the worker**, by the per-org
   ambient loop (no `IgnoreQueryFilters()`). The repository is matched to
   `oe_project_repositories` rows by normalised clone URL under that org's filter; every
@@ -654,8 +656,9 @@ on every pull request, inline in the Files tab.
   annotations in batches of 50 (GitHub's cap per request), and the build page shows the
   count.
 - **Check run lifecycle:** `in_progress` when the build starts, `completed` with
-  `success` / `failure` (any compile error) / `neutral` (build could not run, e.g. no
-  symbols), and a summary naming the apps compiled. `checks: write` is the new App
+  `success` / `failure` (any compile error) / `cancelled` (build could not run, e.g. no
+  symbols; see "A check never passes for code that was not compiled" below), and a
+  summary naming the apps compiled. `checks: write` is the new App
   permission this needs.
 - **No MCP surface.** There is no user.
 
@@ -706,9 +709,25 @@ on every pull request, inline in the Files tab.
   may have moved, and re-running would complete a check run about a commit nobody is
   reviewing. Instead, on its first pass after startup `GitHubWebhookRecoveryScheduler`
   marks every pull-request build left queued or building by the previous process as
-  failed ("The workbench restarted before this build finished") and completes its check
-  run as `neutral` with the same words, so the pull request is not left spinning. The
-  next push is the recovery (#1121).
+  failed ("The workbench restarted before this build finished"), completes its check
+  run as `cancelled`, and queues the pull request to be built again (#1121, #1971). That
+  goes through the reader "Building a pull request again" uses (#1963), once per
+  repository and pull request: the pull request is read from GitHub as it is now, so
+  it is built at its current head under every rule, as a new build with a new check
+  run, and a closed one is not built. One job is queued per interrupted solution, so
+  a solution sharing the repository whose build had finished is not built again; a
+  pull request that already has a build started since the restart is left to that
+  build. A commit gets one automatic retry per solution: the closed build says it was
+  queued again, and a later restart that finds that on a build of the same commit
+  does not queue it a second time, so a build that brings the process down is not
+  started on every start. When it is not queued (that, or closed, the repository no
+  longer on the solution, GitHub unreachable, the queue full) the cancelled check
+  stands and says how to build it again. The build row says the same without the
+  Re-run, which only exists on the check. A delivery for the same pull request still
+  in the webhook queue is not looked for; it and the retry may both start a build of
+  one commit, and the older steps aside. The old run is closed rather than kept `in_progress` because
+  the queue is in memory: if the second attempt is lost too, the pull request is left
+  with a check that does not pass, not one that spins.
 - **The organisation is found by walking, not by querying across tenants.**
   `GitHubPullRequestBuildWorker.ResolveOrganizationAsync` reads `organizations` (no
   tenant filter, so no bypass), then enters an `AmbientOrganizationScope` and a fresh
@@ -748,10 +767,21 @@ on every pull request, inline in the Files tab.
   the schema tests catch exactly that omission.
 - **Three conclusions, and the third is the interesting one.** `success` when the
   build is ready with no error diagnostics; `failure` when the compiler reported an
-  error; `neutral` when the build could not run at all (no symbols for the declared
+  error; `cancelled` when the build could not run at all (no symbols for the declared
   application version, no compiler, the commit gone) - nothing was learned about the
   code, so a red X would be a claim we cannot support, and the summary says what
-  stopped it. Annotations go up in batches of fifty, GitHub's cap, and only the first
+  stopped it and how to build again. It was `neutral` until #1971; see the next point.
+- **A check never passes for code that was not compiled (#1971).** `AL Workbench / Build`
+  is meant to be a required check (#1940), and GitHub lets a required check through on
+  `success`, `neutral` and `skipped`. So `neutral` is kept for the one deliberate
+  answer, "Not built: pull requests into this branch are not built", and everything
+  the workbench gives up on ends as a conclusion that does not pass: `cancelled` when
+  the build was interrupted by a restart, could not be started, could not run, or was
+  stopped to be built again, and `timed_out` when it ran or waited past its time.
+  Neither says the code is wrong. Each summary ends with how to get a build: Re-run on
+  the check, or Build a pull request again on the Repositories list. The `rerequested`
+  handling goes by the check's commit and pull requests and never reads its
+  conclusion, so a Re-run on one of these builds the pull request. Annotations go up in batches of fifty, GitHub's cap, and only the first
   batch carries the conclusion so `completed_at` is stamped once.
 - **Reporting is best-effort throughout.** A check run GitHub refuses (the missing
   `checks: write` grant, most often) is logged and the build carries on with
@@ -864,7 +894,7 @@ and it accepted work it should not have. What changed:
   did not reach, resumed from its cursor; failures it found but did not get to are carried
   to the next sweep by id rather than by reading the window again.
 - **A check run is never left spinning.** The run is opened before the build is queued, so
-  a failure between the two completes it as `neutral` with the reason; and a delivery that
+  a failure between the two completes it as `cancelled` with the reason; and a delivery that
   arrives while a restore is in flight is held and re-queued rather than reaching the
   database (the webhook route stays open through maintenance on purpose, because GitHub
   disables a hook whose deliveries keep failing).
@@ -901,8 +931,9 @@ things now get it going again, all of them through the ordinary pull-request pat
   only: a repository an older solution still shares (#1200) keeps its other builds.
 - **A stuck build is closed.** Every five minutes `GitHubWebhookRecoveryScheduler` fails a
   pull-request build that has been building for more than three hours or waiting for
-  more than twelve, completes its check run as `neutral` saying how to build it again,
-  and stops the run if this process holds it. Three hours is well past a clone and a
+  more than twelve, completes its check run as `timed_out` saying how to build it again,
+  and stops the run if this process holds it. It is not queued again by itself: what
+  hung once is likely to hang again. Three hours is well past a clone and a
   compile at their own time-outs; twelve allows for a long queue of builds on a small
   machine. Neither is a setting.
 
@@ -913,14 +944,45 @@ builds of that pull request still running even though the head has not moved (a 
 delivery for the same head does not): every solution's for a Re-run, the one solution's
 for the Repositories action. The stopped run, and a build of the same commit still
 waiting for a worker when it starts, find a newer build of their commit, are failed as
-stopped to build again and close their own check runs as `neutral`, so nothing spins
-beside the new one.
+stopped to build again and close their own check runs as `cancelled`, so nothing spins
+beside the new one. GitHub reads the newest run of a name on a commit, so the new
+build's run is the one a required check follows.
 
 A build's finish is one conditional write that only moves a queued or building row, so
 when the sweep and the run finish the same build, the first one stands. A run the sweep
 closed (while it waited, or in the index work a stop does not reach) leaves the build and
 its check run as the sweep left them, completes no check and merges nothing, and fails
 its release with the sweep's message.
+
+### A merged or closed pull request stops its builds (#1973)
+
+A pull request merged or closed while its build waits or runs used to keep its place:
+the build compiled a commit nobody would review, ahead of the build of the branch it
+had just merged into. On `pull_request` `closed`, merged or not, the worker now fails
+the queued and building pull-request builds of that pull request on that repository
+(`ProjectBuildImporter.ClosePullRequestBuildsAsync`) with "Stopped because the pull
+request was merged." or "...was closed. Reopen it to build it again.", stops a running
+one through the token a newer commit stops it with, and completes each check run as
+`cancelled`. It is the stuck-build sweep's order, closed first and stopped second, so
+the rules in the paragraph above hold: the stopped run, or a waiting build the moment a
+worker takes it, finds the build closed, leaves the row and the check run alone and
+fails its release with the same message. There is no separate cancelled status: the
+build is `failed` with the reason, as a superseded one is.
+
+Only builds with the pull-request trigger, that number and that repository are
+touched, so a pipeline's build of the merge commit and other pull requests' builds are
+not. The newest-head record is left alone, so a reopened pull request, which arrives as
+an ordinary `reopened` delivery, builds the same commit again. A `closed` delivery can
+arrive late, or be resent by the recovery sweep, after that reopen, so the job carries
+the pull request's `closed_at` (`merged_at` for a merge) and only builds started before
+it are stopped (within the same second counts as before: GitHub's time has whole
+seconds). A close with no time stops nothing. Best-effort like the other follow-ups: if
+it fails, the builds run to their end as before.
+
+A pull-request build's claim (queued to building, in `ProjectBuildService.BuildAsync`)
+is a conditional write like its finish, so a close that lands between a worker taking
+the build and claiming it is not written over: the claim moves no row, the run steps
+aside, and the close stands.
 
 ### Branch watching (#963)
 
@@ -1514,8 +1576,8 @@ dozens of repositories, or pull requests into `test` nobody needs a check on.
   build"): all branches (the default), only the repository's default branch, or a listed
   set of branch names (exact, comma-separated). A pull request into another branch is not
   queued and gets its check completed as `neutral`, "Not built", so a ruleset requiring
-  `AL Workbench / Build` on that branch does not wait forever; neutral because nothing was
-  learned about the code. A delivery that does not name the default branch is built. The
+  `AL Workbench / Build` on that branch does not wait forever; neutral because the
+  organisation chose not to build it, and this is the only answer that uses it (#1971). A delivery that does not name the default branch is built. The
   branch is checked before the file list and read from GitHub as it is now, since a
   delivery that waited or was resent may name a base the pull request has left. A pull
   request moved onto another base branch (`edited` with `changes.base`) is routed again, so

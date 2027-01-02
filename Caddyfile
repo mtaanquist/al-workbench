@@ -6,6 +6,9 @@
 }
 
 {$SITE_ADDRESS} {
+	# The app sends pages uncompressed and leaves that to the proxy: a long list
+	# page is half a megabyte of HTML. See .design/deployment.md, "Compression".
+	encode zstd gzip
 	reverse_proxy aldevtoolbox:8080 {
 		# /readyz is 503 until startup (migrations + seed) finishes, so Caddy
 		# holds traffic off a half-initialised container. See .design/deployment.md.

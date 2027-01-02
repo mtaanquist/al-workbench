@@ -588,9 +588,9 @@ public sealed class ProjectBuildImporter
     /// build is deliberately not resumed across a restart: by the time the process
     /// is back the head may have moved, and re-running would complete a check run
     /// about a commit nobody is looking at any more. After a restart
-    /// <see cref="GitHub.GitHubWebhookRecoveryScheduler"/> fails the build and
-    /// closes its check run, and the next push to the pull request is the recovery
-    /// (#1121).</para>
+    /// <see cref="GitHub.GitHubWebhookRecoveryScheduler"/> fails the build, closes
+    /// its check run as cancelled, and has the pull request read again and built at
+    /// its current head as a new build (#1121, #1971).</para>
     /// </summary>
     public async Task<(int ReleaseId, int BuildId)> StartPullRequestBuildAsync(
         int projectId,
@@ -657,4 +657,59 @@ public sealed class ProjectBuildImporter
             project.Name, repositoryFullName, pullRequestNumber, headSha, releaseId, build.Id);
         return (releaseId, build.Id);
     }
+
+    /// <summary>
+    /// Fails the queued and building builds of pull request <paramref name="pullRequestNumber"/>
+    /// on <paramref name="repositoryIds"/> with <paramref name="message"/>, because the pull
+    /// request was merged or closed and nobody is waiting for them (#1973). Returns the
+    /// builds this call closed, for the caller to stop and to answer on GitHub. Each write
+    /// is conditional, as every finish of a build is, so one that finished meanwhile keeps
+    /// its own answer; the run of a closed build then steps aside and fails its release
+    /// (<see cref="ProjectBuildService.GetPullRequestBuildStandingAsync"/>). Only
+    /// pull-request builds are touched: a pipeline's build of the merge commit is not one.
+    ///
+    /// <para>Only builds started before <paramref name="closedAt"/> are closed. That is
+    /// GitHub's time for the close, and a <c>closed</c> delivery can arrive late or be
+    /// resent after the pull request was reopened: the build the reopen started is not
+    /// the close's to stop. GitHub's time has whole seconds, so a build started within
+    /// the second of the close counts as before it.</para>
+    /// </summary>
+    public async Task<List<ClosedPullRequestBuild>> ClosePullRequestBuildsAsync(
+        IReadOnlyCollection<int> repositoryIds, int pullRequestNumber, DateTime closedAt, string message, CancellationToken ct = default)
+    {
+        if (repositoryIds.Count == 0) return [];
+        var startedBefore = closedAt.AddSeconds(1);
+        var open = await _db.OeProjectBuilds.AsNoTracking()
+            .Where(b => b.Trigger == ProjectBuildTrigger.PullRequest
+                        && b.PullRequestNumber == pullRequestNumber
+                        && b.HeadRepositoryId != null && repositoryIds.Contains(b.HeadRepositoryId.Value)
+                        && b.StartedAt < startedBefore
+                        && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
+            .OrderBy(b => b.Id)
+            .Select(b => new ClosedPullRequestBuild(b.Id, b.ReleaseId, b.CheckRunId))
+            .ToListAsync(ct);
+
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var closed = new List<ClosedPullRequestBuild>(open.Count);
+        foreach (var build in open)
+        {
+            var changed = await _db.OeProjectBuilds
+                .Where(b => b.Id == build.BuildId
+                            && (b.Status == ProjectBuildStatus.Queued || b.Status == ProjectBuildStatus.Building))
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(b => b.Status, ProjectBuildStatus.Failed)
+                    .SetProperty(b => b.FailureMessage, message)
+                    .SetProperty(b => b.FinishedAt, now), ct);
+            if (changed > 0) closed.Add(build);
+        }
+        if (closed.Count > 0)
+        {
+            _logger.LogInformation(
+                "Closed {Count} build(s) of pull request #{PullRequestNumber}: {Reason}", closed.Count, pullRequestNumber, message);
+        }
+        return closed;
+    }
 }
+
+/// <summary>A build <see cref="ProjectBuildImporter.ClosePullRequestBuildsAsync"/> closed: the release whose run to stop, and the check run to answer.</summary>
+public sealed record ClosedPullRequestBuild(int BuildId, int? ReleaseId, long? CheckRunId);

@@ -720,7 +720,12 @@ public static class GitHubWebhookEndpoints
                 return null;
             }
 
-            return new GitHubClosedPullRequestJob(installationId, fullName, cloneUrl, deliveryId, number);
+            DateTime? closedAt = Text(pullRequest, "closed_at") is { } stamp
+                                 && DateTimeOffset.TryParse(stamp, System.Globalization.CultureInfo.InvariantCulture,
+                                     System.Globalization.DateTimeStyles.None, out var parsed)
+                ? parsed.UtcDateTime
+                : null;
+            return new GitHubClosedPullRequestJob(installationId, fullName, cloneUrl, deliveryId, number, closedAt);
         }
         catch (JsonException)
         {

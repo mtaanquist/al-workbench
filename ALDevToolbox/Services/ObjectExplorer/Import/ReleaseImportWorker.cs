@@ -215,7 +215,7 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
     ///
     /// <para>The build's own failures are captured on the build row exactly as a
     /// manual build's are - <see cref="GitHubCheckRunService.CompleteAsync"/> then
-    /// reads that row and says <c>failure</c> or <c>neutral</c> accordingly - so
+    /// reads that row and says <c>failure</c> or <c>cancelled</c> accordingly - so
     /// this method swallows them rather than letting them reach the base class's
     /// last-resort net, which would leave the check run stuck <c>in_progress</c>
     /// forever.</para>
@@ -268,38 +268,40 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 return;
             }
 
-            string? installationToken = null;
-            try
-            {
-                installationToken = await github.GetInstallationTokenAsync(source.InstallationId, buildCt).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is GitHub.GitHubApiException or GitHub.GitHubAppNotConfiguredException or HttpRequestException)
-            {
-                // Without a token nothing can be cloned, and saying so on the build
-                // is more useful than a clone failure per repository.
-                const string Message = "The workbench could not get permission from GitHub to read the repository.";
-                _logger.LogWarning(ex, "Pull-request build for release {ReleaseId}: no installation token.", job.ReleaseId);
-                await importer.MarkFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
-                await buildService.MarkBuildFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
-                // Still complete the run: a check left in_progress forever is worse
-                // than one that says the build could not be started. It will most
-                // likely fail too - the same credential writes both - but the
-                // attempt costs nothing and its refusal is logged, not thrown.
-                await checks.CompleteAsync(
-                    source.InstallationId, source.RepositoryFullName, job.ReleaseId, source.ForkAuthor, ct)
-                    .ConfigureAwait(false);
-                return;
-            }
-
-            var options = new ProjectBuildOptions(
-                RepositoryId: source.RepositoryId,
-                HeadSha: source.HeadSha,
-                InstallationToken: installationToken);
             // False once the build turns out to have been closed elsewhere while it ran
             // (the stuck-build sweep): that answer, and the check run it gave, stand.
             var finished = true;
             try
             {
+                // Inside the try: a stop that lands while the token is fetched is
+                // settled by the same handlers as one that lands mid-build.
+                string? installationToken = null;
+                try
+                {
+                    installationToken = await github.GetInstallationTokenAsync(source.InstallationId, buildCt).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is GitHub.GitHubApiException or GitHub.GitHubAppNotConfiguredException or HttpRequestException)
+                {
+                    // Without a token nothing can be cloned, and saying so on the build
+                    // is more useful than a clone failure per repository.
+                    const string Message = "The workbench could not get permission from GitHub to read the repository.";
+                    _logger.LogWarning(ex, "Pull-request build for release {ReleaseId}: no installation token.", job.ReleaseId);
+                    await importer.MarkFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
+                    await buildService.MarkBuildFailedAsync(job.ReleaseId, Message, ct).ConfigureAwait(false);
+                    // Still complete the run: a check left in_progress forever is worse
+                    // than one that says the build could not be started. It will most
+                    // likely fail too - the same credential writes both - but the
+                    // attempt costs nothing and its refusal is logged, not thrown.
+                    await checks.CompleteAsync(
+                        source.InstallationId, source.RepositoryFullName, job.ReleaseId, source.ForkAuthor, ct)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                var options = new ProjectBuildOptions(
+                    RepositoryId: source.RepositoryId,
+                    HeadSha: source.HeadSha,
+                    InstallationToken: installationToken);
                 var outcome = await buildService.BuildAsync(source.ProjectId, job.ReleaseId, options, buildCt).ConfigureAwait(false);
                 foreach (var upload in outcome.Uploads) openedStreams.Add(upload.AppStream);
                 await buildService.PersistResultsAsync(job.ReleaseId, outcome.Results, ct).ConfigureAwait(false);
@@ -345,6 +347,11 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw; // Shutdown, not a failure — see #483.
+            }
+            catch (ProjectBuildClosedException)
+            {
+                // Closed between this worker taking it and claiming it: settled below.
+                finished = false;
             }
             catch (Exception ex)
             {
@@ -403,7 +410,7 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
     /// should. One that something else already closed (the restart clean-up, or the
     /// sweep that stops builds running far past their time) is left as that left it,
     /// check run included. One a newer build of the same commit replaced is failed as
-    /// replaced and its check run closed as neutral, so it does not spin beside the new
+    /// replaced and its check run closed as cancelled, so it does not spin beside the new
     /// one. <paramref name="whenStopped"/> says the build's run was stopped, in which
     /// case it is ended as replaced even when the newer build has no row yet.
     /// </summary>

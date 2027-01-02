@@ -87,6 +87,29 @@ public sealed class PullRequestBuildStandingTests : IDisposable
         standing.FailureMessage.Should().Be("The build took too long.");
     }
 
+    [Fact]
+    public async Task A_build_closed_before_its_run_claimed_it_is_not_set_building_again()
+    {
+        // Its pull request closed between the worker reading where it stood and
+        // claiming it. A tracked save wrote Building over the close.
+        var projectId = await SeedProjectAsync();
+        var releaseId = await SeedBuildAsync(projectId, Head, ProjectBuildStatus.Queued, checkRunId: 555);
+        await using (var ctx = _db.NewContext())
+        {
+            (await NewService(ctx).MarkBuildFailedAsync(releaseId, "Stopped because the pull request was closed.")).Should().BeTrue();
+        }
+
+        await using (var ctx = _db.NewContext())
+        {
+            var build = () => NewService(ctx).BuildAsync(projectId, releaseId, ct: TestContext.Current.CancellationToken);
+            await build.Should().ThrowAsync<ProjectBuildClosedException>();
+        }
+
+        var standing = await StandingAsync(releaseId);
+        standing!.Closed.Should().BeTrue("the close stands");
+        standing.FailureMessage.Should().Be("Stopped because the pull request was closed.");
+    }
+
     private ProjectBuildService NewService(AppDbContext ctx) => new(
         ctx, _db.OrgContext, new ProjectAccess(ctx, _db.OrgContext),
         null!, null!, null!, null!, null!, null!, null!, TimeProvider.System, NullLogger<ProjectBuildService>.Instance);
