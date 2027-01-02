@@ -22,9 +22,11 @@ The workbench talks to GitHub as a GitHub App that you register once. Every orga
    | Repository: Metadata | Read | Listing repositories (always required) |
    | Repository: Pull requests | Read and write | Opening pull requests |
    | Repository: Checks | Read and write | Posting build results on pull requests |
+   | Repository: Commit statuses | Read | Checking other build results before merging its own pull requests |
+   | Repository: Workflows | Read and write | Updating workflow files in workspace files pull requests |
    | Organization: Members | Read | Knowing who is in the organisation |
 
-5. Under "Subscribe to events", tick **Push** and **Pull request**. Pull requests let the workbench build a branch when one is opened; pushes let a pipeline show when its branch has changes it has not built yet. Leave either unticked and nothing else changes.
+5. Under "Subscribe to events", tick **Push**, **Pull request**, **Check run** and **Check suite**. Pull requests let the workbench build a branch when one is opened; pushes let a pipeline show when its branch has changes it has not built yet; check runs and suites let GitHub's Re-run button build a pull request again. Leave any unticked and only that feature stops.
 6. Create the App, then on its page: note the **App ID** and **Client ID**, generate a **client secret**, and generate a **private key** (GitHub downloads a `.pem` file once).
 7. Back on `/site-admin/settings/github`, fill in the App ID, the App's name from its URL (`github.com/apps/<name>`), the client ID, the client secret, the webhook secret, and paste the private key. Save.
 
@@ -34,7 +36,7 @@ GitHub sends a ping when the webhook is saved; the App's "Advanced" tab shows wh
 
 1. Link your own GitHub account first: Account, then Repository access, then Connect GitHub. The connection step needs it to prove you administer the installation.
 2. Go to Administration, then Repositories. Tick GitHub under "Where your code lives", then press **Connect**. GitHub asks where to install the App; choose your **organisation** (a personal account is refused) and which repositories it may see. All repositories is simplest.
-3. Back on the Repositories tab, "What the workbench may do there" lists the granted permissions. Use **Check the connection** after changing the App's permissions on GitHub.
+3. Back on the Repositories tab, "What the workbench may do there" lists the granted permissions. After changing the App's permissions on GitHub, an owner of the organisation must accept the change on the installation (the organisation's Settings, then GitHub Apps, then the App's "Review request"); then use **Check the connection**.
 4. Optional: **Repository standards** lets you keep files (for example `.github/workflows/build.yml`, `CODEOWNERS`) and branch rules that every repository the workbench creates starts with.
 
 You must be an owner of the GitHub organisation to connect it.

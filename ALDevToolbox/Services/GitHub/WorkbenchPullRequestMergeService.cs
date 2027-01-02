@@ -32,6 +32,7 @@ public enum WorkbenchMergeOutcome
     Conflicts,
     StillWorkingOut,
     OtherChecksNotPassed,
+    MissingPermission,
     Refused,
 }
 
@@ -320,7 +321,20 @@ public sealed class WorkbenchPullRequestMergeService
             {
                 notPassed.Add("the workbench's own build");
             }
-            var combined = await _github.GetCombinedStatusAsync(token, owner, repo, headSha, ct);
+            string? combined;
+            try
+            {
+                combined = await _github.GetCombinedStatusAsync(token, owner, repo, headSha, ct);
+            }
+            catch (GitHubApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                // A commit status the workbench cannot read may be a failing one, so this
+                // is a stop, not a pass. The app needs "Commit statuses: Read", accepted on
+                // the installation; the sweep logs this once rather than warning every run.
+                return Skip(WorkbenchMergeOutcome.MissingPermission, repositoryFullName, number,
+                    "the GitHub App cannot read commit statuses. Give it the Commit statuses: Read permission "
+                    + "and accept the request on the organisation's installation");
+            }
             if (combined is not null && combined != "success") notPassed.Add("commit status");
             if (notPassed.Count > 0)
             {

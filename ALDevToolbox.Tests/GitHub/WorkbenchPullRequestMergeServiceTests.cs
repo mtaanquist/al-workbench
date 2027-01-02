@@ -174,6 +174,28 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_pull_request_whose_commit_statuses_cannot_be_read_stays_open_and_says_why()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+        api.On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/status", HttpStatusCode.Forbidden,
+            """{"message":"Resource not accessible by integration"}""");
+        using var logs = new CapturingLoggerProvider();
+        var scheduler = NewScheduler(api, logs);
+
+        (await scheduler.SweepAsync(default)).Should().Be(0);
+        await scheduler.SweepAsync(default);
+
+        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
+        logs.Messages.Where(m => m.StartsWith("Information: Left the workbench's pull request")).Should().ContainSingle()
+            .Which.Should().Contain("Commit statuses: Read");
+        logs.Messages.Should().NotContain(m => m.StartsWith("Warning:"));
+        await using var ctx = _db.NewContext();
+        (await ctx.GitHubWorkbenchBranchHeads.AnyAsync()).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task A_pull_request_moved_to_another_base_stays_open()
     {
         await ConfigureAsync(workspaceFiles: true);
