@@ -603,6 +603,61 @@ public sealed class PushBuildTests : IDisposable
     }
 
     [Fact]
+    public async Task A_push_after_a_skipped_one_that_is_identical_to_the_last_build_is_not_built()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await GiveTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        var (first, second) = (GitHubWebhookPayloads.Sha(77), GitHubWebhookPayloads.Sha(78));
+        var api = ApiWithExtensionIn("app", first)
+            .On(HttpMethod.Get, $"/repos/cronus-dk/customer-app/git/trees/{second}", System.Net.HttpStatusCode.OK,
+                TreeJson("app", second))
+            .On(HttpMethod.Get, $"/repos/cronus-dk/customer-app/compare/{GitHubWebhookPayloads.After}...{second}",
+                System.Net.HttpStatusCode.OK, """{"status":"identical","ahead_by":0}""");
+        var worker = NewWorker(new ProjectBuildQueue(), api);
+
+        await worker.RunOneAsync(Push(), CancellationToken.None);
+        await worker.RunOneAsync(
+            Push(before: GitHubWebhookPayloads.After, after: first, paths: ["CRONUS.code-workspace"], pushedAt: 1_790_000_060),
+            CancellationToken.None);
+        await worker.RunOneAsync(
+            Push(before: first, after: second, paths: ["CRONUS.code-workspace"], pushedAt: 1_790_000_120),
+            CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.Where(b => b.PipelineId == pipelineId).Select(b => b.HeadSha).ToListAsync())
+            .Should().Equal([GitHubWebhookPayloads.After]);
+    }
+
+    [Fact]
+    public async Task A_push_after_a_skipped_one_that_changes_an_extension_itself_is_built_without_comparing()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await GiveTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        var (first, second) = (GitHubWebhookPayloads.Sha(77), GitHubWebhookPayloads.Sha(78));
+        var api = ApiWithExtensionIn("app", first)
+            .On(HttpMethod.Get, $"/repos/cronus-dk/customer-app/git/trees/{second}", System.Net.HttpStatusCode.OK,
+                TreeJson("app", second));
+        var worker = NewWorker(new ProjectBuildQueue(), api);
+
+        await worker.RunOneAsync(Push(), CancellationToken.None);
+        await worker.RunOneAsync(
+            Push(before: GitHubWebhookPayloads.After, after: first, paths: ["CRONUS.code-workspace"], pushedAt: 1_790_000_060),
+            CancellationToken.None);
+        await worker.RunOneAsync(
+            Push(before: first, after: second, paths: ["app/src/Vat.Codeunit.al"], pushedAt: 1_790_000_120),
+            CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.Where(b => b.PipelineId == pipelineId).OrderBy(b => b.Id).Select(b => b.HeadSha).ToListAsync())
+            .Should().Equal(GitHubWebhookPayloads.After, second);
+        api.Calls.Should().NotContain(c => c.Contains("/compare/"));
+    }
+
+    [Fact]
     public async Task A_push_after_a_skipped_one_is_built_when_GitHub_cannot_compare()
     {
         await ConnectAsync();

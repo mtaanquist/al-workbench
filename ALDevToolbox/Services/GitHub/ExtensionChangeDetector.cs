@@ -113,8 +113,8 @@ public sealed class ExtensionChangeDetector
             // Behind or diverged: the branch no longer holds what was built, so the build
             // says nothing about this commit.
             if (compared.Status != "ahead" || compared.Paths is not { } paths) return true;
-            // Commits that change no file at all leave the same content as the build.
-            if (paths.Count == 0) return false;
+            // An empty list for a branch that moved ahead is as likely GitHub leaving it out as
+            // commits that change nothing; ChangesExtensionsAsync builds on it.
             return await ChangesExtensionsAsync(token, owner, repo, headSha, paths, ct);
         }
         catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException)

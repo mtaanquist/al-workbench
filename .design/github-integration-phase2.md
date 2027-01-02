@@ -1477,7 +1477,10 @@ dozens of repositories, or pull requests into `test` nobody needs a check on.
   it: GitHub's comparison from that build's commit to the pushed one decides, under the
   same rule, with one call per distinct commit. A comparison that is not `ahead` or
   `identical` (the branch was rewritten), lists 300 files or more, or fails builds. No
-  such build at all builds, as before.
+  such build at all builds, as before, and a push whose own files change an extension
+  builds without comparing. As with the commit the push started from, a build still
+  queued counts; if it later fails, the pushes skipped on its strength wait for the next
+  push or a manual Build.
 - **Which pull requests are built** (`organization_settings.pull_request_build_branches`,
   `pull_request_build_branch_list`, Administration -> Repositories, "Which pull requests to
   build"): all branches (the default), only the repository's default branch, or a listed

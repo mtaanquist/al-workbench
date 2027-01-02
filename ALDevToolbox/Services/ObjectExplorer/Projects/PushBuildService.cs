@@ -123,20 +123,34 @@ public sealed class PushBuildService
             .ToListAsync(ct);
 
         var due = pipelines.Where(p => !p.AlreadyBuilt).ToList();
-        var unchanged = due.Any(p => p.BeforeBuilt)
-                        && (push.DocumentationOnly || (changesExtensions is not null && !await changesExtensions(ct)));
+
+        // Whether the push's own files change an extension: false for documentation alone,
+        // null when there is no one to ask. Asked of GitHub at most once.
+        bool? ownAnswer = null;
+        async Task<bool?> PushChangesExtensionsAsync()
+        {
+            if (push.DocumentationOnly) return false;
+            if (changesExtensions is null) return null;
+            return ownAnswer ??= await changesExtensions(ct);
+        }
+
+        var unchanged = due.Any(p => p.BeforeBuilt) && await PushChangesExtensionsAsync() == false;
         var skipped = due.Where(p => unchanged && p.BeforeBuilt).Select(p => p.Id).ToHashSet();
 
         // The rest started from a commit no build of theirs covers. Their newest build that
         // did not fail may still cover everything since: a run of merges that each changed
         // no extension must not build the second one just because the first was skipped.
-        var uncovered = due.Where(p => !p.BeforeBuilt).Select(p => p.Id).ToList();
-        if (uncovered.Count > 0 && changesExtensionsSince is not null)
+        // A push whose own files change an extension builds whatever came before it.
+        var uncovered = due.Where(p => !p.BeforeBuilt)
+            .ToDictionary(p => p.Id, p => repositoryByProject[p.ProjectId]);
+        var lastBuilt = uncovered.Count > 0 && changesExtensionsSince is not null
+            ? await LastBuiltCommitsAsync(uncovered, ct)
+            : [];
+        if (lastBuilt.Count > 0 && await PushChangesExtensionsAsync() != true)
         {
-            var lastBuilt = await LastBuiltCommitsAsync(uncovered, repositoryIds, ct);
             foreach (var group in lastBuilt.GroupBy(b => b.Value, StringComparer.Ordinal))
             {
-                if (group.Key == push.HeadSha || !await changesExtensionsSince(group.Key, ct))
+                if (group.Key == push.HeadSha || !await changesExtensionsSince!(group.Key, ct))
                 {
                     skipped.UnionWith(group.Select(b => b.Key));
                 }
@@ -152,16 +166,16 @@ public sealed class PushBuildService
     }
 
     /// <summary>
-    /// For each of <paramref name="pipelineIds"/>, the commit of the pushed repository its
+    /// For each pipeline in <paramref name="repositoryByPipeline"/>, the commit of its pushed repository its
     /// newest build against the current BC version that did not fail was (or will be)
     /// built from. A pipeline with no such build, or whose newest one has not recorded a
     /// commit of this repository yet, is left out, and so is always built.
     /// </summary>
     private async Task<Dictionary<int, string>> LastBuiltCommitsAsync(
-        List<int> pipelineIds, List<int> repositoryIds, CancellationToken ct)
+        Dictionary<int, int> repositoryByPipeline, CancellationToken ct)
     {
         var found = new Dictionary<int, string>();
-        foreach (var pipelineId in pipelineIds)
+        foreach (var (pipelineId, repositoryId) in repositoryByPipeline)
         {
             var newest = await _db.OeProjectBuilds.AsNoTracking()
                 .Where(b => b.PipelineId == pipelineId
@@ -171,9 +185,9 @@ public sealed class PushBuildService
                 .Select(b => new
                 {
                     b.HeadSha,
-                    OnRepository = b.HeadRepositoryId != null && repositoryIds.Contains(b.HeadRepositoryId.Value),
+                    OnRepository = b.HeadRepositoryId == repositoryId,
                     Pinned = b.RepoCommits
-                        .Where(c => c.ProjectRepositoryId != null && repositoryIds.Contains(c.ProjectRepositoryId.Value))
+                        .Where(c => c.ProjectRepositoryId == repositoryId)
                         .Select(c => c.CommitHash)
                         .FirstOrDefault(),
                 })
