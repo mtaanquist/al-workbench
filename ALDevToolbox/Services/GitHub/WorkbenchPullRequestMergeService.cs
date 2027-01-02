@@ -77,6 +77,13 @@ public sealed class WorkbenchPullRequestMergeService
     /// <summary>Whether the current attempt logs a pull request left open at Debug. See <see cref="TryMergeAsync"/>.</summary>
     private bool _quiet;
 
+    /// <summary>
+    /// Why the last <see cref="TryMergeAsync"/> left its pull request open, in words, or null
+    /// when it merged or had nothing to say. <see cref="WorkbenchPullRequestMergeScheduler"/>
+    /// logs it whenever it changes, since the sweep's own attempts log at Debug.
+    /// </summary>
+    public string? LastSkipReason { get; private set; }
+
     public WorkbenchPullRequestMergeService(
         AppDbContext db,
         IOrganizationContext orgContext,
@@ -221,6 +228,7 @@ public sealed class WorkbenchPullRequestMergeService
         bool fromSweep = false)
     {
         _quiet = fromSweep;
+        LastSkipReason = null;
         var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2) return WorkbenchMergeOutcome.NotWorkbenchPullRequest;
         var (owner, repo) = (parts[0], parts[1]);
@@ -243,7 +251,13 @@ public sealed class WorkbenchPullRequestMergeService
                 return WorkbenchMergeOutcome.NotWorkbenchPullRequest;
             }
             var allowed = kind == WorkbenchPullRequestKind.VersionUpdate ? settings.VersionUpdates : settings.WorkspaceFiles;
-            if (!allowed) return WorkbenchMergeOutcome.TurnedOff;
+            if (!allowed)
+            {
+                return Skip(WorkbenchMergeOutcome.TurnedOff, repositoryFullName, number,
+                    kind == WorkbenchPullRequestKind.VersionUpdate
+                        ? "merging version update pull requests is turned off"
+                        : "merging workspace files pull requests is turned off");
+            }
 
             // Only commits the workbench pushed itself: anyone who can push to the branch
             // could otherwise get their own commits merged past the repository's reviews,
@@ -362,6 +376,7 @@ public sealed class WorkbenchPullRequestMergeService
 
     private WorkbenchMergeOutcome Skip(WorkbenchMergeOutcome outcome, string repository, int number, string reason)
     {
+        LastSkipReason = reason;
         _logger.Log(_quiet ? LogLevel.Debug : LogLevel.Information,
             "Left the workbench's pull request #{PullRequestNumber} on {Repository} open: {Reason}.", number, repository, reason);
         return outcome;
