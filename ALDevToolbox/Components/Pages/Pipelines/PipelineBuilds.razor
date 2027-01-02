@@ -224,7 +224,7 @@
                 @if (_canManage)
                 {
                     <button type="button" class="btn btn--sm" @onclick="() => TakeOverAsync(PipelineAutomation.BuildOnPush)" disabled="@_takingOver"
-                            title="From now on, builds on push use your repository access.">
+                            title="From now on, builds on push keep running for as long as you can reach the repositories.">
                         <span>@(_takingOver ? "Saving..." : "Resume with my access")</span>
                     </button>
                 }

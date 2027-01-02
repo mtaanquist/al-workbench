@@ -20,9 +20,10 @@ namespace ALDevToolbox.Services.GitHub;
 /// <see cref="ObjectExplorer.Projects.PreviewCheckScheduler"/>: the organisations table
 /// carries no tenant filter, so enumerating it needs no bypass, and the per-org work
 /// (reading its time included) runs inside that org's <see cref="AmbientOrganizationScope"/>.
-/// The pull requests of each solution are opened as the person who turned the setting
-/// on, in a scope of their own; when that person is gone, the solution shows why
-/// instead. Opt out with <c>DISABLE_DEPENDENCY_DRIFT_SCHEDULER=1</c>. See
+/// The pull requests of each solution are opened on the standing of the person who
+/// turned the setting on, in a scope of their own, with the GitHub App as the credential
+/// once GitHub has said that person can still write to the repository (#1990); when
+/// that person is gone, the solution shows why instead. Opt out with <c>DISABLE_DEPENDENCY_DRIFT_SCHEDULER=1</c>. See
 /// <c>.design/github-integration-phase2.md</c>.
 /// </para>
 /// </summary>
@@ -233,14 +234,13 @@ public sealed class DependencyDriftScheduler : PolledScheduler
             solutions.Count, orgId);
 
         var opened = 0;
-        // People GitHub is rate limiting tonight: every write on their account is refused
-        // until it cools down, so their other solutions wait for the next night.
-        var rateLimited = new HashSet<int>();
-        // Each person's write pace, carried from one of their solutions to the next so
-        // the spacing between writes on their account holds across the whole pass.
-        var paces = new Dictionary<int, GitHubWritePace>();
-        GitHubWritePace PaceFor(int userId) =>
-            paces.TryGetValue(userId, out var pace) ? pace : paces[userId] = new GitHubWritePace();
+        // The writes go out as the organisation's installation of the GitHub App, so a
+        // rate limit is the organisation's: every further write is refused until it cools
+        // down, and the rest of its solutions wait for the next night.
+        var rateLimited = false;
+        // One write pace for the installation, carried from one solution to the next so
+        // the spacing between writes holds across the whole pass.
+        var pace = new GitHubWritePace();
         foreach (var solution in solutions)
         {
             string? blocked;
@@ -248,24 +248,34 @@ public sealed class DependencyDriftScheduler : PolledScheduler
             {
                 blocked = DependencyDriftService.AutomaticNoOwnerMessage;
             }
-            else if (rateLimited.Contains(userId))
+            else if (rateLimited)
             {
                 _logger.LogInformation(
-                    "Automatic update pull requests for solution {ProjectId} wait for the next night: GitHub is rate limiting user {UserId}.",
-                    solution.Id, userId);
+                    "Automatic pull requests for solution {ProjectId} wait for the next night: GitHub is rate limiting organisation {OrgId}.",
+                    solution.Id, orgId);
                 continue;
             }
             else
             {
                 // An unexpected failure is the log's to explain, not the solution's;
                 // whatever it said before stays until a run says otherwise.
-                if (await OpenAsAsync(orgId, isSystem, userId, solution.Id, PaceFor(userId), ct).ConfigureAwait(false) is not { } result) continue;
+                if (await OpenAsAsync(orgId, isSystem, userId, solution.Id, pace, ct).ConfigureAwait(false) is not { } result) continue;
                 opened += result.Opened;
                 if (result.RateLimited)
                 {
                     // Not something the solution has to fix, so it is not shown there;
                     // nor does a run cut short prove earlier trouble has gone.
-                    rateLimited.Add(userId);
+                    rateLimited = true;
+                    continue;
+                }
+                if (result.Unanswered)
+                {
+                    // GitHub could not be asked whether the person still has access. That
+                    // is neither a yes nor a no, so nothing was written and the solution
+                    // keeps saying what it said; the next night asks again.
+                    _logger.LogInformation(
+                        "Automatic pull requests for solution {ProjectId} were skipped tonight: GitHub did not say whether user {UserId} still has access.",
+                        solution.Id, userId);
                     continue;
                 }
                 blocked = result.Blocked;
@@ -321,7 +331,7 @@ public sealed class DependencyDriftScheduler : PolledScheduler
     }
 
     /// <summary>
-    /// Opens one solution's pull requests in a scope of its own, signed in as
+    /// Opens one solution's pull requests in a scope of its own, on the standing of
     /// <paramref name="userId"/>. Null when it failed unexpectedly.
     /// </summary>
     private async Task<AutomaticUpdatePullRequests?> OpenAsAsync(
@@ -332,17 +342,17 @@ public sealed class DependencyDriftScheduler : PolledScheduler
         await using var scope = _services.CreateAsyncScope();
         try
         {
-            // Both kinds in one scope, so they share the person's pace. Each does nothing
-            // when its own setting is off.
+            // Both kinds in one scope, so they share the pace. Each does nothing when its
+            // own setting is off.
             var updates = await scope.ServiceProvider.GetRequiredService<DependencyDriftService>()
                 .OpenAutomaticPullRequestsAsync(projectId, pace, ct).ConfigureAwait(false);
             var result = updates;
-            if (!updates.RateLimited)
+            if (!updates.RateLimited && !updates.Unanswered)
             {
                 var files = await scope.ServiceProvider.GetRequiredService<RepositoryFilesService>()
                     .OpenAutomaticPullRequestsAsync(projectId, pace, ct).ConfigureAwait(false);
                 result = new AutomaticUpdatePullRequests(
-                    updates.Opened + files.Opened, updates.Blocked ?? files.Blocked, files.RateLimited);
+                    updates.Opened + files.Opened, updates.Blocked ?? files.Blocked, files.RateLimited, files.Unanswered);
             }
             if (result.Blocked is { } reason)
             {

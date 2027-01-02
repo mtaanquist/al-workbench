@@ -4,6 +4,7 @@ using ALDevToolbox.Data;
 using ALDevToolbox.Domain.Entities;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.Account;
+using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
 using ALDevToolbox.Services.Operations;
 using ALDevToolbox.Tests.GitHub;
@@ -143,6 +144,129 @@ public sealed class CloneCredentialResolverTests : IDisposable
         var credentials = await NewResolver(ctx).ResolveAsync(RepositoryProvider.GitHub);
 
         credentials.Should().BeEmpty("a clone with no user has no personal credential, whatever is stored");
+    }
+
+    // --- A build the pipeline starts on its own (#1990) -----------------------
+
+    private const string TrackedUrl = "https://github.com/cronus-dk/customer-app.git";
+
+    private async Task ConnectOrganisationAsync()
+    {
+        await using var ctx = _db.NewContext();
+        ctx.OrganizationSettings.Add(new OrganizationSettings
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            GitHubInstallationId = 42,
+            GitHubOrgLogin = "cronus-dk",
+            GitHubConnectedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync();
+    }
+
+    private static FakeGitHubApi InstallationApi() =>
+        new FakeGitHubApi().On(HttpMethod.Post, "/app/installations/42/access_tokens",
+            HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson());
+
+    [Theory]
+    [InlineData("read")]
+    [InlineData("write")]
+    [InlineData("admin")]
+    public async Task An_automatic_build_clones_with_the_GitHub_App_when_the_person_can_read_the_repository(string permission)
+    {
+        await ConnectOrganisationAsync();
+        await LinkGitHubAsync();
+        await StoreTokenAsync(RepositoryProvider.GitHub, GitHubPat);
+        var api = InstallationApi().LinkedAccountCan(permission, "cronus-dk/customer-app");
+        await using var ctx = _db.NewContext();
+
+        var clone = await NewResolver(ctx, api).ResolveForAutomationAsync(RepositoryProvider.GitHub, TrackedUrl);
+
+        clone.Refusal.Should().BeNull();
+        var credential = clone.Credentials.Should().ContainSingle("the person's own credentials are not tried as well").Subject;
+        credential.Secret.Should().Be("ghs_installation");
+        credential.Source.Should().Be("the AL Workbench GitHub App", "that is what the build log says it cloned with");
+    }
+
+    [Fact]
+    public async Task An_automatic_build_leaves_out_a_repository_the_person_can_no_longer_open()
+    {
+        await ConnectOrganisationAsync();
+        await LinkGitHubAsync();
+        await StoreTokenAsync(RepositoryProvider.GitHub, GitHubPat);
+        var api = InstallationApi().LinkedAccountCan("none", "cronus-dk/customer-app");
+        await using var ctx = _db.NewContext();
+
+        var clone = await NewResolver(ctx, api).ResolveForAutomationAsync(RepositoryProvider.GitHub, TrackedUrl);
+
+        clone.Credentials.Should().BeEmpty("GitHub's no about the person is not worked round with their other credentials");
+        clone.Checked.Should().Be(GitHubLinkedPermission.None);
+        clone.Refusal.Should().Be(CloneCredentialResolver.NoAccessRefusal);
+    }
+
+    [Fact]
+    public async Task An_automatic_build_leaves_out_a_repository_when_GitHub_cannot_be_asked_about_the_person()
+    {
+        await ConnectOrganisationAsync();
+        await LinkGitHubAsync();
+        await StoreTokenAsync(RepositoryProvider.GitHub, GitHubPat);
+        var api = InstallationApi().On(HttpMethod.Get, "/user/4711", FakeGitHubApi.Unreachable);
+        await using var ctx = _db.NewContext();
+
+        var clone = await NewResolver(ctx, api).ResolveForAutomationAsync(RepositoryProvider.GitHub, TrackedUrl);
+
+        clone.Credentials.Should().BeEmpty();
+        clone.Checked.Should().Be(GitHubLinkedPermission.Unknown);
+        clone.Refusal.Should().Be(CloneCredentialResolver.UnansweredRefusal);
+    }
+
+    [Fact]
+    public async Task An_automatic_build_of_a_repository_outside_the_installation_clones_as_the_person()
+    {
+        await ConnectOrganisationAsync();
+        await LinkGitHubAsync();
+        await StoreTokenAsync(RepositoryProvider.GitHub, GitHubPat);
+        var api = InstallationApi();
+        await using var ctx = _db.NewContext();
+
+        var clone = await NewResolver(ctx, api)
+            .ResolveForAutomationAsync(RepositoryProvider.GitHub, "https://github.com/customer-org/their-app");
+
+        clone.Checked.Should().BeNull();
+        clone.Credentials.Select(c => c.Secret).Should().Equal(LinkedToken, GitHubPat);
+        api.Calls.Should().BeEmpty("the installation is not asked about a repository it does not cover");
+    }
+
+    [Fact]
+    public async Task An_automatic_build_for_someone_who_never_connected_GitHub_keeps_using_their_build_token()
+    {
+        await _db.NewSystemSettingsService(_db.NewContext()).SaveGitHubAppAsync(new GitHubAppInput(
+            AppId: "123456", AppSlug: "al-workbench", ClientId: "Iv1.cronus",
+            ClientSecret: "s3cr3t", ClearClientSecret: false,
+            PrivateKeyPem: TestKeys.GitHubAppPem, ClearPrivateKey: false));
+        await ConnectOrganisationAsync();
+        await StoreTokenAsync(RepositoryProvider.GitHub, GitHubPat);
+        await using var ctx = _db.NewContext();
+
+        var clone = await NewResolver(ctx, InstallationApi()).ResolveForAutomationAsync(RepositoryProvider.GitHub, TrackedUrl);
+
+        clone.Checked.Should().BeNull();
+        clone.Credentials.Should().ContainSingle().Which.Secret.Should().Be(GitHubPat);
+    }
+
+    [Fact]
+    public async Task An_automatic_build_of_an_azure_devops_repository_uses_the_stored_token()
+    {
+        await ConnectOrganisationAsync();
+        await LinkGitHubAsync();
+        await StoreTokenAsync(RepositoryProvider.AzureDevOps, AzurePat);
+        await using var ctx = _db.NewContext();
+
+        var clone = await NewResolver(ctx, InstallationApi())
+            .ResolveForAutomationAsync(RepositoryProvider.AzureDevOps, "https://dev.azure.com/cronus/_git/customer-app");
+
+        clone.Checked.Should().BeNull();
+        clone.Credentials.Should().ContainSingle().Which.Secret.Should().Be(AzurePat);
     }
 
     // --- helpers ------------------------------------------------------------

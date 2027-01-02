@@ -197,6 +197,7 @@ public sealed class GitHubReleaseService
                 PipelineDisabled = b.Pipeline.DisabledAt != null,
                 b.BcTarget,
                 b.StartedByUserId,
+                b.Trigger,
             })
             .FirstOrDefaultAsync(ct);
 
@@ -226,7 +227,8 @@ public sealed class GitHubReleaseService
             // one repository would race between finding the release and creating it.
             using (await PublishGate.EnterAsync(build.RepositoryId.Value, ct))
             {
-                result = await TryPublishAsync(projectBuildId, build.RepositoryId.Value, build.RepositoryProvider, build.RepositoryUrl, build.StartedByUserId, ct);
+                result = await TryPublishAsync(projectBuildId, build.RepositoryId.Value, build.RepositoryProvider, build.RepositoryUrl, build.StartedByUserId,
+                    automated: build.Trigger == ProjectBuildTrigger.Push, ct);
             }
         }
         catch (GitHubApiException ex)
@@ -264,7 +266,7 @@ public sealed class GitHubReleaseService
     internal static readonly ALDevToolbox.Services.Workers.KeyedGate<int> PublishGate = new();
 
     private async Task<GitHubReleasePublishResult> TryPublishAsync(
-        int projectBuildId, int repositoryId, RepositoryProvider? provider, string repositoryUrl, int? startedByUserId,
+        int projectBuildId, int repositoryId, RepositoryProvider? provider, string repositoryUrl, int? startedByUserId, bool automated,
         CancellationToken ct)
     {
         if (provider != RepositoryProvider.GitHub || !TryParseRepository(repositoryUrl, out var owner, out var name))
@@ -309,7 +311,19 @@ public sealed class GitHubReleaseService
         {
             return NotPublished("Nobody is recorded as starting this build, so it was not published to GitHub.");
         }
-        var canPush = await _githubAccess.TryCanPushRepoAsync(builderId, $"{owner}/{name}", ct);
+        // A build a push started runs on its authoriser's standing rather than their
+        // sign-in (#1990): GitHub is asked, as the App, what their linked account may do
+        // here, so an expired personal authorisation does not hold a release back.
+        bool? canPush;
+        if (automated)
+        {
+            var linked = await _githubAccess.TryGetLinkedPermissionAsync(builderId, $"{owner}/{name}", ct);
+            canPush = linked.Permission == GitHubLinkedPermission.Unknown ? null : linked.CanWrite;
+        }
+        else
+        {
+            canPush = await _githubAccess.TryCanPushRepoAsync(builderId, $"{owner}/{name}", ct);
+        }
         if (canPush is null)
         {
             return NotPublished(

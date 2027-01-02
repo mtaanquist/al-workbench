@@ -490,6 +490,102 @@ public sealed class PreviewCheckTests : IDisposable
         (await NewScheduler().SweepAsync(CancellationToken.None)).Should().Be(0);
     }
 
+    // --- The GitHub App builds, on the standing of the person who turned the check on (#1990) ---
+
+    /// <summary>
+    /// The organisation connected to the GitHub organisation the seeded repository is
+    /// in, and <paramref name="userId"/>'s GitHub account (id 4711, cronus-dev) linked.
+    /// </summary>
+    private async Task ConnectAndLinkAsync(int userId)
+    {
+        await _db.NewSystemSettingsService(_db.NewContext()).SaveGitHubAppAsync(new ALDevToolbox.Services.Operations.GitHubAppInput(
+            AppId: "123456", AppSlug: "al-workbench", ClientId: "Iv1.cronus",
+            ClientSecret: "s3cr3t", ClearClientSecret: false,
+            PrivateKeyPem: TestKeys.GitHubAppPem, ClearPrivateKey: false));
+        await using var ctx = _db.NewContext();
+        ctx.OrganizationSettings.Add(new OrganizationSettings
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            GitHubInstallationId = 42,
+            GitHubOrgLogin = "cronus",
+            GitHubConnectedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync();
+        var previous = _db.OrgContext.CurrentUserId;
+        _db.OrgContext.CurrentUserId = userId;
+        try
+        {
+            var oauth = new ALDevToolbox.Tests.GitHub.FakeGitHubApi()
+                .On(HttpMethod.Post, "login/oauth/access_token", HttpStatusCode.OK, ALDevToolbox.Tests.GitHub.FakeGitHubApi.TokenJson())
+                .On(HttpMethod.Get, "/user", HttpStatusCode.OK, ALDevToolbox.Tests.GitHub.FakeGitHubApi.UserJson());
+            await _db.NewGitHubAccessService(ctx, _db.NewGitHubAppClient(ctx, oauth)).LinkAsync("the-code");
+        }
+        finally
+        {
+            _db.OrgContext.CurrentUserId = previous;
+        }
+    }
+
+    private static ALDevToolbox.Tests.GitHub.FakeGitHubApi InstallationApi() =>
+        new ALDevToolbox.Tests.GitHub.FakeGitHubApi().On(HttpMethod.Post, "/app/installations/42/access_tokens",
+            HttpStatusCode.Created, ALDevToolbox.Tests.GitHub.FakeGitHubApi.InstallationTokenJson());
+
+    [Fact]
+    public async Task The_sweep_starts_the_checks_when_GitHub_says_the_person_can_still_read_the_repository()
+    {
+        var owner = await SeedUserAsync();
+        var (_, pipelineId) = await SeedPipelineAsync(owner, projectOwner: owner);
+        await ConnectAndLinkAsync(owner);
+        var api = InstallationApi().LinkedAccountCan("read", "cronus/core");
+
+        (await NewScheduler(api).SweepAsync(CancellationToken.None)).Should().Be(2);
+
+        api.Credentials.Where(c => c.Call.Contains("/collaborators/")).Should().NotBeEmpty()
+            .And.OnlyContain(c => c.Token == "ghs_installation");
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.Where(b => b.PipelineId == pipelineId).ToListAsync())
+            .Should().OnlyContain(b => b.StartedByUserId == owner);
+    }
+
+    [Fact]
+    public async Task The_sweep_pauses_a_check_when_GitHub_says_the_person_can_no_longer_open_the_repository()
+    {
+        var owner = await SeedUserAsync();
+        var (_, pipelineId) = await SeedPipelineAsync(owner, projectOwner: owner);
+        await ConnectAndLinkAsync(owner);
+        var api = InstallationApi().LinkedAccountCan("none", "cronus/core");
+
+        (await NewScheduler(api).SweepAsync(CancellationToken.None)).Should().Be(0);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.AnyAsync(b => b.PipelineId == pipelineId)).Should().BeFalse();
+        (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).PreviewCheckBlocked
+            .Should().Be(AutomatedBuilds.NoGitHubAccessMessage);
+    }
+
+    [Fact]
+    public async Task The_sweep_skips_a_check_for_the_night_when_GitHub_cannot_be_asked_about_the_person()
+    {
+        var owner = await SeedUserAsync();
+        var (_, pipelineId) = await SeedPipelineAsync(owner, projectOwner: owner);
+        await ConnectAndLinkAsync(owner);
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OePipelines.Where(p => p.Id == pipelineId)
+                .ExecuteUpdateAsync(u => u.SetProperty(p => p.PreviewCheckBlocked, "an old reason."));
+        }
+        var api = InstallationApi().On(HttpMethod.Get, "/user/4711", ALDevToolbox.Tests.GitHub.FakeGitHubApi.Unreachable);
+
+        (await NewScheduler(api).SweepAsync(CancellationToken.None)).Should().Be(0);
+
+        api.Calls.Count(c => c.EndsWith("/user/4711")).Should().Be(1, "the second target is not tried once GitHub gave no answer");
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.AnyAsync(b => b.PipelineId == pipelineId)).Should().BeFalse();
+        (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).PreviewCheckBlocked
+            .Should().Be("an old reason.", "no answer neither pauses nor lifts a pause");
+    }
+
     [Fact]
     public async Task The_sweep_pauses_a_check_whose_owner_can_no_longer_manage_the_solution()
     {
@@ -555,7 +651,7 @@ public sealed class PreviewCheckTests : IDisposable
     }
 
     /// <summary>The scheduler over a service provider shaped like the app's, with no request behind it.</summary>
-    private PreviewCheckScheduler NewScheduler()
+    private PreviewCheckScheduler NewScheduler(ALDevToolbox.Tests.GitHub.FakeGitHubApi? api = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IOrganizationContext>(new AmbientOnlyOrganizationContext());
@@ -579,8 +675,16 @@ public sealed class PreviewCheckTests : IDisposable
             new ALDevToolbox.Services.ObjectExplorer.ProjectAccess(sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<IOrganizationContext>()),
             NullLogger<ReleaseManagementService>.Instance));
         services.AddScoped<ProjectBuildImporter>();
-        // The importer's credential check, which a preview check never consults.
-        services.AddScoped<CloneCredentialResolver>(_ => null!);
+        // The importer asks whether the person who turned the check on can still read
+        // each repository the GitHub App covers (#1990).
+        services.AddScoped(sp => _db.NewGitHubAppClient(
+            sp.GetRequiredService<AppDbContext>(), api ?? new ALDevToolbox.Tests.GitHub.FakeGitHubApi()));
+        services.AddScoped(sp => _db.NewGitHubAccessService(
+            sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<ALDevToolbox.Services.GitHub.GitHubAppClient>()));
+        services.AddScoped(sp => new ALDevToolbox.Services.Account.UserRepositoryTokenService(
+            sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<IOrganizationContext>(),
+            NullLogger<ALDevToolbox.Services.Account.UserRepositoryTokenService>.Instance, _db.DataProtectionProvider));
+        services.AddScoped<CloneCredentialResolver>();
 
         return new PreviewCheckScheduler(
             services.BuildServiceProvider(),

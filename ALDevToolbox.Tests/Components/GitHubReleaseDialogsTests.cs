@@ -163,7 +163,7 @@ public sealed class GitHubReleaseDialogsTests : IAsyncDisposable
         box.HasAttribute("checked").Should().BeFalse("a new pipeline only builds what the extensions declare");
         box.Closest("label")!.TextContent.Trim().Should().Be("Check against upcoming Business Central versions every night");
         var caption = box.Closest(".field")!.QuerySelector(".field__hint")!.TextContent.Trim();
-        caption.Should().Be("Builds against Microsoft's previews of the next minor and next major Business Central versions, to catch breaking changes before they reach your customers. These preview builds can't be deployed; their results show beside the pipeline in the pipelines list.");
+        caption.Should().Be("Builds against Microsoft's previews of the next minor and next major Business Central versions, to catch breaking changes before they reach your customers. These preview builds can't be deployed; their results show beside the pipeline in the pipelines list. Runs with the AL Workbench GitHub App. It keeps running for as long as whoever last saved this pipeline can reach the repository on GitHub.");
         // The caption says what the person needs, not how the tool does it.
         caption.Should().NotContainAny("insider", "artifact", "compiler", "scheduler");
     }

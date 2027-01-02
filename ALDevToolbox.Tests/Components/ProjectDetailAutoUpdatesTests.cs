@@ -100,7 +100,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
 
         cut.Markup.Should().Contain(Heading);
         cut.Find("#pd-auto-update-prs").HasAttribute("disabled").Should().BeFalse();
-        cut.Markup.Should().Contain("Pull requests will be opened with your GitHub account.");
+        cut.Markup.Should().Contain("Runs with the AL Workbench GitHub App. It keeps running for as long as you can reach the repository on GitHub.");
     }
 
     [Theory]
@@ -124,7 +124,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
     [Fact]
     public void Someone_who_cannot_manage_the_solution_sees_it_read_only()
     {
-        var cut = Render(Saved(on: true, blocked: "the person they are opened as no longer has an active account."),
+        var cut = Render(Saved(on: true, blocked: "the person who turned this on no longer has an active account."),
             editOn: true, canManage: false);
 
         cut.Find("#pd-auto-update-prs").HasAttribute("disabled").Should().BeTrue();
@@ -136,11 +136,11 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
     public void A_stopped_run_says_why_and_resuming_takes_it_over()
     {
         var resumed = 0;
-        var cut = Render(Saved(on: true, blocked: "the person they are opened as no longer has an active account."),
+        var cut = Render(Saved(on: true, blocked: "the person who turned this on no longer has an active account."),
             editOn: true, onResume: () => resumed++);
 
-        cut.Markup.Should().Contain("Pull requests have stopped: the person they are opened as no longer has an active account.");
-        cut.FindAll("button").Single(b => b.TextContent.Contains("Resume with my GitHub account")).Click();
+        cut.Markup.Should().Contain("Pull requests have stopped: the person who turned this on no longer has an active account.");
+        cut.FindAll("button").Single(b => b.TextContent.Contains("Resume with my access")).Click();
 
         resumed.Should().Be(1);
     }
@@ -151,7 +151,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
         var cut = Render(Saved(on: true), editOn: true);
 
         cut.Markup.Should().NotContain("Pull requests have stopped");
-        cut.Markup.Should().Contain("Pull requests are opened with Mette's GitHub account.");
+        cut.Markup.Should().Contain("It keeps running for as long as Mette can reach the repository on GitHub.");
     }
 
     [Fact]
@@ -160,9 +160,9 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
         var cut = Render(Saved(on: true, blocked: ALDevToolbox.Services.GitHub.DependencyDriftService.AutomaticNotLinkedMessage),
             editOn: true, viewer: RunAsUserId);
 
-        cut.Markup.Should().Contain("Pull requests have stopped: you have not connected your GitHub account.");
-        cut.Markup.Should().NotContain("the person they are opened as");
-        cut.Markup.Should().Contain("Pull requests are opened with your GitHub account.");
+        cut.Markup.Should().Contain("Pull requests have stopped: you have no GitHub account connected.");
+        cut.Markup.Should().NotContain("the person who turned this on");
+        cut.Markup.Should().Contain("Runs with the AL Workbench GitHub App. It keeps running for as long as you can reach the repository on GitHub.");
     }
 
     [Fact]
@@ -170,7 +170,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
     {
         Render(Saved(on: true, blocked: ALDevToolbox.Services.GitHub.DependencyDriftService.AutomaticNotLinkedMessage),
                 editOn: true, viewer: 12)
-            .Markup.Should().Contain("Pull requests have stopped: the person they are opened as has not connected their GitHub account.");
+            .Markup.Should().Contain("Pull requests have stopped: the person who turned this on has no GitHub account connected.");
     }
 
     [Fact]
@@ -179,7 +179,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
         var cut = Render(Saved(on: true), editOn: true, viewer: 12, unsavedRepository: "https://github.com/cronus-dk/warehouse-ext");
 
         cut.Find("#pd-auto-prs-owner").TextContent
-            .Should().Contain("once you save, pull requests will be opened with your GitHub account");
+            .Should().Contain("once you save, it keeps running for as long as you can reach the repositories on GitHub");
     }
 
     [Fact]
@@ -187,7 +187,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
     {
         var cut = Render(Saved(on: true), editOn: true, viewer: RunAsUserId, unsavedRepository: "https://github.com/cronus-dk/warehouse-ext");
 
-        cut.Find("#pd-auto-prs-owner").TextContent.Should().Contain("Pull requests are opened with your GitHub account.");
+        cut.Find("#pd-auto-prs-owner").TextContent.Should().Contain("Runs with the AL Workbench GitHub App. It keeps running for as long as you can reach the repository on GitHub.");
     }
 
     [Fact]
@@ -198,7 +198,7 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
         cut.Find("#pd-auto-workspace-files-prs").Change(true);
 
         cut.FindAll("small.field__hint")[1].TextContent.Should().Contain("Save the solution to turn this on.");
-        cut.Find("#pd-auto-prs-owner").TextContent.Should().Contain("Pull requests will be opened with your GitHub account.");
+        cut.Find("#pd-auto-prs-owner").TextContent.Should().Contain("Runs with the AL Workbench GitHub App. It keeps running for as long as you can reach the repository on GitHub.");
     }
 
     [Fact]
@@ -207,10 +207,10 @@ public sealed class ProjectDetailAutoUpdatesTests : IDisposable
         var saved = Saved(on: false);
         saved.AutoWorkspaceFilesPullRequests = true;
         saved.AutoUpdatePullRequestsByUserId = RunAsUserId;
-        saved.AutoUpdatePullRequestsBlocked = "the person they are opened as no longer has an active account.";
+        saved.AutoUpdatePullRequestsBlocked = "the person who turned this on no longer has an active account.";
 
         var cut = Render(saved, editOn: false, editFilesOn: true);
 
-        cut.Markup.Should().Contain("Pull requests have stopped: the person they are opened as no longer has an active account.");
+        cut.Markup.Should().Contain("Pull requests have stopped: the person who turned this on no longer has an active account.");
     }
 }

@@ -1149,7 +1149,7 @@
         }
     }
 
-    /// <summary>"Resume with my GitHub account" on the Repositories tab: automatic update pull requests are opened as this person from now on.</summary>
+    /// <summary>"Resume with my access" on the Repositories tab: automatic pull requests rest on this person's access from now on.</summary>
     private async Task ResumeAutoUpdatesAsync()
     {
         if (Id is not { } id) return;
@@ -1158,7 +1158,7 @@
         {
             await Projects.ResumeAutoUpdatePullRequestsAsync(id);
             _loadedProject = await Projects.GetProjectAsync(id) ?? _loadedProject;
-            _message = "Pull requests will be opened with your GitHub account from now on.";
+            _message = "Pull requests are opened again, for as long as you can reach the repositories on GitHub.";
         }
         catch (ProjectAccessDeniedException)
         {

@@ -452,7 +452,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         var again = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
 
         again.Should().Be(new AutomaticUpdatePullRequests(0, null));
-        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST"));
+        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST") && c.Contains("/repos/"));
     }
 
     [Fact]
@@ -471,7 +471,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
             .SetProperty(c => c.ChangedPaths, new List<string> { ".gitignore" }));
         var calls = api.Calls.Count;
         (await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync())).Opened.Should().Be(0);
-        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST"));
+        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST") && c.Contains("/repos/"));
     }
 
     [Fact]
@@ -525,7 +525,7 @@ public sealed class RepositoryFilesServiceTests : IDisposable
         var result = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
 
         result.Should().Be(new AutomaticUpdatePullRequests(0, null));
-        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST"));
+        api.Calls.Skip(calls).Should().NotContain(c => c.StartsWith("POST") && c.Contains("/repos/"));
     }
 
     [Fact]
@@ -584,6 +584,89 @@ public sealed class RepositoryFilesServiceTests : IDisposable
 
         result.Should().Be(new AutomaticUpdatePullRequests(0, null, RateLimited: true));
         (await _db.NewContext().GitHubWorkspaceFilesOffers.AnyAsync()).Should().BeFalse();
+    }
+
+    // The GitHub App writes, on the standing of the person who turned it on (#1990).
+
+    private const string PermissionPath = $"/repos/{Repo}/collaborators/cronus-dev/permission";
+
+    [Fact]
+    public async Task The_automatic_run_writes_as_the_GitHub_App_and_names_who_turned_it_on()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+        // The person's own token is dead: expired, with nothing to renew it.
+        await ctx.UserExternalLogins.ExecuteUpdateAsync(s => s
+            .SetProperty(l => l.AccessTokenExpiresAt, DateTime.UtcNow.AddDays(-1))
+            .SetProperty(l => l.RefreshTokenEncrypted, (string?)null));
+        var calls = api.Calls.Count;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        result.Should().Be(new AutomaticUpdatePullRequests(1, null));
+        api.Credentials.Skip(calls).Where(c => c.Call.Contains("/repos/"))
+            .Should().OnlyContain(c => c.Token == "ghs_installation");
+        api.Bodies.Single(b => b.Call.EndsWith($"/repos/{Repo}/pulls")).Body.Should().Contain("Opened automatically by AL Workbench.");
+        (await _db.NewContext().GitHubWorkbenchBranchHeads.SingleAsync()).Trusted
+            .Should().BeTrue("the workbench still records the commit it pushed");
+    }
+
+    [Theory]
+    [InlineData("read")]
+    [InlineData("none")]
+    public async Task The_automatic_run_writes_nothing_when_the_person_can_no_longer_write(string permission)
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+        api.On(HttpMethod.Get, PermissionPath, HttpStatusCode.OK, FakeGitHubApi.PermissionJson(permission));
+        var calls = api.Calls.Count;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        result.Should().Be(new AutomaticUpdatePullRequests(0, DependencyDriftService.AutomaticNoGitHubAccessMessage));
+        api.Calls.Skip(calls).Should().NotContain(c => !c.StartsWith("GET") && c.Contains("/repos/"));
+    }
+
+    [Fact]
+    public async Task The_automatic_run_waits_for_another_night_when_GitHub_cannot_be_asked_about_the_person()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+        api.On(HttpMethod.Get, PermissionPath, FakeGitHubApi.Unreachable);
+        var calls = api.Calls.Count;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        result.Should().Be(new AutomaticUpdatePullRequests(0, null, Unanswered: true));
+        api.Calls.Skip(calls).Should().NotContain(c => !c.StartsWith("GET") && c.Contains("/repos/"));
+    }
+
+    [Fact]
+    public async Task A_person_with_no_GitHub_account_connected_pauses_the_automatic_run()
+    {
+        await ReadyAsync();
+        await SeedSolutionAsync(autoWorkspaceFiles: true);
+        var api = WritableApi(await ExpectedAsync(), except: StandardPath);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.CheckRepositoryAsync(Repo);
+        await ctx.UserExternalLogins.ExecuteDeleteAsync();
+
+        var result = await service.OpenAutomaticPullRequestsAsync(await ProjectIdAsync());
+
+        result.Should().Be(new AutomaticUpdatePullRequests(0, DependencyDriftService.AutomaticNotLinkedMessage));
     }
 
     private async Task<int> ProjectIdAsync() =>
@@ -1037,6 +1120,8 @@ public sealed class RepositoryFilesServiceTests : IDisposable
             .On(HttpMethod.Get, "/installation/repositories", HttpStatusCode.OK,
                 FakeGitHubApi.InstallationRepositoriesJson(Repo))
             .On(HttpMethod.Get, $"/repos/{Repo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(Repo))
+            // What the installation is told about the person the automatic run rests on (#1990).
+            .LinkedAccountCan("write", Repo)
             .On(HttpMethod.Get, $"/repos/{Repo}/contents/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
             .On(HttpMethod.Get, $"/repos/{Repo}/pulls", HttpStatusCode.OK, "[]")
             .On(HttpMethod.Get, $"/repos/{Repo}/git/ref/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");

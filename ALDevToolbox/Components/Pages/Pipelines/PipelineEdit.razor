@@ -232,7 +232,7 @@
                                         <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
                                         <span>Build automatically when new commits are pushed</span>
                                     </label>
-                                    <small class="field__hint">Each push to this pipeline's branch (or the default branch, if none is set) gets its own build, one after another. Builds use the repository access of whoever last saved this pipeline.</small>
+                                    <small class="field__hint">Each push to this pipeline's branch (or the default branch, if none is set) gets its own build, one after another. Runs with the AL Workbench GitHub App. It keeps running for as long as whoever last saved this pipeline can reach the repository on GitHub.</small>
                                 </div>
                             }
                             <div class="field">
@@ -242,7 +242,7 @@
                                     <span class="check__box"><Icon Name="check" Width="12" Height="12" /></span>
                                     <span>Check against upcoming Business Central versions every night</span>
                                 </label>
-                                <small class="field__hint">Builds against Microsoft's previews of the next minor and next major Business Central versions, to catch breaking changes before they reach your customers. These preview builds can't be deployed; their results show beside the pipeline in the pipelines list.</small>
+                                <small class="field__hint">Builds against Microsoft's previews of the next minor and next major Business Central versions, to catch breaking changes before they reach your customers. These preview builds can't be deployed; their results show beside the pipeline in the pipelines list. Runs with the AL Workbench GitHub App. It keeps running for as long as whoever last saved this pipeline can reach the repository on GitHub.</small>
                             </div>
                         </div>
                     </section>

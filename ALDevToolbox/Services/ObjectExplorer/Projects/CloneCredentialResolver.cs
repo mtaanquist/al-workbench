@@ -13,6 +13,18 @@ namespace ALDevToolbox.Services.ObjectExplorer.Projects;
 public sealed record CloneCredential(string Secret, string Source);
 
 /// <summary>
+/// What an automatic build clones one repository with.
+/// </summary>
+/// <param name="Credentials">The credentials to try, best first; empty when there is nothing to clone with.</param>
+/// <param name="Checked">
+/// What GitHub said about the person who turned the build on, when the repository is
+/// one the GitHub App covers; null when the person's own credentials are used instead.
+/// </param>
+/// <param name="Refusal">Why the repository is left out, when GitHub said no or gave no answer.</param>
+public sealed record AutomatedClone(
+    IReadOnlyList<CloneCredential> Credentials, GitHubLinkedPermission? Checked, string? Refusal);
+
+/// <summary>
 /// The credentials the acting user can clone a solution repository with, in
 /// the order they should be tried.
 ///
@@ -29,7 +41,9 @@ public sealed record CloneCredential(string Secret, string Source);
 ///
 /// <para>Azure DevOps has no App, so it is the stored token or nothing. A
 /// pull-request build never comes here: it has no user, and clones as the
-/// installation (see <see cref="ProjectBuildOptions.InstallationToken"/>).</para>
+/// installation (see <see cref="ProjectBuildOptions.InstallationToken"/>). A
+/// build a pipeline starts on its own asks <see cref="ResolveForAutomationAsync"/>,
+/// which puts the installation first.</para>
 ///
 /// <para>Lifted out of <see cref="ProjectBuildService"/> because both the build
 /// clone and the discovery clone ask the same question, and because the answer
@@ -40,6 +54,17 @@ public sealed class CloneCredentialResolver
 {
     /// <summary>What the log calls the App token, and what a build log says was used.</summary>
     public const string ConnectedAccountSource = "the connected GitHub account";
+
+    /// <summary>What a build log says an automatic build cloned with.</summary>
+    public const string GitHubAppSource = "the AL Workbench GitHub App";
+
+    /// <summary>Why an automatic build leaves a repository out when the person who turned it on can no longer open it.</summary>
+    public const string NoAccessRefusal =
+        "Left out of this build because the person who turned this automatic build on can no longer open this repository on GitHub.";
+
+    /// <summary>Why an automatic build leaves a repository out when GitHub could not be asked about that person.</summary>
+    public const string UnansweredRefusal =
+        "Left out of this build because GitHub did not say whether the person who turned this automatic build on can still open this repository. The next build asks again.";
 
     /// <summary>What the log calls the personal access token.</summary>
     public const string BuildTokenSource = "the stored build token";
@@ -99,6 +124,43 @@ public sealed class CloneCredentialResolver
         }
 
         return credentials;
+    }
+
+    /// <summary>
+    /// The credentials for a build the pipeline starts on its own (on push, or the
+    /// nightly preview check), for one repository, on the standing of the person in
+    /// scope: the one who turned that on (#1990).
+    ///
+    /// <para>A repository of the connected GitHub organisation is cloned with the
+    /// GitHub App's installation token, after GitHub has said that person's linked
+    /// account can still read it - asked with the installation token, so their own
+    /// token expiring changes nothing. When GitHub says they cannot, or could not be
+    /// asked, nothing is cloned and <see cref="AutomatedClone.Refusal"/> says why;
+    /// the answer is never replaced by trying their other credentials.</para>
+    ///
+    /// <para>Everything else - a repository outside the installation, Azure DevOps, a
+    /// person who never connected a GitHub account and builds with a token - is
+    /// <see cref="ResolveAsync"/>, as for a build by hand.</para>
+    /// </summary>
+    public async Task<AutomatedClone> ResolveForAutomationAsync(
+        RepositoryProvider provider, string url, CancellationToken ct = default)
+    {
+        if (provider == RepositoryProvider.GitHub
+            && _orgContext.CurrentUserId is { } userId
+            && DependencyDriftService.ToFullName(url) is { } fullName)
+        {
+            var access = await _gitHubAccess.TryGetLinkedPermissionAsync(userId, fullName, ct);
+            switch (access.Permission)
+            {
+                case GitHubLinkedPermission.Read or GitHubLinkedPermission.Write:
+                    return new AutomatedClone([new CloneCredential(access.InstallationToken!, GitHubAppSource)], access.Permission, null);
+                case GitHubLinkedPermission.None:
+                    return new AutomatedClone([], access.Permission, NoAccessRefusal);
+                case GitHubLinkedPermission.Unknown:
+                    return new AutomatedClone([], access.Permission, UnansweredRefusal);
+            }
+        }
+        return new AutomatedClone(await ResolveAsync(provider, ct), null, null);
     }
 
     /// <summary>

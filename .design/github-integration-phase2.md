@@ -419,7 +419,9 @@ Releases page, and who sometimes has to redeploy a version the workbench did not
   repository in the organisation, so it never stands in for the acting user's own rights.
   Every publish needs the person the build ran as (its recorded starter; for a build on
   push, the person those builds run as) to have write access to the repository on GitHub,
-  asked with their own token; a build with nobody recorded is not published. Choosing (or
+  asked with their own token for a build a person started, and asked of GitHub by the
+  installation for a build on push (#1990, so a lapsed sign-in does not hold a release
+  back); a build with nobody recorded is not published. Choosing (or
   changing) a build pipeline's release repository asks the same of the person saving it,
   so they hear about it at once. Listing and staging a repository's Releases need the
   acting person to be able to see it on GitHub on every call, in the UI and through
@@ -1032,7 +1034,8 @@ checkbox in the pipeline editor). Mads chose one build per push on 2026-10-06:
   check that waited is refused as it starts if the pipeline has since been deleted, the
   setting turned off, someone else has taken the automatic builds over, or the person it
   runs as is no longer active or can no longer manage the solution
-  (`ProjectBuildService.EnsureAutomationStillOnAsync`). The build fails with that reason
+  (`ProjectBuildService.EnsureAutomationStillOnAsync`). Their access on GitHub is asked
+  again too, per repository as it is cloned (#1990). The build fails with that reason
   and clones nothing. Such a refusal sends no build email and is not the build the next
   one is compared with. Only the first run is held to the pipeline's settings: Retry or
   Recover symbols on a finished build is a person's own choice and runs as them, and like a
@@ -1074,12 +1077,21 @@ checkbox in the pipeline editor). Mads chose one build per push on 2026-10-06:
   re-queues it on its own (#1551). When the new person
   has nothing to clone one of the solution's providers with, the pipeline shows it as
   paused straight away. As with the nightly preview check,
-  the access check, the clone credential (their connected GitHub account, then their build
-  token), the name on the build and its notifications are theirs. It is not the GitHub
-  App's installation token, which would let builds keep running with nobody's permission
-  behind them. When that person is gone, can no longer manage the solution, or has nothing
-  to clone with, the push is not built and building on push is **paused** with the reason
-  on the pipeline page (`build_on_push_blocked`), where anyone who manages the solution can
+  the access check, the name on the build and its notifications are theirs. The clone
+  credential is the GitHub App's installation token, used only after GitHub has said,
+  per repository, that their linked account can still read it (#1990;
+  `CloneCredentialResolver.ResolveForAutomationAsync`, and "the same writes when nobody
+  is at the keyboard" in `github-integration.md`): their standing in the repository keeps
+  the builds running, not a sign-in that lapses, and nothing runs with nobody's permission
+  behind it. The build log names the source as the AL Workbench GitHub App. A repository
+  outside the installation, an Azure DevOps one, and a person with no linked GitHub
+  account still clone with that person's own credential (their connected GitHub account,
+  then their build token). When that person is gone, can no longer manage the solution,
+  has nothing to clone with, or can no longer read any of the solution's repositories on
+  GitHub, the push is not built and building on push is **paused** with the reason
+  on the pipeline page; losing one repository of several leaves that repository out of
+  the build, which says so in its log, and a push GitHub could not answer for is skipped
+  without pausing (`build_on_push_blocked`), where anyone who manages the solution can
   take it over ("Resume with my access"); saving the pipeline does the same. The
   next push that starts a build lifts the pause.
 - **An ordinary pipeline build otherwise.** Trigger `push`; numbered and published like a
@@ -1324,18 +1336,23 @@ Business Central, the way Dependabot does it, instead of remembering to press th
   solution's Repositories tab, saved with the rest of the solution, and only shows once
   the solution exists and has a GitHub repository. Per solution because the yardstick is
   already the solution's environment, and customers differ in how they want to be moved.
-- **Opened as the person who turned it on**, with their GitHub account - the same rule as
+- **Opened on the standing of the person who turned it on** - the same rule as
   building on push and the nightly preview check (`oe_projects.auto_update_pull_requests_by_user_id`,
-  `SET NULL` on delete). There is no GitHub App fallback. When that person is gone, can no
-  longer manage the solution, or has no GitHub account connected, the solution says so
-  (`auto_update_pull_requests_blocked`) with "Resume with my GitHub account", which makes
-  whoever presses it the new person. A repository GitHub refused shows the same way; the
-  next night tries again either way.
+  `SET NULL` on delete). Since #1990 the pull request is written by the GitHub App, after
+  GitHub has said that person's linked account can still write to the repository, and its
+  body names them; a repository outside the installation is still written with their own
+  account. When that person is gone, can no longer manage the solution, has no GitHub
+  account connected, or can no longer write to any of the solution's repositories, the
+  solution says so (`auto_update_pull_requests_blocked`) with "Resume with my access",
+  which makes whoever presses it the new person. Losing one repository of several skips
+  that one, named in the same place, and the rest are still written. A repository GitHub
+  refused shows the same way; the next night tries again either way. A night GitHub
+  could not answer on is skipped with nothing shown.
 - **Adding a repository takes it over (#1177).** Whoever saves the solution with a GitHub
   repository it did not have before - added, or an address changed - while the setting is
   on becomes the person the pull requests are opened as - the "whoever last saved" rule of
   building on push - so nobody can add a repository they cannot write to and have it
-  written to with somebody else's account. Removing a repository does not change who it
+  written to on somebody else's standing. Removing a repository does not change who it
   is. When the new person has no GitHub account connected, the solution shows it as
   stopped straight away, with the same Resume button; nothing is opened as the previous
   person in between. While the list has such an unsaved change, the section tells the
@@ -1677,7 +1694,7 @@ organisation has them now. `RepositoryFilesService` owns it.
   (on its Repositories tab, beside the update pull requests of #1104) has a second box,
   "Open a pull request when a repository's workspace files are out of date"
   (`oe_projects.auto_workspace_files_pull_requests`, off by default). Per solution rather
-  than per organisation because the pull request is written with a person's account, and a
+  than per organisation because the pull request is written on a person's standing, and a
   solution is where that person and the pause already live: both kinds share
   `auto_update_pull_requests_by_user_id` and `auto_update_pull_requests_blocked`, so
   whoever last turned either on (or added a repository while either is on) is the person
@@ -1685,6 +1702,8 @@ organisation has them now. `RepositoryFilesService` owns it.
   The nightly pass, after its workspace files check, writes the same pull request as the
   button for each of the solution's GitHub repositories the check found missing or
   different files in, paced and stopped by a rate limit like the update pull requests.
+  The pace and the stop are per organisation, since every one of its solutions now writes
+  with the one installation token (#1990).
 - **Each proposal is offered once per repository.** Every workspace files pull request the
   workbench opens or adds to, by hand or not, is recorded in `github_workspace_files_offers`
   with a fingerprint of what it proposed: every file the organisation expects in the

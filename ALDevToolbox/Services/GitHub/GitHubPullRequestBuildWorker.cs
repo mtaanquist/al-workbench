@@ -447,6 +447,15 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
             _logger.LogError(error, "Could not start a build on push of pipeline {PipelineId} for {Job}.", due.PipelineId, Describe(push));
             return (false, null);
         }
+        if (outcome.Skipped)
+        {
+            // Neither a yes nor a no about the person: nothing is built and nothing is
+            // paused. The next push asks again.
+            _logger.LogInformation(
+                "Did not build pipeline {PipelineId} for {Job}: GitHub did not say whether user {UserId} still has access.",
+                due.PipelineId, Describe(push), userId);
+            return (false, null);
+        }
         if (outcome.Refusal is { } reason)
         {
             _logger.LogInformation(

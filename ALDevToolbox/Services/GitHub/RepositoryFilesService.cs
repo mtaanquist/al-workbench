@@ -306,8 +306,9 @@ public sealed class RepositoryFilesService
 
     /// <summary>
     /// Opens or adds to the workspace files pull request on each of the solution's GitHub
-    /// repositories whose last check found files to update, signed in as the person the
-    /// solution's automatic pull requests are opened as - the nightly pass of
+    /// repositories whose last check found files to update, on the standing of the person
+    /// who turned the solution's automatic pull requests on and with the credential
+    /// <see cref="DependencyDriftService.ResolveAutomaticWriteAsync"/> gives - the nightly pass of
     /// <see cref="DependencyDriftScheduler"/>, when the solution has
     /// <see cref="Domain.Entities.ObjectExplorer.OeProject.AutoWorkspaceFilesPullRequests"/> on.
     ///
@@ -315,7 +316,7 @@ public sealed class RepositoryFilesService
     /// (<see cref="GitHubWorkspaceFilesOffer"/>) is not proposed again, so a pull request
     /// somebody closed stays closed until the organisation's files change. Writes keep
     /// the pace <paramref name="pace"/> carries, and the run stops at the first sign that
-    /// GitHub is rate limiting the person's account.</para>
+    /// GitHub is rate limiting the writes.</para>
     /// </summary>
     public async Task<AutomaticUpdatePullRequests> OpenAutomaticPullRequestsAsync(
         int projectId, GitHubWritePace? pace = null, CancellationToken ct = default)
@@ -330,6 +331,9 @@ public sealed class RepositoryFilesService
                 p.CreatedByUserId,
                 p.AutoWorkspaceFilesPullRequests,
                 Urls = p.Repositories.Where(r => r.Provider == RepositoryProvider.GitHub).Select(r => r.Url).ToList(),
+                Confirmed = p.Repositories
+                    .Where(r => r.Provider == RepositoryProvider.GitHub && r.AccessConfirmedAt != null)
+                    .Select(r => r.Url).ToList(),
             })
             .FirstOrDefaultAsync(ct);
         if (project is null || !project.AutoWorkspaceFilesPullRequests) return new AutomaticUpdatePullRequests(0, null);
@@ -358,20 +362,32 @@ public sealed class RepositoryFilesService
             return new AutomaticUpdatePullRequests(0, null);
         }
 
-        var (token, readiness) = await _drift.ResolveWriteTokenAsync(userId, ct);
-        if (token is null) return new AutomaticUpdatePullRequests(0, DependencyDriftService.AutomaticReadinessRefusal(readiness));
-
+        var confirmed = project.Confirmed
+            .Select(DependencyDriftService.ToFullName).OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         _drift.UsePace(pace ?? new GitHubWritePace());
         var opened = 0;
         var updated = 0;
         var left = 0;
         string? blocked = null;
         var rateLimited = false;
+        var noAccess = new List<string>();
         foreach (var repository in due)
         {
             ct.ThrowIfCancellationRequested();
+            // Asked per repository, right before anything is written to it (#1990).
+            var write = await _drift.ResolveAutomaticWriteAsync(userId, repository, confirmed.Contains(repository), ct);
+            if (write.Unanswered) return new AutomaticUpdatePullRequests(opened, null, Unanswered: true);
+            if (write.Blocked is not null) return new AutomaticUpdatePullRequests(opened, write.Blocked);
+            if (write.NoAccess)
+            {
+                noAccess.Add(repository);
+                continue;
+            }
+            var authoriser = write.AsInstallation ? await _drift.AutomaticAuthoriserLineAsync(ct) : null;
             var result = await WriteAsync(repository, "automatically update the workspace files of",
-                (writeToken, repo) => OpenAsync(writeToken, repo, savedSettings: null, ct, automatic: true), ct);
+                (writeToken, repo) => OpenAsync(writeToken, repo, savedSettings: null, ct, automatic: true, authoriser), ct,
+                write.Token);
             if (result.PullRequest is not null)
             {
                 if (result.IsNewPullRequest) opened++;
@@ -382,8 +398,8 @@ public sealed class RepositoryFilesService
             {
                 rateLimited = true;
                 _logger.LogWarning(
-                    "GitHub is rate limiting user {UserId}, so the automatic workspace files pull requests of solution {ProjectId} stopped at {RepoFullName}.",
-                    userId, projectId, repository);
+                    "GitHub is rate limiting writes, so the automatic workspace files pull requests of solution {ProjectId} (turned on by user {UserId}) stopped at {RepoFullName}.",
+                    projectId, userId, repository);
                 break;
             }
             else if (!result.IsUpToDate)
@@ -397,6 +413,7 @@ public sealed class RepositoryFilesService
                 left++;
             }
         }
+        blocked = await _drift.AutomaticNoAccessReasonAsync(userId, noAccess, confirmed, ct) ?? blocked;
 
         _logger.LogInformation(
             "Automatic workspace files pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories with files to update, {OpenedCount} pull requests opened, {UpdatedCount} open ones updated, {LeftCount} left alone because the same changes were already proposed (open or closed) or nothing was left to write.",
@@ -482,12 +499,18 @@ public sealed class RepositoryFilesService
     /// checks that it is theirs to write, then <paramref name="write"/>, then the row's
     /// record of the pull request. Refusals come back as an answer.
     /// </summary>
+    /// <param name="automaticToken">
+    /// The credential the nightly run already settled for this repository
+    /// (<see cref="DependencyDriftService.ResolveAutomaticWriteAsync"/>), used in place of
+    /// the person's own token. Null for a write a person asked for.
+    /// </param>
     private async Task<WorkspaceFilesPullRequest> WriteAsync(
         string repository, string what,
-        Func<string, GitHubRepositorySummary, Task<WorkspaceFilesPullRequest>> write, CancellationToken ct)
+        Func<string, GitHubRepositorySummary, Task<WorkspaceFilesPullRequest>> write, CancellationToken ct,
+        string? automaticToken = null)
     {
         var userId = RequireUserId();
-        var (target, refusal) = await ResolveWriteTargetAsync(repository, ct);
+        var (target, refusal) = await ResolveWriteTargetAsync(repository, ct, automaticToken);
         if (target is not { } t) return new WorkspaceFilesPullRequest(null, false, 0, refusal);
         var fullName = t.FullName;
 
@@ -535,7 +558,7 @@ public sealed class RepositoryFilesService
     /// connected GitHub organisation.
     /// </summary>
     private async Task<((string Token, string FullName)? Target, string? Refusal)> ResolveWriteTargetAsync(
-        string repository, CancellationToken ct)
+        string repository, CancellationToken ct, string? automaticToken = null)
     {
         RequireOrganizationId();
         var userId = RequireUserId();
@@ -545,8 +568,12 @@ public sealed class RepositoryFilesService
             return (null, "This repository is not on a solution you can see.");
         }
 
-        var (token, readiness) = await _drift.ResolveWriteTokenAsync(userId, ct);
-        if (token is null) return (null, DependencyDriftService.ReadinessRefusal(readiness));
+        var token = automaticToken;
+        if (token is null)
+        {
+            (token, var readiness) = await _drift.ResolveWriteTokenAsync(userId, ct);
+            if (token is null) return (null, DependencyDriftService.ReadinessRefusal(readiness));
+        }
 
         // The same repositories a check reads: confirmed, and in the connected GitHub
         // organisation. Anything else is not the organisation's to write its standards into.
@@ -941,8 +968,13 @@ public sealed class RepositoryFilesService
     /// True for the nightly run: a set of changes already proposed to this repository is
     /// left alone, and every write waits out the run's pace.
     /// </param>
+    /// <param name="authoriser">
+    /// The line naming who turned the automatic run on, added to the body of a pull
+    /// request the GitHub App opens; null when the person's own account opens it.
+    /// </param>
     private async Task<WorkspaceFilesPullRequest> OpenAsync(
-        string token, GitHubRepositorySummary repo, string? savedSettings, CancellationToken ct, bool automatic = false)
+        string token, GitHubRepositorySummary repo, string? savedSettings, CancellationToken ct, bool automatic = false,
+        string? authoriser = null)
     {
         var (branch, open) = await ChooseBranchAsync(token, repo, ct);
         var parent = open is not null
@@ -1029,7 +1061,7 @@ public sealed class RepositoryFilesService
                 title: PullRequestTitle,
                 head: branch,
                 baseBranch: repo.DefaultBranch,
-                body: Body(written),
+                body: Body(written) + (authoriser is null ? string.Empty : "\n\n" + authoriser),
                 ct);
             // So the workbench can later tell its own commit from anybody else's (#1938).
             await WorkbenchPullRequestMergeService.RecordPushAsync(

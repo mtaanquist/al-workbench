@@ -184,9 +184,12 @@ public sealed class ProjectBuildService
         // deleted or disabled is checked on every pickup - a first run, a build resumed
         // after a restart, a Retry or a Recover symbols - because each can wait in the
         // queue, and the page promises a disabled pipeline won't build (#1335).
-        if (build is { Trigger: ProjectBuildTrigger.Push or ProjectBuildTrigger.PreviewCheck, FinishedAt: null })
+        // Such a first run is also the one that clones with the GitHub App rather than
+        // with the person's own credentials (#1990); a rerun is a person's, and clones as them.
+        var automated = build is { Trigger: ProjectBuildTrigger.Push or ProjectBuildTrigger.PreviewCheck, FinishedAt: null };
+        if (automated)
         {
-            await EnsureAutomationStillOnAsync(build, project.CreatedByUserId, ct);
+            await EnsureAutomationStillOnAsync(build!, project.CreatedByUserId, ct);
         }
         else if (build is { PipelineId: not null })
         {
@@ -291,7 +294,7 @@ public sealed class ProjectBuildService
             // branch its pipeline watches; a pull-request build keeps its own head and
             // ignores it (#963).
             var branch = build is not null && build.Trigger != ProjectBuildTrigger.PullRequest ? build.Branch : null;
-            var clones = await CloneRepositoriesAsync(project, buildRoot, results, logs, options, branch, ct);
+            var clones = await CloneRepositoriesAsync(project, buildRoot, results, logs, options, branch, automated, ct);
 
             // A build of the default branch records which branch that was, so the
             // pipeline can name it. A pull-request build is labelled by its head ref.
@@ -1911,7 +1914,7 @@ public sealed class ProjectBuildService
 
     private async Task<List<ClonedRepo>> CloneRepositoriesAsync(
         OeProject project, string buildRoot, List<BuildAppResult> results, List<PendingLog> logs,
-        ProjectBuildOptions options, string? branch, CancellationToken ct)
+        ProjectBuildOptions options, string? branch, bool automated, CancellationToken ct)
     {
         var gitPath = NullIfBlank(Environment.GetEnvironmentVariable("GIT_PATH")) ?? "git";
         var clones = new List<ClonedRepo>();
@@ -1949,13 +1952,30 @@ public sealed class ProjectBuildService
             // clone with: it clones as the app's installation instead, in the same
             // http.extraHeader shape a token travels in (#627). A manual build
             // clones as the person who started it - their connected GitHub
-            // account first, their stored build token after that.
+            // account first, their stored build token after that. A build the
+            // pipeline started on its own clones as the installation too, once
+            // GitHub has said the person who turned that on can still read the
+            // repository; asked here, right before the clone, because the build
+            // may have waited in the queue since it was started (#1990).
             IReadOnlyList<CloneCredential> credentials;
             if (options.InstallationToken is not null)
             {
                 credentials = repo.Provider == RepositoryProvider.GitHub
                     ? [new CloneCredential(options.InstallationToken, "the installation")]
                     : [];
+            }
+            else if (automated)
+            {
+                var clone = await _credentials.ResolveForAutomationAsync(repo.Provider, repo.Url, ct);
+                if (clone.Refusal is { } refusal)
+                {
+                    // Failed, for want of a "skipped" result status: the message says why.
+                    results.Add(new BuildAppResult(repo.DisplayName, string.Empty, ProjectBuildResultStatus.Failed,
+                        refusal, RepoUrl: repo.Url));
+                    logs.Add(new PendingLog(repo.Id, repo.DisplayName, $"Skipped: {refusal}"));
+                    continue;
+                }
+                credentials = clone.Credentials;
             }
             else
             {

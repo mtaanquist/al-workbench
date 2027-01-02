@@ -282,6 +282,153 @@ public sealed class PushBuildTests : IDisposable
             .Should().Be(AutomatedBuilds.NoAccessMessage);
     }
 
+    // --- The GitHub App builds, on the standing of the person who turned it on (#1990) ---
+
+    private const string Repo = "cronus-dk/customer-app";
+
+    /// <summary>
+    /// Connects <paramref name="userId"/>'s GitHub account (id 4711, cronus-dev), then
+    /// lets its token lapse with nothing to renew it: the account is still the one
+    /// linked, and nothing can be done as the person any more.
+    /// </summary>
+    private async Task LinkWithADeadTokenAsync(int userId)
+    {
+        var previous = _db.OrgContext.CurrentUserId;
+        _db.OrgContext.CurrentUserId = userId;
+        try
+        {
+            var oauth = new FakeGitHubApi()
+                .On(HttpMethod.Post, "login/oauth/access_token", System.Net.HttpStatusCode.OK, FakeGitHubApi.TokenJson())
+                .On(HttpMethod.Get, "/user", System.Net.HttpStatusCode.OK, FakeGitHubApi.UserJson());
+            await using var ctx = _db.NewContext();
+            await _db.NewGitHubAccessService(ctx, _db.NewGitHubAppClient(ctx, oauth)).LinkAsync("the-code");
+            await ctx.UserExternalLogins.ExecuteUpdateAsync(s => s
+                .SetProperty(l => l.AccessTokenExpiresAt, DateTime.UtcNow.AddDays(-1))
+                .SetProperty(l => l.RefreshTokenEncrypted, (string?)null));
+        }
+        finally
+        {
+            _db.OrgContext.CurrentUserId = previous;
+        }
+    }
+
+    /// <summary>A GitHub whose installation can mint a token.</summary>
+    private static FakeGitHubApi InstallationApi() =>
+        new FakeGitHubApi().On(HttpMethod.Post, $"/app/installations/{ConnectedInstallation}/access_tokens",
+            System.Net.HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson());
+
+    [Theory]
+    [InlineData("read")]
+    [InlineData("write")]
+    public async Task A_push_is_built_with_the_GitHub_App_when_the_person_can_still_read_the_repository(string permission)
+    {
+        // No build token, and a personal token that no longer works: before #1990 this paused.
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await LinkWithADeadTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main", blocked: "an old reason.");
+        var api = InstallationApi().LinkedAccountCan(permission, Repo);
+        var builds = new ProjectBuildQueue();
+
+        await NewWorker(builds, api).RunOneAsync(Push(), CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        var build = await read.OeProjectBuilds.SingleAsync(b => b.PipelineId == pipelineId);
+        (build.Trigger, build.StartedByUserId).Should().Be((ProjectBuildTrigger.Push, owner), "the person is still who the build is started by");
+        builds.Reader.TryRead(out _).Should().BeTrue();
+        (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).BuildOnPushBlocked.Should().BeNull();
+        api.Credentials.Where(c => c.Call.Contains("/collaborators/")).Should().ContainSingle()
+            .Which.Token.Should().Be("ghs_installation");
+    }
+
+    [Fact]
+    public async Task A_push_pauses_building_when_GitHub_says_the_person_can_no_longer_open_the_repository()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await LinkWithADeadTokenAsync(owner);
+        // A build token does not stand in for the answer: GitHub said no about this person.
+        await GiveTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        var api = InstallationApi().LinkedAccountCan("none", Repo);
+
+        await NewWorker(new ProjectBuildQueue(), api).RunOneAsync(Push(), CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.AnyAsync()).Should().BeFalse();
+        (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).BuildOnPushBlocked
+            .Should().Be(AutomatedBuilds.NoGitHubAccessMessage);
+    }
+
+    [Fact]
+    public async Task A_push_is_not_built_and_nothing_is_paused_when_GitHub_cannot_be_asked_about_the_person()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await LinkWithADeadTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main", blocked: "an old reason.");
+        var api = InstallationApi()
+            .On(HttpMethod.Get, "/user/4711", System.Net.HttpStatusCode.OK, FakeGitHubApi.UserJson())
+            .On(HttpMethod.Get, $"/repos/{Repo}/collaborators/", FakeGitHubApi.Unreachable);
+
+        await NewWorker(new ProjectBuildQueue(), api).RunOneAsync(Push(), CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.AnyAsync()).Should().BeFalse("no answer is never access");
+        (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).BuildOnPushBlocked
+            .Should().Be("an old reason.", "no answer neither pauses nor lifts a pause");
+    }
+
+    [Fact]
+    public async Task Losing_one_repository_of_several_still_builds_the_rest()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await LinkWithADeadTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        await using (var ctx = _db.NewContext())
+        {
+            var projectId = await ctx.OePipelines.Where(p => p.Id == pipelineId).Select(p => p.ProjectId).SingleAsync();
+            ctx.OeProjectRepositories.Add(new OeProjectRepository
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                ProjectId = projectId,
+                Url = "https://github.com/cronus-dk/shared-library",
+                Provider = RepositoryProvider.GitHub,
+                DisplayName = "shared-library",
+                AccessConfirmedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        var api = InstallationApi()
+            .LinkedAccountCan("read", Repo)
+            .LinkedAccountCan("none", "cronus-dk/shared-library");
+
+        await NewWorker(new ProjectBuildQueue(), api).RunOneAsync(Push(), CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.CountAsync(b => b.PipelineId == pipelineId)).Should().Be(1, "the build leaves that one repository out and says why");
+        (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).BuildOnPushBlocked.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_repository_the_GitHub_App_cannot_see_still_builds_with_the_persons_own_token()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await LinkWithADeadTokenAsync(owner);
+        await GiveTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        var api = InstallationApi()
+            .On(HttpMethod.Get, "/user/4711", System.Net.HttpStatusCode.OK, FakeGitHubApi.UserJson())
+            .On(HttpMethod.Get, $"/repos/{Repo}/collaborators/", System.Net.HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+
+        await NewWorker(new ProjectBuildQueue(), api).RunOneAsync(Push(), CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.CountAsync(b => b.PipelineId == pipelineId)).Should().Be(1);
+    }
+
     [Fact]
     public async Task One_pipelines_refusal_does_not_stop_the_others()
     {

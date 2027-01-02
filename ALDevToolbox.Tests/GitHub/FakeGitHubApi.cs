@@ -211,6 +211,26 @@ public sealed class FakeGitHubApi : HttpMessageHandler
     public static string UserJson(long id = 4711, string login = "cronus-dev") =>
         $"{{\"id\":{id},\"login\":\"{login}\"}}";
 
+    /// <summary>The <c>GET /repos/{owner}/{repo}/collaborators/{username}/permission</c> body.</summary>
+    public static string PermissionJson(string permission = "write", long id = 4711, string login = "cronus-dev") =>
+        $"{{\"permission\":\"{permission}\",\"role_name\":\"{permission}\",\"user\":{{\"id\":{id},\"login\":\"{login}\"}}}}";
+
+    /// <summary>
+    /// Answers the installation's question about the linked account of
+    /// <see cref="UserJson"/> (#1990): the account exists under its id, and has
+    /// <paramref name="permission"/> (<c>admin</c>, <c>write</c>, <c>read</c> or
+    /// <c>none</c>) in each of <paramref name="repositories"/>.
+    /// </summary>
+    public FakeGitHubApi LinkedAccountCan(string permission, params string[] repositories)
+    {
+        On(HttpMethod.Get, "/user/4711", HttpStatusCode.OK, UserJson());
+        foreach (var repository in repositories)
+        {
+            On(HttpMethod.Get, $"/repos/{repository}/collaborators/cronus-dev/permission", HttpStatusCode.OK, PermissionJson(permission));
+        }
+        return this;
+    }
+
     /// <summary>One repository, in the shape every repository route returns.</summary>
     public static string RepositoryJson(
         string fullName,
