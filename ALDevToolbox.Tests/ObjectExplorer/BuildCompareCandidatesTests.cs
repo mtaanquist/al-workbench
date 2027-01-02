@@ -4,6 +4,7 @@ using ALDevToolbox.Services.ObjectExplorer.Explore;
 using ALDevToolbox.Services.ObjectExplorer;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ALDevToolbox.Tests.ObjectExplorer;
@@ -93,6 +94,12 @@ public sealed class BuildCompareCandidatesTests : IDisposable
             var checkOnly = await SeedProjectReleaseAsync(seed, "CRONUS on BC 29.1", bcVersion: "29.1");
             await SeedBuildAsync(seed, projectId, main, checkOnly, ProjectBuildStatus.Ready, now,
                 bcTarget: ProjectBuildTarget.NextMinor);
+
+            // A pull-request build records compile results only too (#1972).
+            var pullRequest = await SeedProjectReleaseAsync(seed, "CRONUS on BC 28.2", bcVersion: "28.2");
+            var pullRequestBuild = await SeedBuildAsync(seed, projectId, pipelineId: null, pullRequest, ProjectBuildStatus.Ready, now);
+            await seed.OeProjectBuilds.Where(b => b.Id == pullRequestBuild)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.Trigger, ProjectBuildTrigger.PullRequest));
 
             var deletedPipeline = await SeedProjectReleaseAsync(seed, "CRONUS on BC 28.2");
             await SeedBuildAsync(seed, projectId, gone, deletedPipeline, ProjectBuildStatus.Ready, now);

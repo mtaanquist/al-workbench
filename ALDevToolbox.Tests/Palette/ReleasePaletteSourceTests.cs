@@ -189,6 +189,18 @@ public sealed class ReleasePaletteSourceTests : PaletteSourceVisibilityTestBase
         results.Should().BeEmpty("a preview check records compile results only (#1140)");
     }
 
+    [Fact]
+    public async Task A_pull_request_build_that_indexed_nothing_is_not_offered()
+    {
+        await SeedWorldAsync();
+        await SeedBuildReleaseAsync(null, TestDbOrgId, VisibleProjectId, "Pull request check 2027-01-02",
+            trigger: ProjectBuildTrigger.PullRequest);
+
+        var results = await SearchAsync("cronus pull request check");
+
+        results.Should().BeEmpty("a pull-request build records compile results only (#1972)");
+    }
+
     private async Task SeedFeedSymbolsAsync(string label, string dedupKey, int files, string status = "ready")
     {
         await using var ctx = Db.NewContext();
@@ -244,7 +256,7 @@ public sealed class ReleasePaletteSourceTests : PaletteSourceVisibilityTestBase
     /// </summary>
     private async Task SeedBuildReleaseAsync(
         AppDbContext? ctx, int organizationId, int projectId, string label, string status = "ready",
-        string bcTarget = ProjectBuildTarget.Current)
+        string bcTarget = ProjectBuildTarget.Current, string trigger = ProjectBuildTrigger.Manual)
     {
         var owned = ctx is null ? Db.NewContext() : null;
         var context = ctx ?? owned!;
@@ -275,6 +287,7 @@ public sealed class ReleasePaletteSourceTests : PaletteSourceVisibilityTestBase
                 ReleaseId = release.Id,
                 Status = ProjectBuildStatus.Ready,
                 BcTarget = bcTarget,
+                Trigger = trigger,
                 StartedAt = DateTime.UtcNow,
             });
             await context.SaveChangesAsync();

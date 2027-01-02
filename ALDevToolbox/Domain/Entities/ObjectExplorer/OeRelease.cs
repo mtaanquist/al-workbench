@@ -65,13 +65,15 @@ public class OeRelease
                && r.Status == "ready" && r.SourceFileCount == 0);
 
     /// <summary>
-    /// Leaves out the release of a build against a next version that indexed no objects:
-    /// those builds record compile results only (#1140), so opening one would show an
-    /// empty release. Pass the context's builds. Translates to SQL.
+    /// Leaves out the release of a build that indexed no objects: one against a next
+    /// version (#1140) or one of a pull request (#1972). Those builds record compile
+    /// results only, so opening one would show an empty release. Pass the context's
+    /// builds. Translates to SQL.
     /// </summary>
     public static Expression<Func<OeRelease, bool>> NotACheckOnlyBuild(IQueryable<OeProjectBuild> builds) =>
         r => r.SourceFileCount > 0
-             || !builds.Any(b => b.ReleaseId == r.Id && b.BcTarget != ProjectBuildTarget.Current);
+             || !builds.Any(b => b.ReleaseId == r.Id
+                                 && (b.BcTarget != ProjectBuildTarget.Current || b.Trigger == ProjectBuildTrigger.PullRequest));
 
     /// <summary>
     /// Explicit, source-derived identity for releases that must not import twice —

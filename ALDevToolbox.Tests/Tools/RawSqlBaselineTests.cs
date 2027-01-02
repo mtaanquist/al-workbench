@@ -160,6 +160,9 @@ public sealed class RawSqlBaselineTests
         ["ALDevToolbox/Services/ObjectExplorer/Projects/ProjectService.cs"] = new(
             "Row locks on the solution and the teams being saved, each naming organization_id from the principal (#1603).",
             new() { ["SetAccessAsync"] = 2 }),
+        ["ALDevToolbox/Services/ObjectExplorer/Projects/PullRequestBuildCleanup.cs"] = new(
+            "A session advisory lock and its unlock, keyed on the acting organisation's own id, so one cleanup runs per organisation (#1972); reads and writes no rows.",
+            new() { ["ClearStoredDataAsync"] = 2 }),
         ["ALDevToolbox/Services/Organizations/DatabaseUsageService.cs"] = new(
             "Storage figures: catalogue sizes, counts grouped by organization_id for the ids passed, and the snapshot row for the principal's organisation. The cross-org snapshot listing calls RequireSiteAdmin() first; the recompute runs from the scheduler with no request.",
             new()

@@ -314,10 +314,14 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 }
                 else
                 {
-                    await importer.ProcessReleaseAsync(job.ReleaseId, outcome.Uploads, job.StoreSymbolReference, ct).ConfigureAwait(false);
-                    await buildService.MarkCompiledResultsIngestedAsync(job.ReleaseId, ct).ConfigureAwait(false);
+                    // A pull-request build is compile-only, like a preview check (#1140):
+                    // the check run is written from its results and diagnostics, and the
+                    // commit it would index is indexed by the pipeline build once it
+                    // merges. So the Object Explorer index is skipped (#1972), and with it
+                    // the licence check, which reads indexed objects and is not shown on
+                    // GitHub; the pipeline build after the merge runs it.
+                    await importer.MarkReadyWithoutIngestAsync(job.ReleaseId, ct).ConfigureAwait(false);
                     finished = await buildService.MarkBuildReadyAsync(job.ReleaseId, outcome.BcVersion, ct).ConfigureAwait(false);
-                    if (finished) await buildService.RecordLicenceCheckAsync(job.ReleaseId, ct).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (superseded.IsCancellationRequested && !ct.IsCancellationRequested
@@ -357,8 +361,8 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                 finished = await buildService.MarkBuildFailedAsync(job.ReleaseId, message, ct).ConfigureAwait(false);
             }
 
-            // Closed while it ran, in a stretch the stop did not reach (the index work
-            // runs to the end once started): no check run, and no merge.
+            // Closed while it ran, in a stretch the stop did not reach: no check run,
+            // and no merge.
             if (!finished
                 && await StepAsideAsync(job, source, buildService, importer, checks, whenStopped: false).ConfigureAwait(false))
             {
@@ -645,11 +649,12 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
             // uploads in memory and the per-app build report. Partial success
             // (≥1 app compiled) still flips the release to ready; a build that
             // compiled nothing is a failure with the report explaining why.
-            // A pull-request build (#627) is the same clone/compile/ingest with three
-            // differences, all of which come from there being no user behind it: the
-            // repository under review is checked out at the head commit GitHub named,
-            // every clone authenticates as the app's installation, and the outcome is
-            // reported back as a check run. It also honours supersession - a newer
+            // A pull-request build (#627) is the same clone and compile, without the
+            // ingest (#1972) and with three differences, all of which come from there
+            // being no user behind it: the repository under review is checked out at
+            // the head commit GitHub named, every clone authenticates as the app's
+            // installation, and the outcome is reported back as a check run. It also
+            // honours supersession - a newer
             // push to the same pull request cancels this build through a linked token,
             // because compiling a commit nobody is looking at any more is work spent
             // on the wrong answer.

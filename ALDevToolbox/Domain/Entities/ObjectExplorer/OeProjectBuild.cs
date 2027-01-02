@@ -210,11 +210,13 @@ public class OeProjectBuild
 
     /// <summary>
     /// A build whose objects are in the Object Explorer, so it can be explored and
-    /// compared. Every current-version build; a preview check only if it ran before
-    /// checks stopped indexing their objects (#1140). Translates to SQL.
+    /// compared. Every current-version build a pipeline or a person asked for; a
+    /// preview check or a pull-request build only if it ran before those stopped
+    /// indexing their objects (#1140, #1972) and still holds them. Translates to SQL.
     /// </summary>
     public static readonly System.Linq.Expressions.Expression<Func<OeProjectBuild, bool>> HasIndexedObjects =
-        b => b.BcTarget == ProjectBuildTarget.Current || (b.Release != null && b.Release.SourceFileCount > 0);
+        b => (b.BcTarget == ProjectBuildTarget.Current && b.Trigger != ProjectBuildTrigger.PullRequest)
+             || (b.Release != null && b.Release.SourceFileCount > 0);
 }
 
 /// <summary>What asked for a <see cref="OeProjectBuild"/>.</summary>
