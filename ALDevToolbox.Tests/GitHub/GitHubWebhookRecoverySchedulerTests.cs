@@ -545,14 +545,11 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
     }
 
     [Fact]
-    public async Task A_pull_request_build_a_restart_cut_short_is_failed_and_its_check_run_closed()
+    public async Task A_pull_request_build_a_restart_cut_short_is_queued_to_build_again_at_its_current_head()
     {
         await ConfigureDeploymentAsync();
         await ConnectAsync();
-        var api = new FakeGitHubApi()
-            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
-                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson("ghs_installation"))
-            .On(new HttpMethod("PATCH"), $"/repos/{Repository}/check-runs/555", HttpStatusCode.OK, "{\"id\":555}");
+        var api = OrphanApi(PullRequestJson());
         var (projectId, repositoryId) = await SeedProjectAsync();
         var before = DateTime.UtcNow.AddMinutes(-10);
         var interrupted = await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building, before, 555);
@@ -562,22 +559,169 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
 
         await using var provider = BuildProvider(api);
         var scheduler = NewScheduler(provider);
-        // Queued by this process after it started: still in memory, still going to run.
-        var current = await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Queued, DateTime.UtcNow.AddMinutes(1), null);
 
-        (await scheduler.CloseOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(2);
+        (await scheduler.RequeueOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(2);
 
         await using var ctx = _db.NewContext();
         var statuses = await ctx.OeProjectBuilds.AsNoTracking().ToDictionaryAsync(b => b.Id, b => b);
         statuses[interrupted].Status.Should().Be(ProjectBuildStatus.Failed);
-        statuses[interrupted].FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.RestartedMessage);
+        statuses[interrupted].FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.RequeuedMessage);
         statuses[queued].Status.Should().Be(ProjectBuildStatus.Failed);
         statuses[manual].Status.Should().Be(ProjectBuildStatus.Queued);
-        statuses[current].Status.Should().Be(ProjectBuildStatus.Queued);
+
+        _queue.Reader.TryRead(out var job).Should().BeTrue("the pull request is built again");
+        var again = job.Should().BeOfType<GitHubPullRequestJob>().Subject;
+        again.PullRequestNumber.Should().Be(7);
+        again.HeadSha.Should().Be(CurrentHead, "the head GitHub has now, not the one the interrupted build was of");
+        again.OnlyProjectId.Should().Be(projectId);
+        _queue.Reader.TryRead(out _).Should().BeFalse("two builds of one pull request are one request");
 
         var patch = JsonDocument.Parse(api.Bodies.Single(b => b.Call.StartsWith("PATCH")).Body).RootElement;
-        patch.GetProperty("conclusion").GetString().Should().Be(GitHubCheckConclusion.Neutral);
+        patch.GetProperty("conclusion").GetString().Should().Be("cancelled",
+            "the old run must not pass a required check while the new build is on its way");
+        patch.GetProperty("output").GetProperty("title").GetString().Should().Be("Interrupted, building again");
+        patch.GetProperty("output").GetProperty("summary").GetString().Should().Be(GitHubWebhookRecoveryScheduler.RequeuedCheckMessage);
+        statuses[interrupted].FailureMessage.Should().NotContain("Re-run", "the page showing a build has no check to press it on");
+    }
+
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("unreachable")]
+    [InlineData("queue full")]
+    public async Task An_interrupted_build_that_cannot_be_queued_again_ends_as_cancelled_and_says_how_to_ask(string why)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync();
+        var api = why == "unreachable"
+            ? OrphanApi(pullRequest: null).On(HttpMethod.Get, $"/repos/{Repository}/pulls/7", HttpStatusCode.BadGateway, "{}")
+            : OrphanApi(PullRequestJson(state: why == "closed" ? "closed" : "open"));
+        var (projectId, repositoryId) = await SeedProjectAsync();
+        var interrupted = await SeedBuildAsync(
+            projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building, DateTime.UtcNow.AddMinutes(-10), 555);
+        var filler = new GitHubPullRequestJob(1, "a/b", "https://github.com/a/b.git", 1, "abc1234", "x", "main", "d");
+        if (why == "queue full")
+        {
+            while (_queue.TryEnqueue(filler)) { }
+        }
+
+        await using var provider = BuildProvider(api);
+        (await NewScheduler(provider).RequeueOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(1);
+
+        while (_queue.Reader.TryRead(out var left)) left.Should().BeSameAs(filler, "nothing was queued for the pull request");
+        await using var ctx = _db.NewContext();
+        var build = await ctx.OeProjectBuilds.AsNoTracking().SingleAsync(b => b.Id == interrupted);
+        build.Status.Should().Be(ProjectBuildStatus.Failed);
+        build.FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.OnBuild(GitHubWebhookRecoveryScheduler.RestartedMessage));
+        build.FailureMessage.Should().StartWith("AL Workbench restarted").And.NotContain("Re-run");
+
+        var patch = JsonDocument.Parse(api.Bodies.Single(b => b.Call.StartsWith("PATCH")).Body).RootElement;
+        patch.GetProperty("conclusion").GetString().Should().Be("cancelled", "neutral would let the pull request merge unbuilt (#1971)");
         patch.GetProperty("output").GetProperty("title").GetString().Should().Be("The build was interrupted");
+        patch.GetProperty("output").GetProperty("summary").GetString().Should().Contain("press Re-run on this check");
+    }
+
+    [Fact]
+    public async Task An_interrupted_build_is_not_queued_again_when_the_pull_request_is_already_building_since_the_restart()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync();
+        var api = OrphanApi(PullRequestJson());
+        var (projectId, repositoryId) = await SeedProjectAsync();
+        var interrupted = await SeedBuildAsync(
+            projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building, DateTime.UtcNow.AddMinutes(-10), 555);
+
+        await using var provider = BuildProvider(api);
+        var scheduler = NewScheduler(provider);
+        // Queued by this process after it started: still in memory, still going to run.
+        var current = await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Queued, DateTime.UtcNow.AddMinutes(1), null);
+
+        (await scheduler.RequeueOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(1);
+
+        _queue.Reader.TryRead(out _).Should().BeFalse("a delivery since the restart is already building it");
+        api.Calls.Should().NotContain(c => c.EndsWith("/pulls/7"));
+        await using var ctx = _db.NewContext();
+        var statuses = await ctx.OeProjectBuilds.AsNoTracking().ToDictionaryAsync(b => b.Id, b => b.Status);
+        statuses[interrupted].Should().Be(ProjectBuildStatus.Failed);
+        statuses[current].Should().Be(ProjectBuildStatus.Queued);
+        api.Bodies.Single(b => b.Call.StartsWith("PATCH")).Body.Should().Contain("\"cancelled\"");
+    }
+
+    [Fact]
+    public async Task A_commit_already_queued_again_after_an_earlier_restart_is_not_queued_a_second_time()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync();
+        var api = OrphanApi(PullRequestJson());
+        var (projectId, repositoryId) = await SeedProjectAsync();
+        // The first restart closed this one and queued the pull request again...
+        await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Failed,
+            DateTime.UtcNow.AddMinutes(-30), null, headSha: CurrentHead, failureMessage: GitHubWebhookRecoveryScheduler.RequeuedMessage);
+        // ...and the build that came of it was cut short too (it may be what brings the process down).
+        var again = await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building,
+            DateTime.UtcNow.AddMinutes(-10), 555, headSha: CurrentHead);
+
+        await using var provider = BuildProvider(api);
+        (await NewScheduler(provider).RequeueOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(1);
+
+        _queue.Reader.TryRead(out _).Should().BeFalse("one automatic retry per commit");
+        await using var ctx = _db.NewContext();
+        var build = await ctx.OeProjectBuilds.AsNoTracking().SingleAsync(b => b.Id == again);
+        build.Status.Should().Be(ProjectBuildStatus.Failed);
+        build.FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.OnBuild(GitHubWebhookRecoveryScheduler.RestartedMessage));
+        var patch = JsonDocument.Parse(api.Bodies.Single(b => b.Call.StartsWith("PATCH")).Body).RootElement;
+        patch.GetProperty("conclusion").GetString().Should().Be("cancelled");
+        patch.GetProperty("output").GetProperty("summary").GetString()
+            .Should().Be(GitHubWebhookRecoveryScheduler.OnCheck(GitHubWebhookRecoveryScheduler.RestartedMessage))
+            .And.Contain("press Re-run on this check");
+    }
+
+    [Fact]
+    public async Task Only_the_solutions_whose_build_was_interrupted_are_built_again()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync();
+        var api = OrphanApi(PullRequestJson())
+            .On(new HttpMethod("PATCH"), $"/repos/{Repository}/check-runs/556", HttpStatusCode.OK, "{\"id\":556}");
+        var before = DateTime.UtcNow.AddMinutes(-10);
+        var (first, firstRepository) = await SeedProjectAsync(name: "CRONUS Retail");
+        var (second, secondRepository) = await SeedProjectAsync(name: "CRONUS Wholesale");
+        var (finished, finishedRepository) = await SeedProjectAsync(name: "CRONUS Service");
+        await SeedBuildAsync(first, firstRepository, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building, before, 555);
+        await SeedBuildAsync(second, secondRepository, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Queued, before, 556);
+        var done = await SeedBuildAsync(finished, finishedRepository, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Ready, before, 557);
+
+        await using var provider = BuildProvider(api);
+        (await NewScheduler(provider).RequeueOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(2);
+
+        var queued = new List<GitHubPullRequestJob>();
+        while (_queue.Reader.TryRead(out var job)) queued.Add(job.Should().BeOfType<GitHubPullRequestJob>().Subject);
+        queued.Select(j => j.OnlyProjectId).Should().BeEquivalentTo(new int?[] { first, second },
+            "the solution whose build had finished keeps its answer");
+        queued.Should().OnlyContain(j => j.HeadSha == CurrentHead);
+        api.Calls.Count(c => c.EndsWith("/pulls/7")).Should().Be(1, "the pull request is read once for all of them");
+        api.Bodies.Where(b => b.Call.StartsWith("PATCH")).Select(b => b.Call[(b.Call.LastIndexOf('/') + 1)..])
+            .Should().BeEquivalentTo("555", "556");
+        await using var ctx = _db.NewContext();
+        (await ctx.OeProjectBuilds.AsNoTracking().SingleAsync(b => b.Id == done)).Status.Should().Be(ProjectBuildStatus.Ready);
+    }
+
+    [Fact]
+    public async Task A_requeue_that_falls_over_still_closes_the_check_runs()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync();
+        // Not a pull request at all: reading it throws something nobody planned for.
+        var api = OrphanApi("[]");
+        var (projectId, repositoryId) = await SeedProjectAsync();
+        await SeedBuildAsync(projectId, repositoryId, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building, DateTime.UtcNow.AddMinutes(-10), 555);
+
+        await using var provider = BuildProvider(api);
+        (await NewScheduler(provider).RequeueOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(1);
+
+        _queue.Reader.TryRead(out _).Should().BeFalse();
+        var patch = JsonDocument.Parse(api.Bodies.Single(b => b.Call.StartsWith("PATCH")).Body).RootElement;
+        patch.GetProperty("conclusion").GetString().Should().Be("cancelled", "the build is closed already, so its check must not spin");
+        patch.GetProperty("output").GetProperty("summary").GetString().Should().Contain("press Re-run on this check");
     }
 
     [Fact]
@@ -589,7 +733,8 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
             .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
                 HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson("ghs_installation"))
             .On(new HttpMethod("PATCH"), $"/repos/{Repository}/check-runs/555", HttpStatusCode.OK, "{\"id\":555}")
-            .On(new HttpMethod("PATCH"), $"/repos/{Repository}/check-runs/556", HttpStatusCode.OK, "{\"id\":556}");
+            .On(new HttpMethod("PATCH"), $"/repos/{Repository}/check-runs/556", HttpStatusCode.OK, "{\"id\":556}")
+            .On(HttpMethod.Get, $"/repos/{Repository}/pulls/7", HttpStatusCode.OK, PullRequestJson());
         var before = DateTime.UtcNow.AddMinutes(-10);
         // No repository on either build row: the fallback is all there is to go on.
         var (single, _) = await SeedProjectAsync(secondRepository: false, name: "CRONUS Retail Single");
@@ -598,7 +743,7 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
         var unknown = await SeedBuildAsync(several, null, ProjectBuildTrigger.PullRequest, ProjectBuildStatus.Building, before, 556);
 
         await using var provider = BuildProvider(api);
-        (await NewScheduler(provider).CloseOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(2);
+        (await NewScheduler(provider).RequeueOrphanedPullRequestBuildsAsync(CancellationToken.None)).Should().Be(2);
 
         api.Calls.Where(c => c.StartsWith("PATCH")).Should().ContainSingle()
             .Which.Should().EndWith("/check-runs/555", "with several repositories there is no telling which one holds run 556");
@@ -642,9 +787,9 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
         await using var ctx = _db.NewContext();
         var builds = await ctx.OeProjectBuilds.AsNoTracking().ToDictionaryAsync(b => b.Id, b => b);
         builds[hung].Status.Should().Be(ProjectBuildStatus.Failed);
-        builds[hung].FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.StuckBuildingMessage);
+        builds[hung].FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.OnBuild(GitHubWebhookRecoveryScheduler.StuckBuildingMessage));
         builds[lost].Status.Should().Be(ProjectBuildStatus.Failed);
-        builds[lost].FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.StuckWaitingMessage);
+        builds[lost].FailureMessage.Should().Be(GitHubWebhookRecoveryScheduler.OnBuild(GitHubWebhookRecoveryScheduler.StuckWaitingMessage));
         builds[longWait].Status.Should().Be(ProjectBuildStatus.Building);
         builds[waiting].Status.Should().Be(ProjectBuildStatus.Queued);
         builds[manual].Status.Should().Be(ProjectBuildStatus.Building);
@@ -658,7 +803,8 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
             ["556"] = "The build never started",
         });
         api.Bodies.Where(b => b.Call.StartsWith("PATCH"))
-            .Should().OnlyContain(b => b.Body.Contains("\"neutral\""), "nothing was learned about the code");
+            .Should().OnlyContain(b => b.Body.Contains("\"timed_out\""),
+                "nothing was learned about the code, and neutral would pass a required check (#1971)");
 
         (await scheduler.CloseStuckPullRequestBuildsAsync(CancellationToken.None)).Should().Be(0, "a closed build is closed once");
     }
@@ -684,6 +830,34 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
         _db.AddGitHubServices(services, api);
         return services.BuildServiceProvider();
     }
+
+    /// <summary>The head pull request 7 has on GitHub now; the interrupted builds were of an older one.</summary>
+    private const string CurrentHead = "def5678def5678def5678def5678def5678def56";
+
+    /// <summary>Check run 555 to close, and pull request 7 as GitHub has it now (null to leave it unanswered).</summary>
+    private static FakeGitHubApi OrphanApi(string? pullRequest)
+    {
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson("ghs_installation"))
+            .On(new HttpMethod("PATCH"), $"/repos/{Repository}/check-runs/555", HttpStatusCode.OK, "{\"id\":555}");
+        return pullRequest is null ? api : api.On(HttpMethod.Get, $"/repos/{Repository}/pulls/7", HttpStatusCode.OK, pullRequest);
+    }
+
+    private static string PullRequestJson(string state = "open") => $$"""
+        {
+          "number": 7,
+          "state": "{{state}}",
+          "updated_at": "2026-10-07T09:00:00Z",
+          "user": { "login": "erik" },
+          "author_association": "MEMBER",
+          "head": { "sha": "{{CurrentHead}}", "ref": "feature/vat", "repo": { "full_name": "{{Repository}}", "owner": { "login": "cronus-dk" } } },
+          "base": {
+            "ref": "main",
+            "repo": { "full_name": "{{Repository}}", "clone_url": "https://github.com/{{Repository}}.git", "default_branch": "main" }
+          }
+        }
+        """;
 
     /// <summary>The page count of <see cref="BusyLogApi"/>: five more than one sweep may read.</summary>
     private const int BusyLogPages = GitHubWebhookRecoveryScheduler.MaxPages + 5;
@@ -830,7 +1004,7 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
 
     private async Task<int> SeedBuildAsync(
         int projectId, int? repositoryId, string trigger, string status, DateTime startedAt, long? checkRunId,
-        DateTime? buildingStartedAt = null)
+        DateTime? buildingStartedAt = null, string headSha = "abc1234", string? failureMessage = null)
     {
         await using var ctx = _db.NewContext();
         var build = new OeProjectBuild
@@ -840,7 +1014,8 @@ public sealed class GitHubWebhookRecoverySchedulerTests : IDisposable
             Status = status,
             Trigger = trigger,
             PullRequestNumber = trigger == ProjectBuildTrigger.PullRequest ? 7 : null,
-            HeadSha = trigger == ProjectBuildTrigger.PullRequest ? "abc1234" : null,
+            HeadSha = trigger == ProjectBuildTrigger.PullRequest ? headSha : null,
+            FailureMessage = failureMessage,
             HeadRepositoryId = repositoryId,
             CheckRunId = checkRunId,
             StartedAt = startedAt,

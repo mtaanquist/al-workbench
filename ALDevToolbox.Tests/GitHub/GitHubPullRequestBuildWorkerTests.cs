@@ -328,6 +328,28 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_build_that_could_not_be_started_ends_its_check_as_cancelled()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectAsync(TestDb.DefaultOrgId, ConnectedInstallation, "cronus-dk");
+        await SeedSolutionTrackingTheRepositoryAsync();
+        var api = ApiChanging("app/src/Vat.al");
+        var builds = new ProjectBuildQueue();
+
+        // A branch name longer than the build row takes: the run is open by the time saving the build fails.
+        await NewWorker(api: api, builds: builds)
+            .RunOneAsync(NewJob() with { HeadRef = new string('x', 300) }, CancellationToken.None);
+
+        builds.Reader.TryRead(out _).Should().BeFalse();
+        var patch = System.Text.Json.JsonDocument.Parse(
+            api.Bodies.Single(b => b.Call.StartsWith("PATCH") && b.Call.Contains("/check-runs/555")).Body).RootElement;
+        patch.GetProperty("conclusion").GetString().Should().Be("cancelled",
+            "neutral would pass a required check for a pull request nobody compiled (#1971)");
+        patch.GetProperty("output").GetProperty("summary").GetString()
+            .Should().StartWith("AL Workbench could not start this build.").And.Contain("press Re-run on this check");
+    }
+
+    [Fact]
     public async Task A_pull_request_that_fails_a_check_gets_a_failed_check_and_no_build()
     {
         await ConfigureDeploymentAsync();
