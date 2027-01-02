@@ -47,9 +47,16 @@ read; pull requests and releases need write.
   business, as it is for a pull request a developer opens themselves.
 - **No**: the automation is paused with a plain reason, through the blocked-reason
   fields it already had. Losing one repository of several skips that repository with
-  the reason instead and leaves the rest running.
+  the reason instead and leaves the rest running; a repository written or cloned with
+  the person's own credential counts as one of the rest.
 - **No answer** (GitHub unreachable, rate limited): the run is skipped and tried again
-  at its next occasion. Nothing is paused and nothing is remembered.
+  at its next occasion. Nothing is paused and nothing is remembered. A push is put back
+  on the queue once, two minutes later, so a bad minute at GitHub does not leave the
+  commit unbuilt until the next push; a build whose turn comes while GitHub is not
+  answering is refused with that as its reason, which sends no build notification.
+- **The App is gone** (GitHub answers 401, 403 or 404 when asked for an installation
+  token: uninstalled or suspended): a standing refusal, not a missing answer, so the
+  automation is paused and says the App is no longer installed.
 - **Not asked**: a repository outside the installation (another organisation, or not
   among the repositories the App was installed on), Azure DevOps, a build a person
   started by hand and every write from a page keep the person's own credential. An

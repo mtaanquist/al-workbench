@@ -97,6 +97,11 @@ public sealed record GitHubPushCommit(
 /// could not vouch for all of them (or listed too many to keep). What
 /// <see cref="ExtensionChangeDetector"/> judges a build on push by.
 /// </param>
+/// <param name="Retried">
+/// True when the worker put this push back once itself, because GitHub could not say
+/// whether the person a pipeline builds on push as still has access (#1990). A push
+/// that was already put back is not put back again.
+/// </param>
 public sealed record GitHubPushJob(
     long InstallationId,
     string RepositoryFullName,
@@ -112,7 +117,8 @@ public sealed record GitHubPushJob(
     DateTime PushedAt,
     int CommitCount,
     IReadOnlyList<GitHubPushCommit> Commits,
-    IReadOnlyList<string>? ChangedPaths)
+    IReadOnlyList<string>? ChangedPaths,
+    bool Retried = false)
     : GitHubWebhookJob(InstallationId, RepositoryFullName, CloneUrl, DeliveryId)
 {
     /// <summary>

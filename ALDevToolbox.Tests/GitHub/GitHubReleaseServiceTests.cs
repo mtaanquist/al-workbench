@@ -229,6 +229,68 @@ public sealed class GitHubReleaseServiceTests : IDisposable
         await AssertBuildStillReadyAsync(seed.BuildId, "couldn't be reached");
     }
 
+    [Fact]
+    public async Task A_push_build_the_GitHub_App_was_not_given_the_repository_for_does_not_blame_the_person()
+    {
+        await ConnectOrganisationAsync();
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await MakeItAPushBuildWithALapsedTokenAsync(seed.BuildId);
+        var api = PublishableApi(existingRelease: false)
+            .On(HttpMethod.Get, "/user/4711", HttpStatusCode.OK, FakeGitHubApi.UserJson())
+            .On(HttpMethod.Get, $"/repos/{Repo}/collaborators/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+
+        await using (var ctx = _db.NewContext())
+        {
+            var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+            result.Published.Should().BeFalse();
+            result.Error.Should().Contain("was not given access to").And.NotContain("The person");
+        }
+
+        api.Calls.Should().NotContain(c => c.Contains("/releases"));
+        await AssertBuildStillReadyAsync(seed.BuildId, "AL Workbench GitHub App was not given access");
+    }
+
+    [Fact]
+    public async Task A_push_build_is_not_published_when_its_authoriser_has_no_github_account_connected()
+    {
+        await ConnectOrganisationAsync(linkUser: false);
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjectBuilds.Where(b => b.Id == seed.BuildId)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.Trigger, ProjectBuildTrigger.Push));
+        }
+        var api = PublishableApi(existingRelease: false);
+
+        await using (var ctx = _db.NewContext())
+        {
+            var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+            result.Published.Should().BeFalse();
+        }
+
+        api.Calls.Should().NotContain(c => c.Contains("/releases"));
+        await AssertBuildStillReadyAsync(seed.BuildId, "They need a connected GitHub account");
+    }
+
+    [Fact]
+    public async Task A_push_build_is_not_published_when_the_GitHub_App_is_no_longer_installed()
+    {
+        await ConnectOrganisationAsync();
+        var seed = await SeedAsync(publishTo: true, apps: [("CRONUS Core", "1.0.0.0")]);
+        await MakeItAPushBuildWithALapsedTokenAsync(seed.BuildId);
+        var api = PublishableApi(existingRelease: false)
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Forbidden, "{\"message\":\"This installation has been suspended\"}");
+
+        await using (var ctx = _db.NewContext())
+        {
+            var result = await NewService(ctx, api).PublishBuildAsync(seed.BuildId);
+            result.Published.Should().BeFalse();
+        }
+
+        await AssertBuildStillReadyAsync(seed.BuildId, "no longer installed");
+    }
+
     private async Task MakeItAPushBuildWithALapsedTokenAsync(int buildId)
     {
         await using var ctx = _db.NewContext();

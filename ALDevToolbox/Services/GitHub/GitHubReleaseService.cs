@@ -318,7 +318,23 @@ public sealed class GitHubReleaseService
         if (automated)
         {
             var linked = await _githubAccess.TryGetLinkedPermissionAsync(builderId, $"{owner}/{name}", ct);
-            canPush = linked.Permission == GitHubLinkedPermission.Unknown ? null : linked.CanWrite;
+            switch (linked.Permission)
+            {
+                // Not the person's doing, so the reason does not name them.
+                case GitHubLinkedPermission.OutsideInstallation:
+                    return NotPublished(
+                        $"The AL Workbench GitHub App was not given access to {owner}/{name}, so this build was not published there. An administrator of the GitHub organisation adds the repository to the App.");
+                case GitHubLinkedPermission.AppNotInstalled:
+                    return NotPublished(
+                        $"The AL Workbench GitHub App is no longer installed for this organisation, or is suspended there, so this build was not published to {owner}/{name}.");
+                case GitHubLinkedPermission.Unknown:
+                    canPush = null;
+                    break;
+                default:
+                    // Nobody linked counts as no: the message below says what to connect.
+                    canPush = linked.CanWrite;
+                    break;
+            }
         }
         else
         {

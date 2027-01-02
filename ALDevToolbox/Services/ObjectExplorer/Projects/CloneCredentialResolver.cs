@@ -66,6 +66,10 @@ public sealed class CloneCredentialResolver
     public const string UnansweredRefusal =
         "Left out of this build because GitHub did not say whether the person who turned this automatic build on can still open this repository. The next build asks again.";
 
+    /// <summary>Why an automatic build clones nothing when the GitHub App was uninstalled or suspended.</summary>
+    public const string AppNotInstalledRefusal =
+        "Left out of this build because the AL Workbench GitHub App is no longer installed for this organisation, or is suspended there.";
+
     /// <summary>What the log calls the personal access token.</summary>
     public const string BuildTokenSource = "the stored build token";
 
@@ -158,6 +162,8 @@ public sealed class CloneCredentialResolver
                     return new AutomatedClone([], access.Permission, NoAccessRefusal);
                 case GitHubLinkedPermission.Unknown:
                     return new AutomatedClone([], access.Permission, UnansweredRefusal);
+                case GitHubLinkedPermission.AppNotInstalled:
+                    return new AutomatedClone([], access.Permission, AppNotInstalledRefusal);
             }
         }
         return new AutomatedClone(await ResolveAsync(provider, ct), null, null);

@@ -36,6 +36,9 @@ public static class AutomatedBuilds
     public const string NoGitHubAccessMessage =
         "the person who turned this on no longer has access to this solution's repositories on GitHub.";
 
+    /// <summary>The pause when the GitHub App was uninstalled from the organisation or suspended there.</summary>
+    public const string AppNotInstalledMessage = ALDevToolbox.Services.GitHub.GitHubAccessService.AppNotInstalledMessage;
+
     /// <summary>
     /// Records why <paramref name="pipelineId"/>'s <paramref name="automation"/> could not
     /// start, or clears it with null. Writes only when the value changes.

@@ -371,12 +371,19 @@ public sealed class ProjectBuildImporter
                 switch (clone.Checked)
                 {
                     case GitHubLinkedPermission.Unknown: throw new AutomationSkippedException();
+                    case GitHubLinkedPermission.AppNotInstalled:
+                        throw new PlanValidationException(new Dictionary<string, string>
+                        {
+                            ["Pipeline"] = AutomatedBuilds.AppNotInstalledMessage,
+                        });
                     case GitHubLinkedPermission.None: refused++; break;
                     case null: own.Add(repository.Provider); break;
                     default: readable++; break;
                 }
             }
-            if (refused > 0 && readable == 0)
+            // Only when nothing is left to build from: a repository the person clones
+            // with their own credentials still builds, and the refused one is left out.
+            if (refused > 0 && readable == 0 && own.Count == 0)
             {
                 throw new PlanValidationException(new Dictionary<string, string>
                 {

@@ -1392,6 +1392,60 @@ public sealed class DependencyDriftServiceTests : IDisposable
             0, $"{RepoA} — {DependencyDriftService.AutomaticRepositoryNoAccessMessage}"));
     }
 
+    [Fact]
+    public async Task Losing_the_only_repository_the_GitHub_App_covers_is_one_repositorys_trouble_while_the_solution_has_one_outside_it()
+    {
+        // The other repository is in somebody else's organisation: it is written with the
+        // person's own account and was never asked about, so "none of them" would be wrong.
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA);
+        await using (var ctx = _db.NewContext())
+        {
+            ctx.OeProjectRepositories.Add(new OeProjectRepository
+            {
+                OrganizationId = _orgId,
+                ProjectId = projectId,
+                Provider = RepositoryProvider.GitHub,
+                Url = "https://github.com/customer-org/their-app",
+                DisplayName = "their-app",
+                AccessConfirmedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        var api = WritableApi(RepoA)
+            .On(HttpMethod.Get, PermissionPath(RepoA), HttpStatusCode.OK, FakeGitHubApi.PermissionJson("none"));
+        var (service, serviceCtx) = NewService(api);
+        await using var _ = serviceCtx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Should().Be(new AutomaticUpdatePullRequests(
+            0, $"{RepoA} — {DependencyDriftService.AutomaticRepositoryNoAccessMessage}"));
+    }
+
+    [Fact]
+    public async Task An_uninstalled_GitHub_App_stops_the_run_and_the_solution_says_so()
+    {
+        await ReadyAsync();
+        var projectId = await SeedSolutionAsync(RepoA);
+        await EnableAutoUpdatesAsync(projectId);
+        await SeedDriftAsync(RepoA, await SeedReleaseAsync(), await EnvironmentOfAsync(projectId));
+        var api = WritableApi(RepoA)
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+
+        var result = await service.OpenAutomaticPullRequestsAsync(projectId);
+
+        result.Blocked.Should().Be(DependencyDriftService.AutomaticAppNotInstalledMessage,
+            "skipping in silence every night would leave nobody knowing it had stopped");
+        result.Unanswered.Should().BeFalse();
+        api.Calls.Should().NotContain(c => !c.StartsWith("GET") && c.Contains("/repos/"));
+    }
+
     [Theory]
     [InlineData(FakeGitHubApi.Unreachable)]
     [InlineData(HttpStatusCode.BadGateway)]

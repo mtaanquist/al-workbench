@@ -221,6 +221,23 @@ public sealed class CloneCredentialResolverTests : IDisposable
     }
 
     [Fact]
+    public async Task An_automatic_build_clones_nothing_when_the_GitHub_App_is_no_longer_installed()
+    {
+        await ConnectOrganisationAsync();
+        await LinkGitHubAsync();
+        await StoreTokenAsync(RepositoryProvider.GitHub, GitHubPat);
+        var api = new FakeGitHubApi().On(HttpMethod.Post, "/app/installations/42/access_tokens",
+            HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        await using var ctx = _db.NewContext();
+
+        var clone = await NewResolver(ctx, api).ResolveForAutomationAsync(RepositoryProvider.GitHub, TrackedUrl);
+
+        clone.Credentials.Should().BeEmpty("the person's other credentials do not stand in for the App");
+        clone.Checked.Should().Be(GitHubLinkedPermission.AppNotInstalled);
+        clone.Refusal.Should().Be(CloneCredentialResolver.AppNotInstalledRefusal);
+    }
+
+    [Fact]
     public async Task An_automatic_build_of_a_repository_outside_the_installation_clones_as_the_person()
     {
         await ConnectOrganisationAsync();

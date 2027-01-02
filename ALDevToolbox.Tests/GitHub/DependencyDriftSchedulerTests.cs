@@ -238,6 +238,45 @@ public sealed class DependencyDriftSchedulerTests : IDisposable
             .Should().Be("stale", "no answer is neither a reason to pause nor proof the old reason has gone");
     }
 
+    /// <summary>
+    /// The pause for lost access is not a latch: the night GitHub says the person can
+    /// write again, the pull request is opened and the solution stops saying it is stuck.
+    /// </summary>
+    [Fact]
+    public async Task A_pause_for_lost_access_clears_the_night_the_person_can_write_again()
+    {
+        const string repo = "cronus-dk/payment-import";
+        var projectId = await SeedAsync(
+            UserStatus.Active, blocked: DependencyDriftService.AutomaticNoGitHubAccessMessage, repository: repo);
+        _db.OrgContext.CurrentUserId = await OwnerIdAsync(projectId);
+        await ConnectGitHubAsync();
+        var api = new FakeGitHubApi()
+            .On(HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+                HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson())
+            .On(HttpMethod.Get, "/installation/repositories", HttpStatusCode.OK,
+                FakeGitHubApi.InstallationRepositoriesJson(repo))
+            .On(HttpMethod.Get, "/repos/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .On(HttpMethod.Get, $"/repos/{repo}", HttpStatusCode.OK, FakeGitHubApi.RepositoryJson(repo))
+            .On(HttpMethod.Get, $"/repos/{repo}/git/trees/main", HttpStatusCode.OK,
+                "{\"sha\":\"tree\",\"truncated\":false,\"tree\":[{\"path\":\"app.json\",\"type\":\"blob\",\"sha\":\"b\"}]}")
+            .On(HttpMethod.Get, $"/repos/{repo}/contents/app.json", HttpStatusCode.OK,
+                FakeGitHubApi.FileContentsJson("app.json", BehindManifest))
+            .On(HttpMethod.Get, $"/repos/{repo}/pulls", HttpStatusCode.OK, "[]")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/ref/heads/", HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/ref/heads/main", HttpStatusCode.OK, "{\"object\":{\"sha\":\"main-head\"}}")
+            .On(HttpMethod.Get, $"/repos/{repo}/git/commits/", HttpStatusCode.OK, "{\"sha\":\"parent\",\"tree\":{\"sha\":\"base-tree\"}}")
+            .On(HttpMethod.Post, $"/repos/{repo}/git/", HttpStatusCode.Created, FakeGitHubApi.ShaJson("new"))
+            .On(HttpMethod.Post, $"/repos/{repo}/pulls", HttpStatusCode.Created,
+                $"{{\"number\":12,\"html_url\":\"https://github.com/{repo}/pull/12\"}}")
+            .LinkedAccountCan("write", repo);
+
+        (await NewScheduler(api).SweepAsync(CancellationToken.None)).Should().Be(1);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == projectId)).AutoUpdatePullRequestsBlocked
+            .Should().BeNull("the person can write again, so nothing is left to say");
+    }
+
     [Fact]
     public async Task The_nightly_pass_clears_a_workspace_files_pull_request_that_was_merged_since_the_last_check()
     {

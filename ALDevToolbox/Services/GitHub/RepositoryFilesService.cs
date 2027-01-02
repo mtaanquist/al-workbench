@@ -413,7 +413,9 @@ public sealed class RepositoryFilesService
                 left++;
             }
         }
-        blocked = await _drift.AutomaticNoAccessReasonAsync(userId, noAccess, confirmed, ct) ?? blocked;
+        var all = project.Urls.Select(DependencyDriftService.ToFullName).OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        blocked = await _drift.AutomaticNoAccessReasonAsync(userId, noAccess, all, confirmed, ct) ?? blocked;
 
         _logger.LogInformation(
             "Automatic workspace files pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories with files to update, {OpenedCount} pull requests opened, {UpdatedCount} open ones updated, {LeftCount} left alone because the same changes were already proposed (open or closed) or nothing was left to write.",
