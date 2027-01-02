@@ -87,6 +87,7 @@ public static class ObjectExplorerRegistration
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Import.ReleaseManagementService>();
         // Clears what pull-request builds stored before they became compile-only (#1972).
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.PullRequestBuildCleanup>();
+        services.AddSingleton<ALDevToolbox.Services.ObjectExplorer.Projects.PullRequestBuildCleanupSkips>();
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Explore.ObjectExplorerService>();
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.ProjectService>();
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.ProjectCustomerInfoService>();

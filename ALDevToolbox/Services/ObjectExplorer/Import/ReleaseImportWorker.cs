@@ -385,12 +385,6 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
                         source.PullRequestNumber, source.RepositoryFullName);
                 }
             }
-
-            // With the check run reported, clear a few of the pull-request builds that
-            // still hold .app files and indexed objects from before #1972. Best-effort
-            // inside; nothing about this build depends on it.
-            await scope.ServiceProvider.GetRequiredService<PullRequestBuildCleanup>()
-                .ClearStoredDataAsync(ct).ConfigureAwait(false);
         }
         finally
         {

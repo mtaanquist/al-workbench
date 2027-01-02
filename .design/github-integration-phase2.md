@@ -634,11 +634,16 @@ on every pull request, inline in the Files tab.
   `OeRelease.NotACheckOnlyBuild`).
 - **What earlier PR builds stored is cleared a few builds at a time.** PR builds from
   before #1972 hold `.app` files and a full index. `PullRequestBuildCleanup` removes both
-  for three finished PR builds of the organisation, oldest first, each time a PR build
-  has reported its check run, and leaves the build, its results, diagnostics and logs.
-  There is no migration and no scheduler: one statement over every stored build could run
-  past the command timeout, and an organisation that builds pull requests works through
-  its backlog on its own. One that no longer builds any keeps what it has.
+  for up to three finished PR builds of the organisation, oldest first, each time a PR
+  build ends, and leaves the build, its results, diagnostics and logs. It runs in
+  `ProjectBuildWorker` after the build has given its place in the queue back, so the push
+  build of a merge never waits behind it, and it starts no further build once 30 seconds
+  have passed. One cleanup runs per organisation at a time (a session advisory lock; a
+  second one skips). A build whose rows cannot be removed is logged and left alone until
+  the app restarts, so it does not hold up the builds behind it. There is no migration
+  and no scheduler: one statement over every stored build could run past the command
+  timeout, and an organisation that builds pull requests works through its backlog on its
+  own. One that no longer builds any keeps what it has.
 - **Supersession.** A `GitHubWebhookQueue` keyed on `(installation, repository, PR)`
   records the latest head SHA per key; a job whose SHA is no longer the latest is skipped
   when dequeued, and an in-flight build for the same key is cancelled through a linked
