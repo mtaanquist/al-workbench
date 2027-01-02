@@ -27,7 +27,12 @@ public static class GitHubCheckAnnotationLevel
     public const string Notice = "notice";
 }
 
-/// <summary>The conclusions the compile gate uses. GitHub defines more; these are the three that mean something here.</summary>
+/// <summary>
+/// The conclusions the compile gate uses. GitHub defines more; these are the ones that
+/// mean something here. Only <see cref="Success"/> and <see cref="Neutral"/> satisfy a
+/// required check, so a pull request the workbench failed to compile must end as
+/// neither (#1971).
+/// </summary>
 public static class GitHubCheckConclusion
 {
     /// <summary>Everything the build was asked to compile did.</summary>
@@ -36,8 +41,21 @@ public static class GitHubCheckConclusion
     /// <summary>At least one extension failed to compile, or the build failed as a whole.</summary>
     public const string Failure = "failure";
 
-    /// <summary>The build could not run at all, so nothing was learned about the code. Not a red X.</summary>
+    /// <summary>
+    /// The organisation chose not to build pull requests into this branch. GitHub counts
+    /// it as passing a required check, so it is for that deliberate answer only.
+    /// </summary>
     public const string Neutral = "neutral";
+
+    /// <summary>
+    /// The workbench could not start or finish the build (interrupted, could not start,
+    /// could not run). Nothing was learned about the code, so it is not a failure, and
+    /// it does not pass a required check.
+    /// </summary>
+    public const string Cancelled = "cancelled";
+
+    /// <summary>The build ran or waited past its time and was stopped. Does not pass a required check.</summary>
+    public const string TimedOut = "timed_out";
 }
 
 /// <summary>

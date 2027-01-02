@@ -50,6 +50,10 @@ public sealed class GitHubCheckRunService
     public static string CheckRunName(string solutionName, bool primary) =>
         primary ? BuildCheckName : $"{BuildCheckName} ({solutionName})";
 
+    /// <summary>How to get a pull request built again, said on every check the workbench gave up on.</summary>
+    internal const string BuildAgainHint =
+        "To build it again, press Re-run on this check, or use Build a pull request again on the Repositories list in AL Workbench.";
+
     private readonly AppDbContext _db;
     private readonly GitHubAppClient _github;
     private readonly PullRequestRuleService _rules;
@@ -177,14 +181,16 @@ public sealed class GitHubCheckRunService
     }
 
     /// <summary>
-    /// Completes an open check run as <c>neutral</c> when the build behind it never
-    /// started, or never finished because the workbench restarted under it (#1121),
-    /// so the pull request is not left with a tick spinning forever.
+    /// Completes an open check run when the build behind it never started, or never
+    /// finished because the workbench restarted under it or stopped it (#1121), so the
+    /// pull request is not left with a tick spinning forever.
     ///
-    /// <para><c>neutral</c> rather than <c>failure</c> for the same reason as
-    /// everywhere else here: nothing was learned about the code. Best-effort, like
-    /// the rest of this service - if GitHub refuses this too, the log is where the
-    /// reason lives.</para>
+    /// <para><paramref name="conclusion"/> is <c>cancelled</c> or <c>timed_out</c>,
+    /// never <c>neutral</c> or <c>failure</c>: nothing was learned about the code, so
+    /// it is not a red X, and GitHub lets a required check through on <c>neutral</c>,
+    /// which would let a pull request nobody compiled be merged (#1971). Best-effort,
+    /// like the rest of this service - if GitHub refuses this too, the log is where
+    /// the reason lives.</para>
     /// </summary>
     public async Task AbandonAsync(
         long installationId,
@@ -192,7 +198,8 @@ public sealed class GitHubCheckRunService
         long checkRunId,
         string reason,
         CancellationToken ct = default,
-        string title = "The build could not be started")
+        string title = "The build could not be started",
+        string conclusion = GitHubCheckConclusion.Cancelled)
     {
         var parts = repositoryFullName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2) return;
@@ -203,7 +210,7 @@ public sealed class GitHubCheckRunService
             await _github.UpdateCheckRunAsync(
                 token, parts[0], parts[1], checkRunId,
                 status: "completed",
-                conclusion: GitHubCheckConclusion.Neutral,
+                conclusion: conclusion,
                 title: title,
                 summary: reason,
                 ct: ct);
@@ -221,16 +228,17 @@ public sealed class GitHubCheckRunService
     /// its compiler diagnostics to decide what to say.
     ///
     /// <para>The three conclusions mean three different things, and the
-    /// distinction is deliberately simple:</para>
+    /// distinction is deliberately simple. Only the first passes a required check:</para>
     /// <list type="bullet">
     /// <item><description><c>success</c> - the build reached <c>ready</c> and the
     /// compiler reported no errors.</description></item>
     /// <item><description><c>failure</c> - the compiler reported at least one
     /// error, so the pull request does not build.</description></item>
-    /// <item><description><c>neutral</c> - the build could not run at all (no
+    /// <item><description><c>cancelled</c> - the build could not run at all (no
     /// symbols for the declared application version, the compiler unavailable, the
     /// commit gone). Nothing was learned about the code, so a red X would be a
-    /// claim we cannot support; the summary says what stopped it.</description></item>
+    /// claim we cannot support, and a pass would let code nobody compiled be merged
+    /// (#1971); the summary says what stopped it and how to build again.</description></item>
     /// </list>
     /// </summary>
     /// <param name="forkAuthor">
@@ -314,7 +322,7 @@ public sealed class GitHubCheckRunService
         }
         else
         {
-            conclusion = GitHubCheckConclusion.Neutral;
+            conclusion = GitHubCheckConclusion.Cancelled;
             title = "The build could not run";
         }
 
@@ -408,7 +416,7 @@ public sealed class GitHubCheckRunService
         {
             GitHubCheckConclusion.Success => "Everything compiled.",
             GitHubCheckConclusion.Failure => "The compiler reported errors. Each one is marked on its own line in the Files tab.",
-            _ => failureMessage ?? "The build could not run, so nothing was compiled.",
+            _ => (failureMessage ?? "The build could not run, so nothing was compiled.") + "\n\n" + BuildAgainHint,
         });
 
         // Where the code came from, when that is not "a branch of this

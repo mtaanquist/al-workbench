@@ -596,7 +596,7 @@ public sealed class GitHubPullRequestBuildWorker : QueueDrainWorker<GitHubWebhoo
                 {
                     await checks.AbandonAsync(
                         job.InstallationId, job.RepositoryFullName, openRun,
-                        "The workbench could not start this build. Push again, or look at the solution in the workbench.",
+                        "AL Workbench could not start this build. " + GitHubCheckRunService.BuildAgainHint,
                         ct).ConfigureAwait(false);
                 }
             }

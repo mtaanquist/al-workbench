@@ -588,9 +588,9 @@ public sealed class ProjectBuildImporter
     /// build is deliberately not resumed across a restart: by the time the process
     /// is back the head may have moved, and re-running would complete a check run
     /// about a commit nobody is looking at any more. After a restart
-    /// <see cref="GitHub.GitHubWebhookRecoveryScheduler"/> fails the build and
-    /// closes its check run, and the next push to the pull request is the recovery
-    /// (#1121).</para>
+    /// <see cref="GitHub.GitHubWebhookRecoveryScheduler"/> fails the build, closes
+    /// its check run as cancelled, and has the pull request read again and built at
+    /// its current head as a new build (#1121, #1971).</para>
     /// </summary>
     public async Task<(int ReleaseId, int BuildId)> StartPullRequestBuildAsync(
         int projectId,

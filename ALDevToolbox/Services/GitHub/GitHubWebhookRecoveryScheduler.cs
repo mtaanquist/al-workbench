@@ -20,18 +20,24 @@ namespace ALDevToolbox.Services.GitHub;
 /// so a pull-request delivery is resent only while its head is still the open pull
 /// request's head on GitHub.</para>
 ///
-/// <para><strong>Pull-request builds a restart cut short are closed.</strong> They
-/// are deliberately not resumed (see
+/// <para><strong>Pull-request builds a restart cut short are built again.</strong>
+/// The build itself is not resumed (see
 /// <see cref="ObjectExplorer.Projects.ProjectBuildImporter.StartPullRequestBuildAsync"/>),
 /// which used to leave the build row queued and the check run spinning on the pull
-/// request for good. The first pass after startup fails them and completes their
-/// check runs as neutral.</para>
+/// request for good. The first pass after startup fails them, completes their check
+/// runs as <c>cancelled</c>, and queues each pull request to be read again and built
+/// at its current head, the way "Build a pull request again" does
+/// (<see cref="PullRequestRebuildService"/>).</para>
 ///
 /// <para><strong>Pull-request builds stuck past their time are closed.</strong> Every
 /// pass fails a pull-request build building for longer than
 /// <see cref="StuckBuildingAfter"/> or waiting for longer than
-/// <see cref="StuckWaitingAfter"/>, completes its check run as neutral and stops its run,
-/// so a hang no longer holds a required check until somebody pushes again.</para>
+/// <see cref="StuckWaitingAfter"/>, completes its check run as <c>timed_out</c> and
+/// stops its run, so a hang no longer holds the check open until somebody pushes again.</para>
+///
+/// <para>Neither answer is <c>neutral</c>: GitHub lets a required check through on
+/// it, and a pull request the workbench never compiled must not become mergeable
+/// because the workbench fell over (#1971).</para>
 ///
 /// <para>The delivery log belongs to the App, not to any organisation, so the resend
 /// half reads no tenant data at all. The orphan half walks <c>organizations</c> (no
@@ -83,9 +89,14 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
     internal const string StuckWaitingMessage =
         "The build waited more than 12 hours to start and was given up. " + BuildAgainHint;
 
+    /// <summary>What the build and its check run say when a restart cut a pull-request build short and the pull request was queued again.</summary>
+    internal const string RequeuedMessage =
+        "The workbench restarted before this build finished, so the pull request is being built again at its newest commit "
+        + "and reports on a new check. If that does not appear, press Re-run on this check, "
+        + "or use Build a pull request again on the Repositories list in AL Workbench.";
+
     /// <summary>How to get a build closed by this scheduler going again, said on the build and on its check run.</summary>
-    private const string BuildAgainHint =
-        "To build it again, press Re-run on this check, or use Build a pull request again on the Repositories list in AL Workbench.";
+    private const string BuildAgainHint = GitHubCheckRunService.BuildAgainHint;
 
     private readonly IServiceProvider _services;
     private readonly GitHubWebhookQueue _queue;
@@ -161,7 +172,7 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
     {
         if (!_orphansClosed)
         {
-            await CloseOrphanedPullRequestBuildsAsync(ct).ConfigureAwait(false);
+            await RequeueOrphanedPullRequestBuildsAsync(ct).ConfigureAwait(false);
             _orphansClosed = true;
         }
         await CloseStuckPullRequestBuildsAsync(ct).ConfigureAwait(false);
@@ -596,23 +607,30 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
 
     /// <summary>
     /// Fails every pull-request build an earlier process left queued or building,
-    /// and completes its check run as neutral. Returns how many builds were closed.
-    /// Internal so a test can drive it without the poll loop.
+    /// completes its check run as <c>cancelled</c>, and queues its pull request to be
+    /// built again at its current head: once per repository and pull request, through
+    /// the same reader as "Build a pull request again", so the fork rules, the branch
+    /// rule and the rest are applied afresh. A pull request that cannot be queued
+    /// (closed, its repository no longer known, GitHub unreachable, the queue full)
+    /// keeps the cancelled check, which says how to build it again. Returns how many
+    /// builds were closed. Internal so a test can drive it without the poll loop.
     /// </summary>
-    internal Task<int> CloseOrphanedPullRequestBuildsAsync(CancellationToken ct) =>
+    internal Task<int> RequeueOrphanedPullRequestBuildsAsync(CancellationToken ct) =>
         CloseInEveryOrganizationAsync(
             b => b.StartedAt < _startedAt,
-            _ => (RestartedMessage, "The build was interrupted"),
+            _ => (RestartedMessage, "The build was interrupted", GitHubCheckConclusion.Cancelled),
             "interrupted",
+            requeue: true,
             ct);
 
     /// <summary>
     /// Fails every pull-request build that has been building longer than
     /// <see cref="StuckBuildingAfter"/> or waiting longer than
-    /// <see cref="StuckWaitingAfter"/>, completes its check run as neutral, and stops its
-    /// run if this process is running it. A hang used to leave the check spinning on the
-    /// pull request until somebody pushed again or the workbench restarted, and a
-    /// required check then blocked the merge. Returns how many builds were closed.
+    /// <see cref="StuckWaitingAfter"/>, completes its check run as <c>timed_out</c>, and
+    /// stops its run if this process is running it. A hang used to leave the check
+    /// spinning on the pull request until somebody pushed again or the workbench
+    /// restarted. Not built again by itself: what hung once is likely to hang again, and
+    /// the check says how to ask. Returns how many builds were closed.
     /// Internal so a test can drive it without the poll loop.
     /// </summary>
     internal Task<int> CloseStuckPullRequestBuildsAsync(CancellationToken ct)
@@ -624,16 +642,18 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
             b => (b.Status == ProjectBuildStatus.Building && (b.BuildingStartedAt ?? b.StartedAt) < buildingSince)
                  || (b.Status == ProjectBuildStatus.Queued && b.StartedAt < waitingSince),
             b => b.Status == ProjectBuildStatus.Building
-                ? (StuckBuildingMessage, "The build took too long")
-                : (StuckWaitingMessage, "The build never started"),
+                ? (StuckBuildingMessage, "The build took too long", GitHubCheckConclusion.TimedOut)
+                : (StuckWaitingMessage, "The build never started", GitHubCheckConclusion.TimedOut),
             "stuck",
+            requeue: false,
             ct);
     }
 
     private async Task<int> CloseInEveryOrganizationAsync(
         System.Linq.Expressions.Expression<Func<OeProjectBuild, bool>> which,
-        Func<OeProjectBuild, (string Message, string Title)> say,
+        Func<OeProjectBuild, (string Message, string Title, string Conclusion)> say,
         string what,
+        bool requeue,
         CancellationToken ct)
     {
         var orgs = await SweptOrganizations.ListAsync(_services, ct).ConfigureAwait(false);
@@ -647,7 +667,7 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
                 using var ambient = AmbientOrganizationScope.Enter(
                     AmbientOrganizationScope.OrganizationIdentity.ForOrganization(orgId, isSystem));
                 await using var scope = _services.CreateAsyncScope();
-                closed += await CloseInCurrentOrganizationAsync(scope.ServiceProvider, which, say, what, ct).ConfigureAwait(false);
+                closed += await CloseInCurrentOrganizationAsync(scope.ServiceProvider, which, say, what, requeue, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -664,8 +684,9 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
     private async Task<int> CloseInCurrentOrganizationAsync(
         IServiceProvider services,
         System.Linq.Expressions.Expression<Func<OeProjectBuild, bool>> which,
-        Func<OeProjectBuild, (string Message, string Title)> say,
+        Func<OeProjectBuild, (string Message, string Title, string Conclusion)> say,
         string what,
+        bool requeue,
         CancellationToken ct)
     {
         var db = services.GetRequiredService<AppDbContext>();
@@ -706,43 +727,134 @@ public sealed class GitHubWebhookRecoveryScheduler : PolledScheduler
             if (build.ReleaseId is int releaseId) _queue.CancelBuild(releaseId);
         }
 
-        var withRuns = builds.Where(b => b.CheckRunId is not null).ToList();
-        if (withRuns.Count == 0) return builds.Count;
-
         var status = await services.GetRequiredService<GitHubConnectionService>().GetStatusAsync(ct).ConfigureAwait(false);
         if (status.InstallationId is not long installationId)
         {
             _logger.LogInformation(
-                "Left {Count} check run(s) open: organisation {OrgId} no longer has GitHub connected.",
-                withRuns.Count, builds[0].OrganizationId);
+                "Left {Count} {What} pull-request build(s) as closed, check runs untouched: organisation {OrgId} no longer has GitHub connected.",
+                builds.Count, what, builds[0].OrganizationId);
             return builds.Count;
         }
 
-        var projectIds = withRuns.Select(b => b.ProjectId).Distinct().ToList();
+        var projectIds = builds.Select(b => b.ProjectId).Distinct().ToList();
         var repositories = await db.OeProjectRepositories.AsNoTracking()
             .Where(r => projectIds.Contains(r.ProjectId))
             .Select(r => new { r.Id, r.ProjectId, r.Url })
             .ToListAsync(ct).ConfigureAwait(false);
 
-        var checks = services.GetRequiredService<GitHubCheckRunService>();
-        foreach (var build in withRuns)
-        {
-            // The repository the pull request is on. Builds from before that was
-            // recorded fall back to the solution's only repository; with several,
-            // there is no telling which one holds the run.
-            var url = build.HeadRepositoryId is { } repositoryId
+        // The repository each pull request is on. Builds from before that was
+        // recorded fall back to the solution's only repository; with several,
+        // there is no telling which one holds the run.
+        var fullNames = builds.ToDictionary(
+            b => b.Id,
+            b => DependencyDriftService.ToFullName(b.HeadRepositoryId is { } repositoryId
                 ? repositories.FirstOrDefault(r => r.Id == repositoryId)?.Url
-                : repositories.Where(r => r.ProjectId == build.ProjectId).ToList() is { Count: 1 } only ? only[0].Url : null;
-            if (DependencyDriftService.ToFullName(url) is not { } fullName)
+                : repositories.Where(r => r.ProjectId == b.ProjectId).ToList() is { Count: 1 } only ? only[0].Url : null));
+
+        var requeued = requeue
+            ? await RequeueAsync(services, db, installationId, builds, fullNames, ct).ConfigureAwait(false)
+            : [];
+
+        var checks = services.GetRequiredService<GitHubCheckRunService>();
+        foreach (var build in builds.Where(b => b.CheckRunId is not null))
+        {
+            if (fullNames[build.Id] is not { } fullName)
             {
                 _logger.LogInformation(
                     "Left the check run of {What} build {BuildId} open: its repository is not known.", what, build.Id);
                 continue;
             }
-            var (message, title) = said[build.Id];
-            await checks.AbandonAsync(installationId, fullName, build.CheckRunId!.Value, message, ct, title: title)
+            var (message, title, conclusion) = said[build.Id];
+            if (requeued.Contains(build.Id)) (message, title) = (RequeuedMessage, "Interrupted, building again");
+            await checks.AbandonAsync(
+                    installationId, fullName, build.CheckRunId!.Value, message, ct, title: title, conclusion: conclusion)
                 .ConfigureAwait(false);
         }
         return builds.Count;
+    }
+
+    /// <summary>
+    /// Queues the pull requests behind <paramref name="builds"/> (already closed) to be
+    /// built again, once per repository and pull request, and answers the ids of the
+    /// builds whose pull request was queued. The pull request is read from GitHub as it
+    /// is now, so one that closed is not built and one that moved on is built at its
+    /// newest commit. Nothing is queued for a pull request that already has a build
+    /// started by this process: a delivery that arrived since startup is building it.
+    /// </summary>
+    private async Task<HashSet<int>> RequeueAsync(
+        IServiceProvider services,
+        AppDbContext db,
+        long installationId,
+        List<OeProjectBuild> builds,
+        Dictionary<int, string?> fullNames,
+        CancellationToken ct)
+    {
+        var requeued = new HashSet<int>();
+        var numbers = builds.Where(b => b.PullRequestNumber is not null).Select(b => b.PullRequestNumber!.Value).Distinct().ToList();
+        var projectIds = builds.Select(b => b.ProjectId).Distinct().ToList();
+        var startedSince = await db.OeProjectBuilds.AsNoTracking()
+            .Where(b => b.Trigger == ProjectBuildTrigger.PullRequest
+                        && b.StartedAt >= _startedAt
+                        && projectIds.Contains(b.ProjectId)
+                        && b.PullRequestNumber != null && numbers.Contains(b.PullRequestNumber.Value))
+            .Select(b => new { b.ProjectId, Number = b.PullRequestNumber!.Value })
+            .Distinct()
+            .ToListAsync(ct).ConfigureAwait(false);
+
+        var github = services.GetRequiredService<GitHubAppClient>();
+        var groups = builds
+            .Where(b => b.PullRequestNumber is not null && fullNames[b.Id] is not null)
+            .Where(b => !startedSince.Any(s => s.ProjectId == b.ProjectId && s.Number == b.PullRequestNumber))
+            .GroupBy(b => (Repository: fullNames[b.Id]!.ToLowerInvariant(), Number: b.PullRequestNumber!.Value));
+        foreach (var group in groups)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (repository, number) = group.Key;
+            PullRequestRebuildService.PullRequestRead read;
+            try
+            {
+                read = await PullRequestRebuildService.ReadAsync(
+                    github, _logger, installationId, fullNames[group.First().Id]!, number, deliveryId: "restart", ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is GitHubApiException or GitHubAppNotConfiguredException or HttpRequestException
+                                           or System.Text.Json.JsonException)
+            {
+                _logger.LogWarning(ex,
+                    "Could not read {Repository}#{Number} to build it again after a restart; its check says how to ask.", repository, number);
+                continue;
+            }
+            if (read.Job is not { } job)
+            {
+                _logger.LogInformation(
+                    "Did not build {Repository}#{Number} again after a restart: {Reason}", repository, number, read.Refusal);
+                continue;
+            }
+
+            // One solution interrupted: only it builds again. Several: the job builds
+            // every solution tracking the repository, as the delivery that started them did.
+            var interrupted = group.Select(b => b.ProjectId).Distinct().ToList();
+            if (interrupted.Count == 1) job = job with { OnlyProjectId = interrupted[0] };
+            // Nothing to stop: no process is running a build an earlier one queued.
+            if (!_queue.TryEnqueueRebuild(job, []))
+            {
+                _logger.LogWarning(
+                    "Could not queue {Repository}#{Number} to build again after a restart: the queue is full. Its check says how to ask.",
+                    repository, number);
+                continue;
+            }
+            _logger.LogInformation(
+                "Queued {Repository}#{Number} at {HeadSha} to build again: a restart cut its build short.",
+                repository, number, job.HeadSha);
+            requeued.UnionWith(group.Select(b => b.Id));
+        }
+
+        if (requeued.Count > 0)
+        {
+            await db.OeProjectBuilds
+                .Where(b => requeued.Contains(b.Id))
+                .ExecuteUpdateAsync(set => set.SetProperty(b => b.FailureMessage, RequeuedMessage), ct)
+                .ConfigureAwait(false);
+        }
+        return requeued;
     }
 }
