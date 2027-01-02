@@ -941,6 +941,65 @@ public sealed class GitHubAccessServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task An_answer_that_names_no_account_is_no_access()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        // Nothing to compare the linked id with, so the answer cannot be trusted to be about them.
+        var api = InstallationApi()
+            .On(HttpMethod.Get, PermissionRoute, HttpStatusCode.OK, "{\"permission\":\"admin\",\"role_name\":\"admin\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        var access = await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo);
+
+        access.Permission.Should().Be(GitHubLinkedPermission.None);
+        access.InstallationToken.Should().BeNull();
+    }
+
+    /// <summary>
+    /// An uninstalled or suspended App is a standing refusal, not a bad minute at GitHub:
+    /// asking again tomorrow gets the same answer, so it must not read as "unknown",
+    /// which only ever skips.
+    /// </summary>
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task An_installation_GitHub_will_not_issue_a_token_for_is_not_installed(HttpStatusCode refusal)
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi()
+            .On(HttpMethod.Post, "/app/installations/42/access_tokens", refusal, "{\"message\":\"Integration not found\"}");
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        var access = await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo);
+
+        access.Permission.Should().Be(GitHubLinkedPermission.AppNotInstalled);
+        access.InstallationToken.Should().BeNull();
+        access.CanRead.Should().BeFalse();
+        api.Calls.Should().NotContain(c => c.Contains(PermissionRoute));
+    }
+
+    [Fact]
+    public async Task A_token_GitHub_could_not_issue_just_now_is_still_unknown()
+    {
+        await ConfigureDeploymentAsync();
+        await ConnectOrganisationAsync();
+        var api = InstallationApi()
+            .On(HttpMethod.Post, "/app/installations/42/access_tokens", HttpStatusCode.ServiceUnavailable);
+        var (service, ctx) = NewService(api);
+        await using var _ = ctx;
+        await service.LinkAsync("the-code");
+
+        (await service.TryGetLinkedPermissionAsync(UserId, TrackedRepo)).Permission.Should().Be(GitHubLinkedPermission.Unknown);
+    }
+
+    [Fact]
     public async Task An_account_github_no_longer_has_is_no_access()
     {
         await ConfigureDeploymentAsync();

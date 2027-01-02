@@ -1367,7 +1367,8 @@ public sealed class DependencyDriftService
                 break;
             }
         }
-        blocked = await AutomaticNoAccessReasonAsync(userId, noAccess, confirmed, ct) ?? blocked;
+        var all = project.Urls.Select(ToFullName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        blocked = await AutomaticNoAccessReasonAsync(userId, noAccess, all, confirmed, ct) ?? blocked;
 
         _logger.LogInformation(
             "Automatic update pull requests for solution {ProjectId} as user {UserId}: {DueCount} repositories behind, {OpenedCount} pull requests opened.",
@@ -1420,6 +1421,8 @@ public sealed class DependencyDriftService
                 return new AutomaticWrite(null, false, Unanswered: true);
             case GitHubLinkedPermission.NotLinked:
                 return new AutomaticWrite(null, false, Blocked: AutomaticNotLinkedMessage);
+            case GitHubLinkedPermission.AppNotInstalled:
+                return new AutomaticWrite(null, false, Blocked: AutomaticAppNotInstalledMessage);
         }
 
         var (token, readiness) = await ResolveWriteTokenAsync(userId, ct);
@@ -1434,13 +1437,24 @@ public sealed class DependencyDriftService
     /// repository that was skipped when they can still reach another of the solution's
     /// repositories, and <see cref="AutomaticNoGitHubAccessMessage"/> when GitHub says
     /// they can reach none of them.
+    ///
+    /// <para><paramref name="solutionRepositories"/> is every GitHub repository on the
+    /// solution. One that is not in <paramref name="confirmed"/>, or that the GitHub App
+    /// does not cover, is written with the person's own account and was never asked
+    /// about, so it counts as one they can still reach: the pause is only for a person
+    /// with nothing left.</para>
     /// </summary>
     internal async Task<string?> AutomaticNoAccessReasonAsync(
-        int userId, IReadOnlyList<string> refused, IReadOnlyCollection<string> solutionRepositories, CancellationToken ct)
+        int userId, IReadOnlyList<string> refused, IReadOnlyCollection<string> solutionRepositories,
+        IReadOnlySet<string> confirmed, CancellationToken ct)
     {
         if (refused.Count == 0) return null;
         foreach (var other in solutionRepositories.Except(refused, StringComparer.OrdinalIgnoreCase))
         {
+            if (!confirmed.Contains(other))
+            {
+                return $"{refused[0]} — {AutomaticRepositoryNoAccessMessage}";
+            }
             // Only a definite no counts towards "none of them"; an answer GitHub did not
             // give leaves this the one repository's trouble.
             var access = await _access.TryGetLinkedPermissionAsync(userId, other, ct);
@@ -1486,6 +1500,9 @@ public sealed class DependencyDriftService
     public const string AutomaticNotLinkedMessage =
         "the person who turned this on has no GitHub account connected. They connect it on their "
         + "account page under Repository access.";
+
+    /// <summary>The pause when the GitHub App was uninstalled from the organisation or suspended there.</summary>
+    public const string AutomaticAppNotInstalledMessage = GitHubAccessService.AppNotInstalledMessage;
 
     /// <summary>The pause when GitHub says that person can no longer write to any of the solution's repositories.</summary>
     public const string AutomaticNoGitHubAccessMessage =

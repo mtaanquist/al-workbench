@@ -80,6 +80,14 @@ public enum GitHubLinkedPermission
     /// </summary>
     OutsideInstallation,
 
+    /// <summary>
+    /// GitHub refused to let the workbench act as the installation at all: the App was
+    /// uninstalled from the organisation or suspended there. A definite answer, unlike
+    /// <see cref="Unknown"/>: asking again tomorrow gets the same refusal, so the
+    /// automation is paused and says so rather than skipping in silence.
+    /// </summary>
+    AppNotInstalled,
+
     /// <summary>GitHub says the account cannot open the repository.</summary>
     None,
 
@@ -134,6 +142,14 @@ public sealed record GitHubLinkedAccess(GitHubLinkedPermission Permission, strin
 /// </summary>
 public sealed class GitHubAccessService
 {
+    /// <summary>
+    /// The pause an automation shows when GitHub no longer lets the workbench act as the
+    /// organisation's installation (<see cref="GitHubLinkedPermission.AppNotInstalled"/>).
+    /// </summary>
+    public const string AppNotInstalledMessage =
+        "the AL Workbench GitHub App is no longer installed for this organisation, or is suspended there. "
+        + "An administrator connects GitHub again under Administration → Repositories.";
+
     /// <summary>Provider discriminator stamped on the rows this service owns.</summary>
     public const string ProviderName = "github";
 
@@ -493,7 +509,18 @@ public sealed class GitHubAccessService
         var key = $"{userId}:{repoFullName!.ToLowerInvariant()}";
         try
         {
-            var token = await _github.GetInstallationTokenAsync(installationId, ct);
+            string token;
+            try
+            {
+                token = await _github.GetInstallationTokenAsync(installationId, ct);
+            }
+            catch (GitHubApiException ex) when (IsInstallationGone(ex))
+            {
+                _logger.LogWarning(ex,
+                    "GitHub would not issue a token for installation {InstallationId} ({StatusCode}): the GitHub App is uninstalled or suspended there, so nothing runs on user {UserId}'s behalf in {RepoFullName}.",
+                    installationId, (int)ex.StatusCode, userId, repoFullName);
+                return new(GitHubLinkedPermission.AppNotInstalled, null);
+            }
             if (_linkedPermissions.TryGetValue(key, out var entry) && _clock.GetUtcNow() - entry.AskedAt <= AnswerWindow)
             {
                 return Answer(entry.Permission, token);
@@ -514,6 +541,17 @@ public sealed class GitHubAccessService
         static GitHubLinkedAccess Answer(GitHubLinkedPermission permission, string token) =>
             new(permission, permission is GitHubLinkedPermission.Read or GitHubLinkedPermission.Write ? token : null);
     }
+
+    /// <summary>
+    /// Whether GitHub's refusal to mint an installation token is a standing one: 401
+    /// (the App's key no longer speaks for it), 403 (the installation is suspended) or
+    /// 404 (it was uninstalled). A rate limit also answers 403 and is not one of these.
+    /// </summary>
+    private static bool IsInstallationGone(GitHubApiException ex) =>
+        !ex.IsRateLimited
+        && ex.StatusCode is System.Net.HttpStatusCode.Unauthorized
+            or System.Net.HttpStatusCode.Forbidden
+            or System.Net.HttpStatusCode.NotFound;
 
     private async Task<GitHubLinkedPermission> AskLinkedPermissionAsync(
         string installationToken, int userId, long gitHubUserId, string owner, string repo, CancellationToken ct)

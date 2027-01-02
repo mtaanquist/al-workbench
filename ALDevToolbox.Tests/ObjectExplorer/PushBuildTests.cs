@@ -379,6 +379,100 @@ public sealed class PushBuildTests : IDisposable
             .Should().Be("an old reason.", "no answer neither pauses nor lifts a pause");
     }
 
+    /// <summary>
+    /// A minute's trouble at GitHub must not leave the commit unbuilt until somebody
+    /// pushes again: the push is put back once, and only once.
+    /// </summary>
+    [Fact]
+    public async Task A_push_GitHub_could_not_answer_for_is_put_back_on_the_queue_once()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await LinkWithADeadTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        var unreachable = InstallationApi()
+            .On(HttpMethod.Get, "/user/4711", System.Net.HttpStatusCode.OK, FakeGitHubApi.UserJson())
+            .On(HttpMethod.Get, $"/repos/{Repo}/collaborators/", FakeGitHubApi.Unreachable);
+        var queue = new GitHubWebhookQueue();
+        var worker = NewWorker(new ProjectBuildQueue(), unreachable, queue);
+        worker.SkippedPushRetryDelay = TimeSpan.Zero;
+
+        await worker.RunOneAsync(Push(), CancellationToken.None);
+        await worker.PendingPushRetry;
+
+        queue.Backlog.Should().Be(1);
+        queue.Reader.TryRead(out var again).Should().BeTrue();
+        var retry = again.Should().BeOfType<GitHubPushJob>().Subject;
+        retry.Retried.Should().BeTrue();
+        retry.HeadSha.Should().Be(Push().HeadSha);
+
+        // Still no answer on the retry: it is left for the next push.
+        await worker.RunOneAsync(retry, CancellationToken.None);
+        await worker.PendingPushRetry;
+        queue.Backlog.Should().Be(0, "a push is put back once, not for as long as GitHub is down");
+
+        // GitHub is back by the time another worker picks the retry up: the commit is built.
+        var healthy = NewWorker(new ProjectBuildQueue(), InstallationApi().LinkedAccountCan("read", Repo));
+        await healthy.RunOneAsync(retry, CancellationToken.None);
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.CountAsync(b => b.PipelineId == pipelineId && b.HeadSha == retry.HeadSha)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_push_is_not_built_and_building_on_push_is_paused_when_the_GitHub_App_is_no_longer_installed()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await LinkWithADeadTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        var api = new FakeGitHubApi().On(HttpMethod.Post, $"/app/installations/{ConnectedInstallation}/access_tokens",
+            System.Net.HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+        var queue = new GitHubWebhookQueue();
+        var worker = NewWorker(new ProjectBuildQueue(), api, queue);
+        worker.SkippedPushRetryDelay = TimeSpan.Zero;
+
+        await worker.RunOneAsync(Push(), CancellationToken.None);
+        await worker.PendingPushRetry;
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.AnyAsync()).Should().BeFalse();
+        (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).BuildOnPushBlocked
+            .Should().Be(AutomatedBuilds.AppNotInstalledMessage, "asking again gets the same refusal, so it is said rather than skipped");
+        queue.Backlog.Should().Be(0, "a standing refusal is not retried");
+    }
+
+    [Fact]
+    public async Task Losing_the_repositories_the_GitHub_App_covers_does_not_pause_while_another_still_builds_with_the_persons_token()
+    {
+        await ConnectAsync();
+        var owner = await SeedUserAsync();
+        await LinkWithADeadTokenAsync(owner);
+        await GiveTokenAsync(owner);
+        var (_, pipelineId) = await SeedSolutionAsync(owner, branch: "main");
+        await using (var ctx = _db.NewContext())
+        {
+            var projectId = await ctx.OePipelines.Where(p => p.Id == pipelineId).Select(p => p.ProjectId).SingleAsync();
+            ctx.OeProjectRepositories.Add(new OeProjectRepository
+            {
+                OrganizationId = TestDb.DefaultOrgId,
+                ProjectId = projectId,
+                Url = "https://github.com/customer-org/their-app",
+                Provider = RepositoryProvider.GitHub,
+                DisplayName = "their-app",
+                AccessConfirmedAt = DateTime.UtcNow,
+            });
+            await ctx.SaveChangesAsync();
+        }
+        var api = InstallationApi().LinkedAccountCan("none", Repo);
+
+        await NewWorker(new ProjectBuildQueue(), api).RunOneAsync(Push(), CancellationToken.None);
+
+        await using var read = _db.NewContext();
+        (await read.OeProjectBuilds.CountAsync(b => b.PipelineId == pipelineId)).Should().Be(1, "something is still buildable");
+        (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).BuildOnPushBlocked
+            .Should().BeNull("\"no access to this solution's repositories\" would not be true");
+    }
+
     [Fact]
     public async Task Losing_one_repository_of_several_still_builds_the_rest()
     {
@@ -960,7 +1054,7 @@ public sealed class PushBuildTests : IDisposable
     /// the organisation and the acting person come only from the ambient scope the
     /// worker enters, which is what makes "runs as the person who turned it on" real.
     /// </summary>
-    private GitHubPullRequestBuildWorker NewWorker(ProjectBuildQueue builds, FakeGitHubApi? api = null)
+    private GitHubPullRequestBuildWorker NewWorker(ProjectBuildQueue builds, FakeGitHubApi? api = null, GitHubWebhookQueue? queue = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IOrganizationContext>(new AmbientOnlyOrganizationContext());
@@ -1002,7 +1096,7 @@ public sealed class PushBuildTests : IDisposable
         services.AddScoped<GitHubCheckRunService>();
 
         return new GitHubPullRequestBuildWorker(
-            new GitHubWebhookQueue(), services.BuildServiceProvider(), new MaintenanceModeState(),
+            queue ?? new GitHubWebhookQueue(), services.BuildServiceProvider(), new MaintenanceModeState(),
             NullLogger<GitHubPullRequestBuildWorker>.Instance,
             new ALDevToolbox.Services.Workers.WorkerHeartbeatRegistry(TimeProvider.System));
     }

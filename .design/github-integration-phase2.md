@@ -1035,7 +1035,8 @@ checkbox in the pipeline editor). Mads chose one build per push on 2026-10-06:
   setting turned off, someone else has taken the automatic builds over, or the person it
   runs as is no longer active or can no longer manage the solution
   (`ProjectBuildService.EnsureAutomationStillOnAsync`). Their access on GitHub is asked
-  again too, per repository as it is cloned (#1990). The build fails with that reason
+  again too (#1990): when GitHub cannot say, the App is gone, or they can open none of
+  the repositories, the build is refused the same way, with that as its reason. The build fails with that reason
   and clones nothing. Such a refusal sends no build email and is not the build the next
   one is compared with. Only the first run is held to the pipeline's settings: Retry or
   Recover symbols on a finished build is a person's own choice and runs as them, and like a
@@ -1091,7 +1092,8 @@ checkbox in the pipeline editor). Mads chose one build per push on 2026-10-06:
   GitHub, the push is not built and building on push is **paused** with the reason
   on the pipeline page; losing one repository of several leaves that repository out of
   the build, which says so in its log, and a push GitHub could not answer for is skipped
-  without pausing (`build_on_push_blocked`), where anyone who manages the solution can
+  without pausing and put back on the queue once, two minutes later
+  (`GitHubPushJob.Retried`) (`build_on_push_blocked`), where anyone who manages the solution can
   take it over ("Resume with my access"); saving the pipeline does the same. The
   next push that starts a build lifts the pause.
 - **An ordinary pipeline build otherwise.** Trigger `push`; numbered and published like a

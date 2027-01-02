@@ -3,6 +3,7 @@ using ALDevToolbox.Domain.Entities.ObjectExplorer;
 using ALDevToolbox.Domain.ValueObjects;
 using ALDevToolbox.Services.ObjectExplorer;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
+using ALDevToolbox.Tests.GitHub;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -265,21 +266,144 @@ public sealed class AutomatedBuildRecheckTests : IDisposable
         build.FailureMessage.Should().BeNull("the earlier attempt's reason is no longer the build's");
     }
 
+    // ── GitHub is asked again about the person as the build's turn comes (#1990) ──
+
+    private const string Repo = "cronus-dk/customer-app";
+
+    private static FakeGitHubApi InstallationApi() =>
+        new FakeGitHubApi().On(HttpMethod.Post, "/app/installations/42/access_tokens",
+            System.Net.HttpStatusCode.Created, FakeGitHubApi.InstallationTokenJson());
+
+    /// <summary>
+    /// A build that was started while GitHub answered, and whose turn comes while it does
+    /// not: it is refused with that as its reason, which is one of the reasons that send
+    /// no build email - a nightly check that compiled nothing because GitHub was down is
+    /// not a compatibility failure.
+    /// </summary>
+    [Theory]
+    [InlineData(ProjectBuildTrigger.Push)]
+    [InlineData(ProjectBuildTrigger.PreviewCheck)]
+    public async Task A_waiting_build_is_refused_when_GitHub_can_no_longer_be_asked_about_the_person(string trigger)
+    {
+        var alice = await SeedUserAsync("alice@cronus.test");
+        var (projectId, pipelineId) = await SeedPipelineAsync(alice);
+        await TrackAndLinkAsync(projectId, alice);
+        var releaseId = await SeedBuildAsync(projectId, pipelineId, trigger, alice);
+        var api = InstallationApi().On(HttpMethod.Get, "/user/4711", FakeGitHubApi.Unreachable);
+
+        var refusal = await RefusalAsync(projectId, releaseId, alice, github: api);
+
+        refusal.Should().Be(ProjectBuildService.GitHubUnansweredRefusal);
+        ProjectBuildService.AutomationRefusals.Should().Contain(refusal, "such a build is not reported as a failure");
+        (await StatusAsync(releaseId)).Should().Be(ProjectBuildStatus.Queued, "nothing was cloned; the worker fails it with the reason");
+    }
+
+    [Fact]
+    public async Task A_waiting_build_is_refused_when_the_person_lost_every_repository_since_it_was_started()
+    {
+        var alice = await SeedUserAsync("alice@cronus.test");
+        var (projectId, pipelineId) = await SeedPipelineAsync(alice);
+        await TrackAndLinkAsync(projectId, alice);
+        var releaseId = await SeedBuildAsync(projectId, pipelineId, ProjectBuildTrigger.PreviewCheck, alice);
+
+        var refusal = await RefusalAsync(projectId, releaseId, alice, github: InstallationApi().LinkedAccountCan("none", Repo));
+
+        refusal.Should().Be(ProjectBuildService.GitHubNoAccessRefusal);
+        ProjectBuildService.AutomationRefusals.Should().Contain(refusal);
+    }
+
+    [Fact]
+    public async Task A_waiting_build_is_refused_when_the_GitHub_App_was_uninstalled_since_it_was_started()
+    {
+        var alice = await SeedUserAsync("alice@cronus.test");
+        var (projectId, pipelineId) = await SeedPipelineAsync(alice);
+        await TrackAndLinkAsync(projectId, alice);
+        var releaseId = await SeedBuildAsync(projectId, pipelineId, ProjectBuildTrigger.Push, alice);
+        var api = new FakeGitHubApi().On(HttpMethod.Post, "/app/installations/42/access_tokens",
+            System.Net.HttpStatusCode.NotFound, "{\"message\":\"Not Found\"}");
+
+        var refusal = await RefusalAsync(projectId, releaseId, alice, github: api);
+
+        refusal.Should().Be(ProjectBuildService.GitHubAppNotInstalledRefusal);
+        ProjectBuildService.AutomationRefusals.Should().Contain(refusal);
+    }
+
+    [Fact]
+    public async Task A_build_by_hand_does_not_ask_GitHub_about_the_person()
+    {
+        var alice = await SeedUserAsync("alice@cronus.test");
+        var (projectId, pipelineId) = await SeedPipelineAsync(alice);
+        await TrackAndLinkAsync(projectId, alice);
+        var releaseId = await SeedBuildAsync(projectId, pipelineId, ProjectBuildTrigger.Manual, alice);
+        var api = InstallationApi().On(HttpMethod.Get, "/user/4711", FakeGitHubApi.Unreachable);
+
+        var refusal = await RefusalAsync(projectId, releaseId, alice, github: api);
+
+        refusal.Should().BeNull();
+        api.Calls.Should().BeEmpty("a build a person started clones with their own credentials");
+    }
+
+    /// <summary>
+    /// Connects the organisation to GitHub, puts a confirmed repository of that
+    /// organisation on the solution, and links <paramref name="userId"/> to GitHub
+    /// account 4711.
+    /// </summary>
+    private async Task TrackAndLinkAsync(int projectId, int userId)
+    {
+        await _db.NewSystemSettingsService(_db.NewContext()).SaveGitHubAppAsync(new ALDevToolbox.Services.Operations.GitHubAppInput(
+            AppId: "123456", AppSlug: "al-workbench", ClientId: "Iv1.cronus",
+            ClientSecret: "s3cr3t", ClearClientSecret: false,
+            PrivateKeyPem: TestKeys.GitHubAppPem, ClearPrivateKey: false));
+        await using var ctx = _db.NewContext();
+        ctx.OrganizationSettings.Add(new OrganizationSettings
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            GitHubInstallationId = 42,
+            GitHubOrgLogin = "cronus-dk",
+            GitHubConnectedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        });
+        ctx.OeProjectRepositories.Add(new OeProjectRepository
+        {
+            OrganizationId = TestDb.DefaultOrgId,
+            ProjectId = projectId,
+            Url = $"https://github.com/{Repo}.git",
+            Provider = RepositoryProvider.GitHub,
+            DisplayName = "customer-app",
+            AccessConfirmedAt = DateTime.UtcNow,
+        });
+        await ctx.SaveChangesAsync();
+        await _db.LinkGitHubAccountAsync(userId);
+        await ctx.UserExternalLogins.Where(l => l.UserId == userId)
+            .ExecuteUpdateAsync(s => s.SetProperty(l => l.Subject, "4711"));
+    }
+
     /// <summary>
     /// Runs the build as <paramref name="userId"/>, the way the worker does, and returns
     /// the refusal it gave, or null when it got past the check. Past it, the build goes
     /// on to clone with dependencies this test does not provide, so whatever fails there
     /// is not a refusal.
     /// </summary>
-    private async Task<string?> RefusalAsync(int projectId, int releaseId, int userId, TimeProvider? clock = null)
+    private async Task<string?> RefusalAsync(
+        int projectId, int releaseId, int userId, TimeProvider? clock = null, FakeGitHubApi? github = null)
     {
         var context = _db.OrgContext;
         context.CurrentUserId = userId;
         await using var ctx = _db.NewContext();
         // Never reached when the build is refused: the check runs before anything is cloned.
+        // Only a test that puts a repository on the solution asks about clone credentials.
+        CloneCredentialResolver? credentials = null;
+        if (github is not null)
+        {
+            var client = _db.NewGitHubAppClient(ctx, github);
+            credentials = new CloneCredentialResolver(
+                new ALDevToolbox.Services.Account.UserRepositoryTokenService(
+                    ctx, context, NullLogger<ALDevToolbox.Services.Account.UserRepositoryTokenService>.Instance, _db.DataProtectionProvider),
+                _db.NewGitHubAccessService(ctx, client), context, NullLogger<CloneCredentialResolver>.Instance);
+        }
         var service = new ProjectBuildService(
             ctx, context, new ProjectAccess(ctx, context),
-            null!, null!, null!, null!, null!, null!, null!, clock ?? TimeProvider.System, NullLogger<ProjectBuildService>.Instance);
+            null!, null!, null!, null!, null!, credentials!, null!, clock ?? TimeProvider.System, NullLogger<ProjectBuildService>.Instance);
         try
         {
             await service.BuildAsync(projectId, releaseId, ct: TestContext.Current.CancellationToken);
