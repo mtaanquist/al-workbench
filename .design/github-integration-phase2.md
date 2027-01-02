@@ -1426,8 +1426,7 @@ and one for workspace file updates (`aldt/workspace-files`). Both off by default
   ones left open, because a repository's own workflows often finish later. Opt out of the
   second with `DISABLE_WORKBENCH_PR_MERGE_SCHEDULER=1`.
 - **Conditions.** Open, from the repository itself (not a fork), into the default branch;
-  GitHub says it merges without conflicts and is not `blocked` (see below for a required
-  review); every
+  GitHub says it merges without conflicts and its `mergeable_state` is not `blocked`; every
   check run on the commit has finished as success, neutral or skipped, including the
   workbench's own; any commit status is success. The merge names the head commit, so
   GitHub refuses it if the branch moved.
@@ -1436,17 +1435,8 @@ and one for workspace file updates (`aldt/workspace-files`). Both off by default
   required reviews. `github_workbench_branch_heads` records the commit the workbench last
   pushed to each of its branches; a branch counts only while every push built on the
   previous recorded one, from a branch created off the default branch. A person's commit
-  on the branch, under or over the workbench's, leaves it for a person to merge.
-- **Required reviews.** GitHub reports `blocked` for a missing review as well as a missing
-  check, and most organisations require a review on the default branch, so honouring every
-  `blocked` meant these pull requests never merged on their own. When `blocked`, the
-  workbench reads the base branch's ruleset rules and merges only if one of them is a
-  review rule, every required check it names has passed (as a check run or a commit
-  status), and no rule outside a short list of push and history rules applies. Anything
-  else, including a block it cannot see (classic branch protection), leaves it open. The
-  app must be on the ruleset's bypass list for GitHub to accept the merge.
-- **Visible reasons.** The sweep's own attempts log at Debug; it logs each pull request's
-  reason for staying open at Information once, when it changes, so the stored logs say why.
+  on the branch, under or over the workbench's, leaves it for a person to merge. Honouring
+  `blocked` keeps required reviews and checks in force as well.
 - **Merge method.** Squash when the repository allows it, else a merge commit, else rebase.
 - **Left out.** GitHub's native auto-merge and required status checks: both need a
   ruleset per repository. Pull requests opened before the setting existed have no

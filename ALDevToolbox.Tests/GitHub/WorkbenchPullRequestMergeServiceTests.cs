@@ -173,61 +173,6 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
     }
 
-    private const string ReviewRule = """{"type":"pull_request","parameters":{"required_approving_review_count":1}}""";
-
-    private static string RequiredChecks(params string[] contexts) =>
-        """{"type":"required_status_checks","parameters":{"required_status_checks":["""
-        + string.Join(",", contexts.Select(c => $$"""{"context":"{{c}}"}"""))
-        + "]}}";
-
-    [Fact]
-    public async Task A_pull_request_blocked_only_by_a_required_review_is_merged()
-    {
-        await ConfigureAsync(workspaceFiles: true);
-        await RecordHeadAsync(RepositoryFilesService.Branch);
-        var api = Api(RepositoryFilesService.Branch, mergeableState: "blocked",
-            rules: $"[{ReviewRule},{RequiredChecks("AL Workbench / Build")}]");
-
-        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Merged);
-    }
-
-    [Fact]
-    public async Task A_pull_request_missing_a_required_check_stays_open_even_past_a_review()
-    {
-        await ConfigureAsync(workspaceFiles: true);
-        await RecordHeadAsync(RepositoryFilesService.Branch);
-        var api = Api(RepositoryFilesService.Branch, mergeableState: "blocked",
-            rules: $"[{ReviewRule},{RequiredChecks("AL Workbench / Build", "CI / tests")}]");
-
-        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Blocked);
-        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
-    }
-
-    [Fact]
-    public async Task A_required_check_reported_as_a_commit_status_counts()
-    {
-        await ConfigureAsync(workspaceFiles: true);
-        await RecordHeadAsync(RepositoryFilesService.Branch);
-        var api = Api(RepositoryFilesService.Branch, mergeableState: "blocked",
-            rules: $"[{ReviewRule},{RequiredChecks("ci/legacy")}]");
-        api.On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/status", HttpStatusCode.OK,
-            """{"state":"success","total_count":1,"statuses":[{"context":"ci/legacy","state":"success"}]}""");
-
-        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Merged);
-    }
-
-    [Fact]
-    public async Task A_pull_request_blocked_by_a_rule_the_workbench_does_not_know_stays_open()
-    {
-        await ConfigureAsync(workspaceFiles: true);
-        await RecordHeadAsync(RepositoryFilesService.Branch);
-        var api = Api(RepositoryFilesService.Branch, mergeableState: "blocked",
-            rules: $$"""[{{ReviewRule}},{"type":"merge_queue"}]""");
-
-        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Blocked);
-        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
-    }
-
     [Fact]
     public async Task A_pull_request_moved_to_another_base_stays_open()
     {
@@ -615,8 +560,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         string? extraCheckRun = null,
         string baseRef = "main",
         int totalCount = 0,
-        bool ourCheck = true,
-        string rules = "[]")
+        bool ourCheck = true)
     {
         var ours = ourCheck
             ? """{"id":1,"name":"AL Workbench / Build","status":"completed","conclusion":"success"}"""
@@ -631,8 +575,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
             .On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/check-runs", HttpStatusCode.OK,
                 $$"""{"total_count":{{total}},"check_runs":[{{runs}}]}""")
             .On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/status", HttpStatusCode.OK,
-                """{"state":"pending","total_count":0,"statuses":[]}""")
-            .On(HttpMethod.Get, $"/repos/{Repository}/rules/branches/{baseRef}", HttpStatusCode.OK, rules)
+                """{"state":"pending","total_count":0}""")
             .On(HttpMethod.Get, $"/repos/{Repository}", HttpStatusCode.OK,
                 """{"default_branch":"main","allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true}""")
             .On(HttpMethod.Put, $"/repos/{Repository}/pulls/{Number}/merge", HttpStatusCode.OK,

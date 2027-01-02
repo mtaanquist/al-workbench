@@ -47,8 +47,7 @@ public sealed record WorkbenchAutoMergeSettings(bool VersionUpdates, bool Worksp
 /// pull-request build's check run. Every condition is checked again against GitHub at
 /// that moment, and anything short of a clean yes leaves the pull request open for a
 /// person: a conflict, a check of somebody else's that failed or is still running, a
-/// branch rule GitHub says is not met yet (other than a required review, which the
-/// workbench merges past for its own commits), or a commit pushed after the build. The merge itself
+/// branch rule GitHub says is not met yet, or a commit pushed after the build. The merge itself
 /// names the head commit that was built, so GitHub refuses it if the branch moved in
 /// between.</para>
 ///
@@ -294,6 +293,13 @@ public sealed class WorkbenchPullRequestMergeService
             {
                 return Skip(WorkbenchMergeOutcome.Conflicts, repositoryFullName, number, "it has conflicts");
             }
+            // The app may be allowed past the repository's rules, but its own merges should
+            // not be: a required review or check that is still missing leaves it open.
+            if (state.MergeableState == "blocked")
+            {
+                return Skip(WorkbenchMergeOutcome.Blocked, repositoryFullName, number, "the repository's rules do not allow it yet");
+            }
+
             var settingsOnGitHub = await _github.GetMergeMethodsAsync(token, owner, repo, ct);
             if (!string.Equals(state.BaseRef, settingsOnGitHub.DefaultBranch, StringComparison.Ordinal))
             {
@@ -322,16 +328,6 @@ public sealed class WorkbenchPullRequestMergeService
                     $"these checks have not passed: {string.Join(", ", notPassed)}");
             }
 
-            // GitHub says "blocked" for a required review as well as for a required check.
-            // The app may be on the ruleset's bypass list, but only a missing review is
-            // let past, and only for the workbench's own commits: a required check that
-            // is missing, or any rule not understood here, leaves the pull request open.
-            if (state.MergeableState == "blocked"
-                && await WhyBlockedAsync(token, owner, repo, state.BaseRef, headSha, checks, ct) is { } blockedBy)
-            {
-                return Skip(WorkbenchMergeOutcome.Blocked, repositoryFullName, number, blockedBy);
-            }
-
             var methods = settingsOnGitHub;
             var method = methods.Squash ? "squash" : methods.MergeCommit ? "merge" : "rebase";
             var refusal = await _github.MergePullRequestAsync(token, owner, repo, number, headSha, method, ct);
@@ -353,55 +349,6 @@ public sealed class WorkbenchPullRequestMergeService
                 "Could not merge pull request #{PullRequestNumber} on {Repository}; it stays open.", number, repositoryFullName);
             return WorkbenchMergeOutcome.Refused;
         }
-    }
-
-    /// <summary>
-    /// Ruleset rules that do not stop the workbench merging its own pull request once every
-    /// check has passed: the review rule (the one thing let past), the required checks (each
-    /// confirmed passed by name), and rules about pushes and history that a merge meets.
-    /// </summary>
-    private static readonly HashSet<string> RulesMetByOwnMerge = new(StringComparer.Ordinal)
-    {
-        "pull_request", "required_status_checks", "deletion", "non_fast_forward",
-        "required_linear_history", "creation", "required_signatures",
-    };
-
-    /// <summary>
-    /// Why a pull request GitHub calls blocked must stay open, or null when the only thing
-    /// missing is a review the workbench may merge past. Reads the base branch's ruleset
-    /// rules: without a review rule there, the block comes from somewhere this cannot see
-    /// (classic branch protection, say), so it stays open.
-    /// </summary>
-    private async Task<string?> WhyBlockedAsync(
-        string token, string owner, string repo, string baseRef, string headSha, GitHubCheckRuns checks, CancellationToken ct)
-    {
-        var rules = await _github.GetBranchRulesAsync(token, owner, repo, baseRef, ct);
-        var other = rules.RuleTypes.Where(t => !RulesMetByOwnMerge.Contains(t)).Distinct().ToList();
-        if (other.Count > 0)
-        {
-            return $"the repository's rules do not allow it yet (rules: {string.Join(", ", other)})";
-        }
-        if (!rules.RuleTypes.Contains("pull_request"))
-        {
-            return "the repository's rules do not allow it yet";
-        }
-        if (rules.RequiredCheckContexts.Count > 0)
-        {
-            var passed = checks.Runs
-                .Where(r => r.Status == "completed" && r.Conclusion is not null && PassingConclusions.Contains(r.Conclusion))
-                .Select(r => r.Name)
-                .Concat(await _github.ListPassedStatusContextsAsync(token, owner, repo, headSha, ct))
-                .ToHashSet(StringComparer.Ordinal);
-            var missing = rules.RequiredCheckContexts.Where(c => !passed.Contains(c)).Distinct().ToList();
-            if (missing.Count > 0)
-            {
-                return $"these required checks have not passed: {string.Join(", ", missing)}";
-            }
-        }
-        _logger.LogInformation(
-            "Merging the workbench's pull request on {Owner}/{Repo} without the review its rules ask for: every check passed and every commit is the workbench's own.",
-            owner, repo);
-        return null;
     }
 
     /// <summary>
