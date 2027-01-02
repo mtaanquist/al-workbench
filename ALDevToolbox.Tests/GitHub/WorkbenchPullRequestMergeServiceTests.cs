@@ -196,6 +196,37 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_rate_limited_status_read_is_not_reported_as_a_missing_permission()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        var api = Api(RepositoryFilesService.Branch);
+        api.On(HttpMethod.Get, $"/repos/{Repository}/commits/{HeadSha}/status", HttpStatusCode.Forbidden,
+            """{"message":"API rate limit exceeded for installation ID 42."}""");
+
+        (await TryMergeAsync(api)).Should().Be(WorkbenchMergeOutcome.Refused);
+        api.Calls.Should().NotContain(c => c.StartsWith("PUT"));
+    }
+
+    [Fact]
+    public async Task The_sweep_logs_again_when_the_reason_changes()
+    {
+        await ConfigureAsync(workspaceFiles: true);
+        await RecordHeadAsync(RepositoryFilesService.Branch);
+        using var logs = new CapturingLoggerProvider();
+        var api = Api(RepositoryFilesService.Branch, mergeableState: "blocked");
+        var scheduler = NewScheduler(api, logs);
+        await scheduler.SweepAsync(default);
+
+        api.On(HttpMethod.Get, $"/repos/{Repository}/pulls/{Number}", HttpStatusCode.OK,
+            PullJson(RepositoryFilesService.Branch, Repository, HeadSha, "false", "dirty"));
+        await scheduler.SweepAsync(default);
+
+        logs.Messages.Where(m => m.StartsWith("Information: Left the workbench's pull request")).Should().HaveCount(2)
+            .And.Contain(m => m.Contains("conflicts"));
+    }
+
+    [Fact]
     public async Task A_pull_request_moved_to_another_base_stays_open()
     {
         await ConfigureAsync(workspaceFiles: true);
@@ -515,7 +546,7 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         services.AddScoped(sp =>
         {
             var ctx = sp.GetRequiredService<Data.AppDbContext>();
-            return NewService(ctx, api);
+            return NewService(ctx, api, logs);
         });
         services.AddScoped(sp =>
         {
@@ -537,9 +568,11 @@ public sealed class WorkbenchPullRequestMergeServiceTests : IDisposable
         return await NewService(ctx, api).TryMergeAsync(InstallationId, Repository, Number, HeadSha);
     }
 
-    private WorkbenchPullRequestMergeService NewService(Data.AppDbContext ctx, FakeGitHubApi api) =>
-        new(ctx, _db.OrgContext, _db.NewGitHubAppClient(ctx, api), _db.NewOrganizationConfigService(ctx),
-            NullLogger<WorkbenchPullRequestMergeService>.Instance)
+    private WorkbenchPullRequestMergeService NewService(Data.AppDbContext ctx, FakeGitHubApi api, CapturingLoggerProvider? logs = null) =>
+        new(ctx, _db.OrgContext, _db.NewGitHubAppClient(ctx, api, logs: logs), _db.NewOrganizationConfigService(ctx),
+            logs is null
+                ? NullLogger<WorkbenchPullRequestMergeService>.Instance
+                : new LoggerFactory([logs]).CreateLogger<WorkbenchPullRequestMergeService>())
         {
             MergeablePollDelay = TimeSpan.Zero,
         };

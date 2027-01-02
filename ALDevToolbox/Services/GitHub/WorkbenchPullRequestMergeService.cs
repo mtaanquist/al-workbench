@@ -326,7 +326,7 @@ public sealed class WorkbenchPullRequestMergeService
             {
                 combined = await _github.GetCombinedStatusAsync(token, owner, repo, headSha, ct);
             }
-            catch (GitHubApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            catch (GitHubStatusesNotReadableException)
             {
                 // A commit status the workbench cannot read may be a failing one, so this
                 // is a stop, not a pass. The app needs "Commit statuses: Read", accepted on

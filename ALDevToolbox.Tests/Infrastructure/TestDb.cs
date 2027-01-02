@@ -554,7 +554,7 @@ public sealed class TestDb : IDisposable
     /// registration's business, not this fixture's.
     /// </summary>
     public ALDevToolbox.Services.GitHub.GitHubAppClient NewGitHubAppClient(
-        AppDbContext ctx, HttpMessageHandler handler, TimeProvider? clock = null)
+        AppDbContext ctx, HttpMessageHandler handler, TimeProvider? clock = null, ILoggerProvider? logs = null)
     {
         var http = new HttpClient(handler, disposeHandler: false)
         {
@@ -565,7 +565,9 @@ public sealed class TestDb : IDisposable
         http.DefaultRequestHeaders.UserAgent.ParseAdd("ALDevToolbox");
         return new ALDevToolbox.Services.GitHub.GitHubAppClient(
             http, NewSystemSettingsService(ctx), _memoryCache, clock ?? TimeProvider.System,
-            NullLogger<ALDevToolbox.Services.GitHub.GitHubAppClient>.Instance);
+            logs is null
+                ? NullLogger<ALDevToolbox.Services.GitHub.GitHubAppClient>.Instance
+                : new LoggerFactory([logs]).CreateLogger<ALDevToolbox.Services.GitHub.GitHubAppClient>());
     }
 
     /// <summary>
