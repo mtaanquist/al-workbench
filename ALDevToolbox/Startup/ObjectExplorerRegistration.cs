@@ -85,6 +85,8 @@ public static class ObjectExplorerRegistration
                 ActivatorUtilities.CreateInstance<ALDevToolbox.Services.ObjectExplorer.Import.ProjectBuildWorker>(sp, workerSlot));
         }
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Import.ReleaseManagementService>();
+        // Clears what pull-request builds stored before they became compile-only (#1972).
+        services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.PullRequestBuildCleanup>();
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Explore.ObjectExplorerService>();
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.ProjectService>();
         services.AddScoped<ALDevToolbox.Services.ObjectExplorer.Projects.ProjectCustomerInfoService>();

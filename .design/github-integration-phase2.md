@@ -617,8 +617,28 @@ on every pull request, inline in the Files tab.
 - **A PR build is an `OeProjectBuild`** with `trigger = pull_request`, `Branch` = head ref,
   `pull_request_number`, `head_sha`, `check_run_id`, no pipeline and no user, all apps
   selected. It rides the existing `ReleaseImportQueue` through a new
-  `ReleaseImportSource.PullRequestBuild` case so its symbols resolve and its Release
-  ingests exactly as a manual build's do.
+  `ReleaseImportSource.PullRequestBuild` case so its symbols resolve as a manual build's
+  do.
+- **A PR build is compile-only** (#1972). The check run is written from the build row, its
+  results and its diagnostics, and nothing else reads a PR build: no deployment takes one
+  and no build compiles against one. So, like a nightly preview check (#1140), it does
+  only what the check needs. Its Release goes `ready` holding no files
+  (`ReleaseImportService.MarkReadyWithoutIngestAsync`) instead of being indexed into the
+  Object Explorer; the commit is indexed by the pipeline build once it merges. It imports
+  no Microsoft or vendor release (it links the Microsoft one when the catalogue already
+  has it; the compile takes its symbols from the downloaded artifact and the feeds either
+  way). It stores no `.app` files, so there is nothing to download from it. And it runs no
+  licence check, which reads indexed objects and was never shown on GitHub; the pipeline
+  build after the merge runs it. The Object Explorer's pickers, the build compare and the
+  command palette leave such a release out (`OeProjectBuild.HasIndexedObjects`,
+  `OeRelease.NotACheckOnlyBuild`).
+- **What earlier PR builds stored is cleared a few builds at a time.** PR builds from
+  before #1972 hold `.app` files and a full index. `PullRequestBuildCleanup` removes both
+  for three finished PR builds of the organisation, oldest first, each time a PR build
+  has reported its check run, and leaves the build, its results, diagnostics and logs.
+  There is no migration and no scheduler: one statement over every stored build could run
+  past the command timeout, and an organisation that builds pull requests works through
+  its backlog on its own. One that no longer builds any keeps what it has.
 - **Supersession.** A `GitHubWebhookQueue` keyed on `(installation, repository, PR)`
   records the latest head SHA per key; a job whose SHA is no longer the latest is skipped
   when dequeued, and an in-flight build for the same key is cancelled through a linked
@@ -1879,4 +1899,6 @@ existing extension in a repository, and any MCP surface for the webhook flow.
 Open item, deliberately not solved here: **pull-request builds are never pruned.** Every
 push to an open pull request leaves a Release and an `OeProjectBuild` row behind, so a busy
 repository accumulates them indefinitely; retention for those rows wants a policy an admin
-can see and set, which is its own piece of work rather than a number picked here.
+can see and set, which is its own piece of work rather than a number picked here. Since
+#1972 those rows are small (results, diagnostics and logs; no index and no `.app` files),
+so what accumulates is the record of each build, not its output.

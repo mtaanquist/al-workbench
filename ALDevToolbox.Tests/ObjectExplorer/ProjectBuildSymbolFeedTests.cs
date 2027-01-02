@@ -1752,6 +1752,56 @@ public sealed class ProjectBuildSymbolFeedTests : IDisposable
         nuget.Downloads.Should().Equal("18.0.41.62505");
     }
 
+    // A pull-request build only has to answer the check run (#1972): it compiles
+    // against the same symbols, and leaves nothing behind but its results.
+    [Fact]
+    public async Task A_pull_request_build_compiles_but_imports_no_release_and_keeps_no_app_files()
+    {
+        var (projectId, releaseId, buildId) = await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjectBuilds.Where(b => b.Id == buildId)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.Trigger, ProjectBuildTrigger.PullRequest));
+        }
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        Status(outcome, "CRONUS Continia Extension").Should().Be(ProjectBuildResultStatus.Compiled);
+        Status(outcome, "CRONUS Base Extension").Should().Be(ProjectBuildResultStatus.Compiled);
+        outcome.Uploads.Should().NotBeEmpty("the worker reads a build with no uploads as one that compiled nothing");
+        _tools.SeenVersions["CRONUS Continia Extension"][CoreId].Should().Be("29.0.0.199323",
+            "the feed symbols are still there to compile against");
+        (await ArtifactsAsync(buildId)).Should().BeEmpty("nothing deploys a pull-request build or compiles against it");
+
+        await using var read = _db.NewContext();
+        var microsoftId = await read.OeReleases.AsNoTracking()
+            .Where(r => r.DedupKey == ParentDedupKey).Select(r => r.Id).SingleAsync();
+        outcome.ParentReleaseId.Should().Be(microsoftId, "the Microsoft release the catalogue already has is linked as it is");
+        (await read.OeReleases.AsNoTracking().AnyAsync(r => r.Kind == "third_party"))
+            .Should().BeFalse("the vendor's symbols are compiled against, not put in the Object Explorer");
+        (await LinksAsync(releaseId)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_pull_request_build_does_not_import_the_Microsoft_release_the_catalogue_lacks()
+    {
+        var (projectId, releaseId, buildId) = await SeedAsync(parentStatus: null);
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjectBuilds.Where(b => b.Id == buildId)
+                .ExecuteUpdateAsync(s => s.SetProperty(b => b.Trigger, ProjectBuildTrigger.PullRequest));
+        }
+
+        var outcome = await BuildAsync(projectId, releaseId);
+
+        Status(outcome, "CRONUS Base Extension").Should().Be(ProjectBuildResultStatus.Compiled,
+            "the compile takes Microsoft's symbols from the downloaded artifact, not from the catalogue");
+        outcome.ParentReleaseId.Should().BeNull();
+        await using var read = _db.NewContext();
+        (await read.OeReleases.AsNoTracking().CountAsync(r => r.Id != releaseId))
+            .Should().Be(0, "a check imports no release of its own");
+    }
+
     [Fact]
     public async Task A_next_major_build_compiles_against_the_insider_artifact_with_the_beta_compiler()
     {

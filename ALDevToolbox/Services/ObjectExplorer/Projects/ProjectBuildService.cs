@@ -229,6 +229,13 @@ public sealed class ProjectBuildService
             await _db.SaveChangesAsync(ct);
         }
 
+        // A pull-request build is a check and nothing more: it compiles, and its results
+        // and diagnostics become the check run. Like a preview check (#1140) it puts no
+        // objects in the Object Explorer, so it imports no Microsoft or vendor release
+        // for them to refer to, and it keeps no .app files (#1972).
+        var isPullRequest = build?.Trigger == ProjectBuildTrigger.PullRequest;
+        var indexesObjects = options.Target == BcBuildTarget.Current && !isPullRequest;
+
         // A build started by a push checks the pushed repository out at the push's own
         // commit, through the same option a pull-request build uses for its head. The
         // row carries it so a restart-resumed job builds the same commit (#1079).
@@ -520,10 +527,11 @@ public sealed class ProjectBuildService
                 //    artifact we already downloaded. A preview check indexes no
                 //    objects of its own (#1140), so it has no references to resolve:
                 //    it links the catalogue's preview when there is one and imports
-                //    nothing.
+                //    nothing. Nor does a pull-request build (#1972). Neither needs the
+                //    import to compile: the Microsoft symbols were unpacked above.
                 //    Built from stored symbols, there is no Microsoft release to link.
                 parentReleaseId = resolved is null || download is null ? null
-                    : options.Target == BcBuildTarget.Current
+                    : indexesObjects
                         ? await EnsureParentReleaseAsync(resolved, download, releaseId, ct)
                         : await ExistingParentReleaseAsync(resolved, ct);
             }
@@ -535,8 +543,9 @@ public sealed class ProjectBuildService
             // 4b. Put each vendor package the feeds resolved into the Object
             //     Explorer, once per (app id, version), so our code's references
             //     into it resolve (#901, Part 4). Best-effort, like the parent. Not
-            //     for a preview check, which has no references to resolve (#1140).
-            IReadOnlyList<int> dependencyReleaseIds = options.Target == BcBuildTarget.Current
+            //     for a preview check or a pull-request build, which have no
+            //     references to resolve (#1140, #1972).
+            IReadOnlyList<int> dependencyReleaseIds = indexesObjects
                 ? await EnsureVendorReleasesAsync(fromFeeds, symbolsDir, parentReleaseId, releaseId, logs, ct)
                 : [];
 
@@ -727,7 +736,10 @@ public sealed class ProjectBuildService
             // captured logs are persisted in the finally so they survive a throw too).
             if (build is not null)
             {
-                await PersistArtifactsAsync(build, artifacts, sources, ct);
+                // A pull-request build keeps none: nothing can deploy it and no other
+                // build reads it as a symbol, so its .app files would only take space
+                // (#1972). Its results and diagnostics are what the check run reports.
+                await PersistArtifactsAsync(build, isPullRequest ? [] : artifacts, sources, ct);
                 await PersistSharedDependenciesAsync(build, sharedDependencies, ct);
             }
 

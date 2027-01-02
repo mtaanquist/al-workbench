@@ -1642,8 +1642,8 @@ public sealed class ProjectService
         }
         if (!build.HasObjects)
         {
-            // Preview checks only record whether the code compiles (#1140).
-            throw new McpException($"Build {buildId} is a preview check: it records compile results only, so it can't be compared. Use get_solution_build for its errors.");
+            // Preview checks and pull-request builds only record whether the code compiles (#1140, #1972).
+            throw new McpException($"Build {buildId} is a preview check or a pull request build: it records compile results only, so it can't be compared. Use get_solution_build for its errors.");
         }
         return (build.ProjectId, build.ReleaseId.Value);
     }

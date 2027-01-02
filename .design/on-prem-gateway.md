@@ -1674,9 +1674,9 @@ change." An online Solution (hosting set to Microsoft's cloud) and an online env
 checked at all, and get no answer rather than "not checked".
 
 **On the build: a warning, per environment.** Once a build is ready and its objects indexed, the
-import worker calls `ProjectBuildService.RecordLicenceCheckAsync`, for pipeline builds and
-pull-request builds alike, before it prepares or makes any automatic deployment; a preview check is
-skipped (it is never deployed). It checks each linked, not-missing on-premises environment of the
+import worker calls `ProjectBuildService.RecordLicenceCheckAsync` for a pipeline build, before it
+prepares or makes any automatic deployment; a preview check and a pull-request build are
+skipped (neither is ever deployed, and neither indexes its objects, #1972). It checks each linked, not-missing on-premises environment of the
 Solution that is **Production, or that a deployment pipeline drawing from the build's pipeline
 targets** (a test tier included), each on its own, and stores the answers as
 `oe_project_builds.licence_check` (jsonb, migration `20270410000000_RecordBuildLicenceCheck`): per
