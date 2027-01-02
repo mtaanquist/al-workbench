@@ -173,15 +173,26 @@ public sealed class PullRequestRebuildService
     /// </summary>
     /// <exception cref="GitHubApiException">GitHub refused the call.</exception>
     /// <exception cref="GitHubAppNotConfiguredException">No usable App registration on this deployment.</exception>
-    internal async Task<PullRequestRead> ReadAsync(
+    internal Task<PullRequestRead> ReadAsync(
+        long installationId, string repositoryFullName, int number, string deliveryId, CancellationToken ct) =>
+        ReadAsync(_github, _logger, installationId, repositoryFullName, number, deliveryId, ct);
+
+    /// <summary>
+    /// <see cref="ReadAsync(long, string, int, string, CancellationToken)"/> for a caller
+    /// with no request behind it (the restart clean-up in
+    /// <see cref="GitHubWebhookRecoveryScheduler"/>), which has a client but no user to
+    /// build this service for.
+    /// </summary>
+    internal static async Task<PullRequestRead> ReadAsync(
+        GitHubAppClient github, ILogger log,
         long installationId, string repositoryFullName, int number, string deliveryId, CancellationToken ct)
     {
         if (repositoryFullName.Split('/') is not [var owner, var name])
         {
             return new(null, "Not started: the repository address is not one GitHub knows.");
         }
-        var token = await _github.GetInstallationTokenAsync(installationId, ct);
-        using var document = await _github.GetPullRequestDocumentAsync(token, owner, name, number, ct);
+        var token = await github.GetInstallationTokenAsync(installationId, ct);
+        using var document = await github.GetPullRequestDocumentAsync(token, owner, name, number, ct);
         if (document is null) return new(null, $"Not started: GitHub has no pull request #{number} on {repositoryFullName}.");
 
         var pullRequest = document.RootElement;
@@ -196,7 +207,7 @@ public sealed class PullRequestRebuildService
         }
 
         var job = GitHubPullRequestJobReader.Read(
-            installationId, repository, pullRequest, deliveryId, _logger, isOpened: false, isRetarget: false);
+            installationId, repository, pullRequest, deliveryId, log, isOpened: false, isRetarget: false);
         return job is null
             ? new(null, $"Not started: AL Workbench does not build pull request #{number}. It may come from a fork outside your organisation, or its branch name cannot be used.")
             : new(job, null);

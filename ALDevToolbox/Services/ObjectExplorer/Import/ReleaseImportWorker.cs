@@ -215,7 +215,7 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
     ///
     /// <para>The build's own failures are captured on the build row exactly as a
     /// manual build's are - <see cref="GitHubCheckRunService.CompleteAsync"/> then
-    /// reads that row and says <c>failure</c> or <c>neutral</c> accordingly - so
+    /// reads that row and says <c>failure</c> or <c>cancelled</c> accordingly - so
     /// this method swallows them rather than letting them reach the base class's
     /// last-resort net, which would leave the check run stuck <c>in_progress</c>
     /// forever.</para>
@@ -399,7 +399,7 @@ public class ReleaseImportWorker : QueueDrainWorker<ReleaseImportJob>
     /// should. One that something else already closed (the restart clean-up, or the
     /// sweep that stops builds running far past their time) is left as that left it,
     /// check run included. One a newer build of the same commit replaced is failed as
-    /// replaced and its check run closed as neutral, so it does not spin beside the new
+    /// replaced and its check run closed as cancelled, so it does not spin beside the new
     /// one. <paramref name="whenStopped"/> says the build's run was stopped, in which
     /// case it is ended as replaced even when the newer build has no row yet.
     /// </summary>

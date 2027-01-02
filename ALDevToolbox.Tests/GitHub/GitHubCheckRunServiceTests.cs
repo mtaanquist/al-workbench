@@ -8,6 +8,7 @@ using ALDevToolbox.Services;
 using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Tests.Infrastructure;
 using AwesomeAssertions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using ALDevToolbox.Services.Operations;
 
@@ -100,7 +101,7 @@ public sealed class GitHubCheckRunServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task An_abandoned_run_is_completed_as_neutral_on_the_installation_token()
+    public async Task An_abandoned_run_is_completed_as_cancelled_on_the_installation_token()
     {
         // The run is opened before the build is queued. A failure between the two
         // would otherwise leave the pull request with a tick spinning forever.
@@ -114,11 +115,35 @@ public sealed class GitHubCheckRunServiceTests : IDisposable
         var patch = api.Bodies.Single(b => b.Call.StartsWith("PATCH"));
         var body = JsonDocument.Parse(patch.Body).RootElement;
         body.GetProperty("status").GetString().Should().Be("completed");
-        body.GetProperty("conclusion").GetString().Should().Be(GitHubCheckConclusion.Neutral,
-            "nothing was learned about the code, so a red X would be a claim we cannot support");
+        body.GetProperty("conclusion").GetString().Should().Be(GitHubCheckConclusion.Cancelled,
+            "nothing was learned about the code, so it is no red X, and neutral would pass a required check (#1971)");
         body.GetProperty("output").GetProperty("summary").GetString()
             .Should().Contain("could not start");
         api.Credentials.Single(c => c.Call.StartsWith("PATCH")).Token.Should().Be(InstallationToken);
+    }
+
+    [Fact]
+    public async Task A_build_that_could_not_run_does_not_pass_the_check_and_says_how_to_build_again()
+    {
+        await ConfigureDeploymentAsync();
+        var seed = await SeedBuildAsync();
+        await using (var seedCtx = _db.NewContext())
+        {
+            await seedCtx.OeProjectBuilds.Where(b => b.Id == seed.BuildId).ExecuteUpdateAsync(set => set
+                .SetProperty(b => b.Status, ProjectBuildStatus.Failed)
+                .SetProperty(b => b.FailureMessage, "No symbols for Business Central 27.0."));
+        }
+
+        var api = ApiWithChecks();
+        var conclusion = await CompleteAsync(api, seed.ReleaseId);
+
+        conclusion.Should().Be(GitHubCheckConclusion.Cancelled);
+        var body = JsonDocument.Parse(api.Bodies.Single(b => b.Call.StartsWith("PATCH")).Body).RootElement;
+        body.GetProperty("conclusion").GetString().Should().Be("cancelled",
+            "GitHub lets a required check through on neutral, and nothing was compiled");
+        var summary = body.GetProperty("output").GetProperty("summary").GetString();
+        summary.Should().Contain("No symbols for Business Central 27.0.");
+        summary.Should().Contain("press Re-run on this check");
     }
 
     [Fact]
