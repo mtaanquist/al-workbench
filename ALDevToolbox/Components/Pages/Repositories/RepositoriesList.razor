@@ -252,7 +252,7 @@
                     }
                     @if (_canUseGitHub)
                     {
-                        var anyPaused = SelectedRows().Any(r => r.Paused is not null);
+                        var anyPaused = SelectedRows().Any(r => r.Paused is { CanTakeOver: true });
                         <button type="button" class="btn btn--sm" disabled="@(_busy || !anyPaused)" @onclick="TakeOverAsync"
                                 title="@(anyPaused ? "Run the paused automatic pull requests and builds of the selected repositories' solutions in your name" : "Nothing is paused on the selected repositories' solutions")">
                             <Icon Name="circle-play" Width="14" Height="14" />
@@ -1703,7 +1703,7 @@
     /// <summary>The ticked rows' solutions that have something paused, as the list shows now.</summary>
     private List<int> PausedSelectedSolutionIds() =>
         Filtered()
-            .Where(r => _selected.Contains(r.RepositoryId) && r.FullName is not null && r.Paused is not null)
+            .Where(r => _selected.Contains(r.RepositoryId) && r.FullName is not null && r.Paused is { CanTakeOver: true })
             .Select(r => r.SolutionId)
             .Distinct()
             .ToList();

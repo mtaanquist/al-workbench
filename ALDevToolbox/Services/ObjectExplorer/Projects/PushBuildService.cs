@@ -18,13 +18,10 @@ namespace ALDevToolbox.Services.ObjectExplorer.Projects;
 public sealed class PushBuildService
 {
     private readonly AppDbContext _db;
-    private readonly AutomationPauseService? _pauses;
+    private readonly AutomationPauseService _pauses;
 
-    /// <param name="pauses">
-    /// Pauses everything a person turned on when a push finds them gone (#1990). Optional
-    /// so a reader of what is due can be built from a context alone.
-    /// </param>
-    public PushBuildService(AppDbContext db, AutomationPauseService? pauses = null)
+    /// <param name="pauses">Pauses everything a person turned on when a push finds them gone (#1990).</param>
+    public PushBuildService(AppDbContext db, AutomationPauseService pauses)
     {
         _db = db;
         _pauses = pauses;
@@ -217,7 +214,7 @@ public sealed class PushBuildService
     {
         // The person behind it is gone: that pauses everything they turned on, with one
         // reason naming them, instead of this pipeline alone.
-        if (_pauses is not null && await _pauses.PauseIfDepartedAsync(AutomationRef.BuildOnPush(pipelineId), reason, ct)) return;
+        if (await _pauses.PauseIfDepartedAsync(AutomationRef.BuildOnPush(pipelineId), reason, ct)) return;
         await AutomatedBuilds.SetBlockedAsync(_db, pipelineId, PipelineAutomation.BuildOnPush, reason, ct);
     }
 }

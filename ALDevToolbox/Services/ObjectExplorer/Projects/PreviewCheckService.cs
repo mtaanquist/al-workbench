@@ -30,11 +30,11 @@ public sealed class PreviewCheckService
     private readonly AppDbContext _db;
     private readonly BcArtifactService _artifacts;
     private readonly ILogger<PreviewCheckService> _logger;
-    private readonly AutomationPauseService? _pauses;
+    private readonly AutomationPauseService _pauses;
 
     /// <param name="pauses">Pauses everything a person turned on when a check finds them gone (#1990).</param>
     public PreviewCheckService(
-        AppDbContext db, BcArtifactService artifacts, ILogger<PreviewCheckService> logger, AutomationPauseService? pauses = null)
+        AppDbContext db, BcArtifactService artifacts, ILogger<PreviewCheckService> logger, AutomationPauseService pauses)
     {
         _db = db;
         _artifacts = artifacts;
@@ -241,7 +241,7 @@ public sealed class PreviewCheckService
     {
         // The person behind it is gone: that pauses everything they turned on, with one
         // reason naming them, instead of this pipeline alone.
-        if (_pauses is not null && await _pauses.PauseIfDepartedAsync(AutomationRef.PreviewCheck(pipelineId), reason, ct)) return;
+        if (await _pauses.PauseIfDepartedAsync(AutomationRef.PreviewCheck(pipelineId), reason, ct)) return;
         await AutomatedBuilds.SetBlockedAsync(_db, pipelineId, PipelineAutomation.PreviewCheck, reason, ct);
     }
 

@@ -56,13 +56,13 @@ public sealed class UserAdministrationService
     private readonly IOpenIddictTokenManager _oauthTokens;
     private readonly IOrganizationContext _orgContext;
     private readonly ILogger<UserAdministrationService> _logger;
-    private readonly ALDevToolbox.Services.GitHub.AutomationPauseService? _automationPauses;
+    private readonly ALDevToolbox.Services.GitHub.AutomationPauseService _automationPauses;
 
     /// <param name="automationPauses">Pauses what a disabled person turned on to run on its own (#1990).</param>
     public UserAdministrationService(
         AppDbContext db, TimeProvider clock, IOpenIddictTokenManager oauthTokens, IOrganizationContext orgContext,
         ILogger<UserAdministrationService> logger,
-        ALDevToolbox.Services.GitHub.AutomationPauseService? automationPauses = null)
+        ALDevToolbox.Services.GitHub.AutomationPauseService automationPauses)
     {
         _automationPauses = automationPauses;
         _db = db;
@@ -220,7 +220,7 @@ public sealed class UserAdministrationService
         // The automatic pull requests and builds they turned on stop now, with their
         // name on the reason and one notice to the Admins, rather than one by one as
         // each next runs. After the commit: it never undoes the disable.
-        if (_automationPauses is not null) await _automationPauses.PauseForDeactivatedAsync(userId, ct);
+        await _automationPauses.PauseForDeactivatedAsync(userId, ct);
     }
 
     /// <summary>

@@ -9,6 +9,7 @@ using ALDevToolbox.Services.Email;
 using ALDevToolbox.Services.GitHub;
 using ALDevToolbox.Services.Notifications;
 using ALDevToolbox.Services.ObjectExplorer;
+using ALDevToolbox.Services.ObjectExplorer.Delivery;
 using ALDevToolbox.Services.ObjectExplorer.Projects;
 using ALDevToolbox.Services.Templates;
 using ALDevToolbox.Tests.Infrastructure;
@@ -145,6 +146,8 @@ public sealed class AutomationPauseTests : IDisposable
 
     [Theory]
     [InlineData("the build queue is full.")]
+    // An uninstalled App stops everybody's automations: the organisation's problem, not one person leaving.
+    [InlineData(GitHubAccessService.AppNotInstalledMessage)]
     [InlineData(null)]
     public async Task Any_other_reason_is_left_to_the_run(string? reason)
     {
@@ -441,19 +444,145 @@ public sealed class AutomationPauseTests : IDisposable
         (await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == coffee)).AutoUpdatePullRequestsByUserId.Should().Be(anna);
     }
 
+    // ── An uninstalled App is not a person leaving ───────────────────────
+
+    [Fact]
+    public async Task A_pause_for_an_uninstalled_app_shows_its_reason_and_is_not_offered_for_take_over()
+    {
+        var anna = await SeedUserAsync("Anna Berg");
+        var coffee = await SeedSolutionAsync(
+            "CRONUS Coffee", "cronus-dk/coffee", pullRequestsBy: anna, blocked: GitHubAccessService.AppNotInstalledMessage);
+        await SeedPipelineAsync(coffee, buildOnPushBy: anna, previewCheckBy: null, blocked: GitHubAccessService.AppNotInstalledMessage);
+
+        await using var ctx = _db.NewContext();
+        var client = _db.NewGitHubAppClient(ctx, new FakeGitHubApi());
+        var rows = await new RepositoryListService(
+            ctx, new ProjectAccess(ctx, _db.OrgContext),
+            _db.NewDependencyDriftService(ctx, client, _db.NewGitHubAccessService(ctx, client)),
+            new CatalogService(ctx, NullLogger<CatalogService>.Instance, _db.OrgContext), _db.OrgContext).GetAsync();
+
+        rows.Single().Paused.Should().Be(new RepositoryListPause(
+            "Automatic pull requests and builds", GitHubAccessService.AppNotInstalledMessage, CanTakeOver: false));
+    }
+
+    [Fact]
+    public async Task Nobody_takes_over_or_resumes_while_the_app_is_not_installed()
+    {
+        var anna = await SeedUserAsync("Anna Berg");
+        await ActAsLinkedAsync("Mads");
+        var coffee = await SeedSolutionAsync("CRONUS Coffee", "cronus-dk/coffee", pullRequestsBy: anna, blocked: NoGitHub);
+        var pipeline = await SeedPipelineAsync(coffee, buildOnPushBy: anna, previewCheckBy: null, blocked: NoGitHub);
+        FakeGitHubApi Uninstalled() => new FakeGitHubApi().On(
+            HttpMethod.Post, $"/app/installations/{InstallationId}/access_tokens",
+            HttpStatusCode.NotFound, "{\"message\":\"Integration not found\"}");
+
+        var takeOver = () => TakeOverAsync(coffee, Uninstalled());
+        var resume = () => ResumePullRequestsAsync(coffee, Uninstalled());
+        var resumeBuilds = () => ResumeBuildOnPushAsync(pipeline, Uninstalled());
+
+        (await takeOver.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values.Single()
+            .Should().Be("Not taken over: " + GitHubAccessService.AppNotInstalledMessage);
+        (await resume.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values.Single()
+            .Should().Be("Not resumed: " + GitHubAccessService.AppNotInstalledMessage);
+        (await resumeBuilds.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values.Single()
+            .Should().Be("Not resumed: " + GitHubAccessService.AppNotInstalledMessage);
+        await using var read = _db.NewContext();
+        (await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == coffee)).AutoUpdatePullRequestsByUserId.Should().Be(anna);
+        (await read.OePipelines.AsNoTracking().SingleAsync(p => p.Id == pipeline)).BuildOnPushByUserId.Should().Be(anna);
+    }
+
+    // ── Resume on the solution and pipeline pages asks GitHub too ────────
+
+    [Theory]
+    [InlineData("none", "Not resumed: you cannot reach cronus-dk/coffee on GitHub.")]
+    [InlineData("read", "Not resumed: you can read this solution's repositories on GitHub but not change them, which automatic pull requests need.")]
+    public async Task Resuming_automatic_pull_requests_needs_write_access_on_github(string permission, string refusal)
+    {
+        var anna = await SeedUserAsync("Anna Berg");
+        await ActAsLinkedAsync("Mads");
+        var coffee = await SeedSolutionAsync("CRONUS Coffee", "cronus-dk/coffee", pullRequestsBy: anna, blocked: NoGitHub);
+
+        var act = () => ResumePullRequestsAsync(coffee, Api().LinkedAccountCan(permission, "cronus-dk/coffee"));
+
+        (await act.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values.Single().Should().Be(refusal);
+        await using var read = _db.NewContext();
+        var project = await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == coffee);
+        (project.AutoUpdatePullRequestsByUserId, project.AutoUpdatePullRequestsBlocked).Should().Be((anna, NoGitHub));
+    }
+
+    [Fact]
+    public async Task Resuming_automatic_pull_requests_with_write_access_makes_the_caller_the_person_behind_them()
+    {
+        var anna = await SeedUserAsync("Anna Berg");
+        var me = await ActAsLinkedAsync("Mads");
+        var coffee = await SeedSolutionAsync("CRONUS Coffee", "cronus-dk/coffee", pullRequestsBy: anna, blocked: NoGitHub);
+
+        await ResumePullRequestsAsync(coffee, Api().LinkedAccountCan("write", "cronus-dk/coffee"));
+
+        await using var read = _db.NewContext();
+        var project = await read.OeProjects.AsNoTracking().SingleAsync(p => p.Id == coffee);
+        (project.AutoUpdatePullRequestsByUserId, project.AutoUpdatePullRequestsBlocked).Should().Be((me, null));
+    }
+
+    [Fact]
+    public async Task Resuming_a_pipelines_builds_needs_read_access_on_github()
+    {
+        var anna = await SeedUserAsync("Anna Berg");
+        var me = await ActAsLinkedAsync("Mads");
+        var coffee = await SeedSolutionAsync("CRONUS Coffee", "cronus-dk/coffee", pullRequestsBy: null);
+        var pipeline = await SeedPipelineAsync(coffee, buildOnPushBy: anna, previewCheckBy: anna, blocked: NoGitHub);
+
+        var noAccess = () => ResumeBuildOnPushAsync(pipeline, Api().LinkedAccountCan("none", "cronus-dk/coffee"));
+        var noCheck = () => ResumePreviewCheckAsync(pipeline, Api().LinkedAccountCan("none", "cronus-dk/coffee"));
+        var unanswered = () => ResumeBuildOnPushAsync(pipeline, Api().On(HttpMethod.Get, "/user/4711", FakeGitHubApi.Unreachable));
+
+        (await noAccess.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values.Single()
+            .Should().Be("Not resumed: you cannot reach cronus-dk/coffee on GitHub.");
+        (await noCheck.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values.Single()
+            .Should().Be("Not resumed: you cannot reach cronus-dk/coffee on GitHub.");
+        (await unanswered.Should().ThrowAsync<PlanValidationException>()).Which.Errors.Values.Single()
+            .Should().Be("Not resumed: " + AutomationReach.UnansweredReason);
+        await using (var read = _db.NewContext())
+        {
+            var row = await read.OePipelines.AsNoTracking().SingleAsync(p => p.Id == pipeline);
+            (row.BuildOnPushByUserId, row.PreviewCheckByUserId, row.BuildOnPushBlocked).Should().Be((anna, anna, NoGitHub));
+        }
+
+        // Reading is all a build needs.
+        await ResumeBuildOnPushAsync(pipeline, Api().LinkedAccountCan("read", "cronus-dk/coffee"));
+        await ResumePreviewCheckAsync(pipeline, Api().LinkedAccountCan("read", "cronus-dk/coffee"));
+
+        await using var after = _db.NewContext();
+        var resumed = await after.OePipelines.AsNoTracking().SingleAsync(p => p.Id == pipeline);
+        (resumed.BuildOnPushByUserId, resumed.BuildOnPushBlocked).Should().Be((me, null));
+        (resumed.PreviewCheckByUserId, resumed.PreviewCheckBlocked).Should().Be((me, null));
+    }
+
     // ── Fixtures ─────────────────────────────────────────────────────────
 
-    private AutomationPauseService NewPauseService(AppDbContext ctx)
+    private async Task ResumePullRequestsAsync(int projectId, FakeGitHubApi api)
     {
-        var preferences = new NotificationPreferenceService(
-            ctx, _db.OrgContext, TimeProvider.System, NullLogger<NotificationPreferenceService>.Instance);
-        var notifications = new NotificationService(
-            ctx, _db.NewContextFactory(), preferences, _email, new EmailRenderer(_services, NullLoggerFactory.Instance),
-            new PublicOrigin(Origin), _db.OrgContext, TimeProvider.System, NullLogger<NotificationService>.Instance);
-        return new AutomationPauseService(
-            ctx, new AutomationPauseNotifier(ctx, notifications, NullLogger<AutomationPauseNotifier>.Instance),
-            NullLogger<AutomationPauseService>.Instance);
+        await using var ctx = _db.NewContext();
+        await _db.NewProjectService(ctx, _db.NewGitHubAccessService(ctx, _db.NewGitHubAppClient(ctx, api)))
+            .ResumeAutoUpdatePullRequestsAsync(projectId);
     }
+
+    private Task ResumeBuildOnPushAsync(int pipelineId, FakeGitHubApi api) =>
+        WithPipelineServiceAsync(api, service => service.TakeOverBuildOnPushAsync(pipelineId));
+
+    private Task ResumePreviewCheckAsync(int pipelineId, FakeGitHubApi api) =>
+        WithPipelineServiceAsync(api, service => service.TakeOverPreviewCheckAsync(pipelineId));
+
+    private async Task WithPipelineServiceAsync(FakeGitHubApi api, Func<PipelineService, Task> act)
+    {
+        await using var ctx = _db.NewContext();
+        await act(new PipelineService(
+            ctx, _db.OrgContext, new ProjectAccess(ctx, _db.OrgContext),
+            _db.NewGitHubAccessService(ctx, _db.NewGitHubAppClient(ctx, api)), NullLogger<PipelineService>.Instance));
+    }
+
+    private AutomationPauseService NewPauseService(AppDbContext ctx) =>
+        _db.NewAutomationPauseService(ctx, email: _email, origin: Origin);
 
     private async Task<bool> PauseIfDepartedAsync(AutomationRef trigger, string? blocked)
     {

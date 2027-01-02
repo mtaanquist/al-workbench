@@ -225,7 +225,8 @@ public sealed class SiteAdminServiceTests : IDisposable
     {
         var orgContext = NewSiteAdminContext();
         orgContext.CurrentUserId = actorId;
-        return new(ctx, TimeProvider.System, _db.OpenIddictTokens, orgContext, NullLogger<UserAdministrationService>.Instance);
+        return new(ctx, TimeProvider.System, _db.OpenIddictTokens, orgContext, NullLogger<UserAdministrationService>.Instance,
+            _db.NewAutomationPauseService(ctx, orgContext));
     }
 
     [Fact]

@@ -222,7 +222,39 @@ public sealed class TestDb : IDisposable
     /// <summary>Org-admin actions on user accounts, wired to this fixture's clock and token manager.</summary>
     public ALDevToolbox.Services.Account.UserAdministrationService NewUserAdministrationService(AppDbContext ctx, TimeProvider clock) =>
         new(ctx, clock, OpenIddictTokens, OrgContext,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<ALDevToolbox.Services.Account.UserAdministrationService>.Instance);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ALDevToolbox.Services.Account.UserAdministrationService>.Instance,
+            NewAutomationPauseService(ctx));
+
+    /// <summary>
+    /// The organisation-wide pause for a person who left (#1990), with its notifier over
+    /// the real notification service. <paramref name="email"/> and <paramref name="origin"/>
+    /// let a test read the emails; without an origin none is sent and only the in-app
+    /// rows are written.
+    /// </summary>
+    public ALDevToolbox.Services.GitHub.AutomationPauseService NewAutomationPauseService(
+        AppDbContext ctx, IOrganizationContext? orgContext = null, IEmailService? email = null, string? origin = null)
+    {
+        orgContext ??= OrgContext;
+        var notifications = new ALDevToolbox.Services.Notifications.NotificationService(
+            ctx, NewContextFactory(),
+            new ALDevToolbox.Services.Notifications.NotificationPreferenceService(
+                ctx, orgContext, TimeProvider.System,
+                NullLogger<ALDevToolbox.Services.Notifications.NotificationPreferenceService>.Instance),
+            email ?? new CapturingEmailService(),
+            new ALDevToolbox.Services.Email.EmailRenderer(_scopeProvider.Value, NullLoggerFactory.Instance),
+            new ALDevToolbox.Endpoints.PublicOrigin(origin), orgContext, TimeProvider.System,
+            NullLogger<ALDevToolbox.Services.Notifications.NotificationService>.Instance);
+        return new ALDevToolbox.Services.GitHub.AutomationPauseService(
+            ctx,
+            new ALDevToolbox.Services.Notifications.AutomationPauseNotifier(
+                ctx, notifications, NullLogger<ALDevToolbox.Services.Notifications.AutomationPauseNotifier>.Instance),
+            NullLogger<ALDevToolbox.Services.GitHub.AutomationPauseService>.Instance);
+    }
+
+    /// <summary>Registers <see cref="NewAutomationPauseService"/> over the collection's own context and organisation.</summary>
+    public void AddAutomationPauseService(IServiceCollection services) =>
+        services.AddScoped(sp => NewAutomationPauseService(
+            sp.GetRequiredService<AppDbContext>(), sp.GetService<IOrganizationContext>()));
 
     /// <summary>
     /// Builds the process-wide template database: migrate once, seed once. Every

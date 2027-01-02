@@ -357,7 +357,7 @@ public sealed class PushBuildTests : IDisposable
         await using var read = _db.NewContext();
         (await read.OeProjectBuilds.AnyAsync()).Should().BeFalse();
         (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).BuildOnPushBlocked
-            .Should().Be(AutomatedBuilds.NoGitHubAccessMessage);
+            .Should().Be("alice@cronus.test no longer has access on GitHub.", "the pause names the person (#1990)");
     }
 
     [Fact]
@@ -955,7 +955,7 @@ public sealed class PushBuildTests : IDisposable
     private async Task<List<PushBuildDue>> ListDueAsync(GitHubPushJob push)
     {
         await using var ctx = _db.NewContext();
-        return await new PushBuildService(ctx).ListDueAsync(push);
+        return await new PushBuildService(ctx, _db.NewAutomationPauseService(ctx)).ListDueAsync(push);
     }
 
     private async Task<int> SeedUserAsync(string email = "alice@cronus.test", UserRole role = UserRole.Admin)
@@ -1092,6 +1092,7 @@ public sealed class PushBuildTests : IDisposable
             NullLogger<UserRepositoryTokenService>.Instance, _db.DataProtectionProvider));
         services.AddScoped<CloneCredentialResolver>();
         services.AddScoped<GitHubBranchActivityService>();
+        _db.AddAutomationPauseService(services);
         services.AddScoped<PushBuildService>();
         services.AddScoped<GitHubCheckRunService>();
 

@@ -1456,6 +1456,7 @@ public sealed class GitHubPullRequestBuildWorkerTests : IDisposable
         // The importer's credential check is for manual builds; a pull-request build never consults it.
         services.AddScoped<CloneCredentialResolver>(_ => null!);
         services.AddScoped<GitHubBranchActivityService>();
+        _db.AddAutomationPauseService(services);
         services.AddScoped<PushBuildService>();
         // A workbench pull request that merges or closes is read again (#1942).
         services.AddScoped<ALDevToolbox.Services.Generation.WorkspaceConfigService>();

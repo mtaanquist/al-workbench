@@ -50,7 +50,11 @@ public sealed record RepositoryListFiles(
 /// (#1990): what stopped, and the stored reason, which is a sentence of its own.
 /// </summary>
 /// <param name="What">"Automatic pull requests", "Automatic builds" or "Automatic pull requests and builds".</param>
-public sealed record RepositoryListPause(string What, string Reason);
+/// <param name="CanTakeOver">
+/// False when nobody can take it over: the GitHub App is no longer installed for the
+/// organisation, which an administrator fixes by connecting GitHub again.
+/// </param>
+public sealed record RepositoryListPause(string What, string Reason, bool CanTakeOver = true);
 
 /// <summary>One repository on the Repositories list (issue #1719).</summary>
 /// <param name="Repository">
@@ -261,7 +265,8 @@ public sealed class RepositoryListService
                     (true, false) => "Automatic pull requests",
                     _ => "Automatic builds",
                 },
-                hasPullRequests ? pullRequestReason! : buildReason!);
+                hasPullRequests ? pullRequestReason! : buildReason!,
+                CanTakeOver: (hasPullRequests ? pullRequestReason! : buildReason!) != GitHubAccessService.AppNotInstalledMessage);
         }
         return paused;
     }

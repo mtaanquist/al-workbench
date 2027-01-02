@@ -46,7 +46,8 @@ public sealed record AutomationTakeover(
 /// account can reach the solution's repositories. The rule is the runs' own: automatic
 /// pull requests need write access to at least one repository, automatic builds need
 /// read access to at least one, and a repository outside the connected GitHub
-/// organisation is left to the person's own credentials as before. An answer GitHub did
+/// organisation is left to the person's own credentials as before
+/// (<see cref="AutomationReach"/>). An answer GitHub did
 /// not give is never a yes.
 ///
 /// <para>Only what is paused is taken over; an automation that is running keeps the
@@ -55,14 +56,13 @@ public sealed record AutomationTakeover(
 /// </summary>
 public sealed class AutomationTakeoverService
 {
+    private const string RefusedAs = "Not taken over";
+
     /// <summary>What someone with no GitHub account connected is told.</summary>
-    public const string NotLinkedRefusal =
-        "Not taken over: connect your GitHub account first, on your account page under Repository access, "
-        + "so AL Workbench can check that you can reach the repositories.";
+    public const string NotLinkedRefusal = RefusedAs + ": " + AutomationReach.NotLinkedReason;
 
     /// <summary>What someone is told when GitHub could not be asked.</summary>
-    public const string UnansweredRefusal =
-        "Not taken over: GitHub could not be asked about your access just now. Try again in a moment.";
+    public const string UnansweredRefusal = RefusedAs + ": " + AutomationReach.UnansweredReason;
 
     private readonly AppDbContext _db;
     private readonly ProjectAccess _access;
@@ -102,7 +102,6 @@ public sealed class AutomationTakeoverService
             ?? throw new InvalidOperationException("No user in scope; taking over automation needs a signed-in person.");
 
         var project = await _db.OeProjects
-            .Include(p => p.Repositories)
             .FirstOrDefaultAsync(p => p.Id == projectId && p.DeletedAt == null, ct)
             ?? throw Refuse("This solution no longer exists.");
         await _access.EnsureCanManageAsync(project.Id, project.CreatedByUserId, ct);
@@ -116,48 +115,11 @@ public sealed class AutomationTakeoverService
             .ToListAsync(ct);
         if (!pullRequestsPaused && pipelines.Count == 0) return new AutomationTakeover(false, 0, false, []);
 
-        var repositories = project.Repositories
-            .Where(r => r.Provider == RepositoryProvider.GitHub)
-            .Select(r => DependencyDriftService.ToFullName(r.Url))
-            .Where(name => name is not null)
-            .Select(name => name!)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var (writable, readable) = (0, 0);
-        var unreachable = new List<string>();
-        foreach (var repository in repositories)
-        {
-            switch ((await _github.TryGetLinkedPermissionAsync(userId, repository, ct)).Permission)
-            {
-                case GitHubLinkedPermission.Unknown: throw Refuse(UnansweredRefusal);
-                case GitHubLinkedPermission.NotLinked: throw Refuse(NotLinkedRefusal);
-                case GitHubLinkedPermission.Write: writable++; break;
-                case GitHubLinkedPermission.Read: readable++; break;
-                case GitHubLinkedPermission.None: unreachable.Add(repository); break;
-                // Outside the connected organisation: the runs use the person's own
-                // credentials there, and pause themselves if those do not work.
-            }
-        }
-
-        // Nothing GitHub could be asked about leaves the rule as it was before the
-        // GitHub App ran these: pull requests need a connected GitHub account.
-        var asked = writable + readable + unreachable.Count;
-        var mayBuild = asked == 0 || writable + readable > 0;
-        var mayWrite = asked == 0
-            ? await _db.UserExternalLogins.AsNoTracking()
-                .AnyAsync(l => l.UserId == userId && l.Provider == GitHubAccessService.ProviderName, ct)
-            : writable > 0;
-        if (asked == 0 && pullRequestsPaused && !mayWrite) throw Refuse(NotLinkedRefusal);
-
-        var takePullRequests = pullRequestsPaused && mayWrite;
-        var takeBuilds = mayBuild ? pipelines : [];
-        if (!takePullRequests && takeBuilds.Count == 0)
-        {
-            throw Refuse(writable + readable == 0
-                ? $"Not taken over: you cannot reach {Named(unreachable)} on GitHub."
-                : "Not taken over: you can read this solution's repositories on GitHub but not change them, which automatic pull requests need.");
-        }
+        var reach = await AutomationReach.AskAsync(_db, _github, userId, projectId, RefusedAs, ct);
+        var takePullRequests = pullRequestsPaused && reach.MayWrite;
+        var takeBuilds = reach.MayBuild ? pipelines : [];
+        if (!takePullRequests && takeBuilds.Count == 0) throw reach.Refusal(RefusedAs);
+        var unreachable = reach.Unreachable;
 
         var now = DateTime.UtcNow;
         if (takePullRequests)
@@ -188,13 +150,6 @@ public sealed class AutomationTakeoverService
             "User {UserId} took over the paused automation of solution {ProjectId}: pull requests {PullRequests}, {Builds} automatic build(s), {Unreachable} repository(ies) they cannot reach.",
             userId, projectId, takePullRequests, builds, unreachable.Count);
         return new AutomationTakeover(takePullRequests, builds, pullRequestsPaused && !takePullRequests, unreachable);
-    }
-
-    /// <summary>"cronus/sales" or "cronus/sales, cronus/stock and 2 more".</summary>
-    private static string Named(IReadOnlyList<string> repositories)
-    {
-        var named = string.Join(", ", repositories.Take(3));
-        return repositories.Count > 3 ? $"{named} and {repositories.Count - 3} more" : named;
     }
 
     private static PlanValidationException Refuse(string message) =>

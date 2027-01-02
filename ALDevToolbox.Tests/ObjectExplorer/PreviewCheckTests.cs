@@ -561,7 +561,7 @@ public sealed class PreviewCheckTests : IDisposable
         await using var read = _db.NewContext();
         (await read.OeProjectBuilds.AnyAsync(b => b.PipelineId == pipelineId)).Should().BeFalse();
         (await read.OePipelines.SingleAsync(p => p.Id == pipelineId)).PreviewCheckBlocked
-            .Should().Be(AutomatedBuilds.NoGitHubAccessMessage);
+            .Should().Be("alice@cronus.test no longer has access on GitHub.", "the pause names the person (#1990)");
     }
 
     [Fact]
@@ -638,7 +638,7 @@ public sealed class PreviewCheckTests : IDisposable
 
     private PreviewCheckService NewService(AppDbContext ctx) =>
         new(ctx, new BcArtifactService(_cdn, ctx, _db.OrgContext, NullLogger<BcArtifactService>.Instance),
-            NullLogger<PreviewCheckService>.Instance);
+            NullLogger<PreviewCheckService>.Instance, _db.NewAutomationPauseService(ctx));
 
     /// <summary>A service provider with only the database, scoped by the ambient organisation.</summary>
     private ServiceProvider NewProvider()
@@ -669,6 +669,7 @@ public sealed class PreviewCheckTests : IDisposable
         services.AddScoped<ReleaseImportService>();
         services.AddScoped<PersistedImportJobs>();
         services.AddScoped<BcArtifactService>();
+        _db.AddAutomationPauseService(services);
         services.AddScoped<PreviewCheckService>();
         services.AddScoped(sp => new ReleaseManagementService(
             sp.GetRequiredService<AppDbContext>(), sp.GetRequiredService<IOrganizationContext>(),

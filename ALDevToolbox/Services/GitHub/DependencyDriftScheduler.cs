@@ -241,7 +241,7 @@ public sealed class DependencyDriftScheduler : PolledScheduler
         // One write pace for the installation, carried from one solution to the next so
         // the spacing between writes holds across the whole pass.
         var pace = new GitHubWritePace();
-        var pauses = scope.ServiceProvider.GetService<AutomationPauseService>();
+        var pauses = scope.ServiceProvider.GetRequiredService<AutomationPauseService>();
         foreach (var solution in solutions)
         {
             string? blocked;
@@ -284,8 +284,7 @@ public sealed class DependencyDriftScheduler : PolledScheduler
             // The person behind it is gone: that pauses everything they turned on, with
             // one reason naming them and one notice to the Admins (#1990), not this
             // solution alone.
-            if (pauses is not null
-                && await pauses.PauseIfDepartedAsync(AutomationRef.PullRequests(solution.Id), blocked, ct).ConfigureAwait(false))
+            if (await pauses.PauseIfDepartedAsync(AutomationRef.PullRequests(solution.Id), blocked, ct).ConfigureAwait(false))
             {
                 continue;
             }

@@ -213,6 +213,14 @@ public sealed class PipelineService
             .Select(c => c.CreatedByUserId)
             .FirstOrDefaultAsync(ct);
         await _access.EnsureCanManageAsync(pipeline.ProjectId, ownerId, ct);
+        // GitHub is asked, as the build itself will ask, whether they can read the
+        // repositories the GitHub App clones (#1990): resuming as someone the next build
+        // would pause again helps nobody.
+        if (_orgContext.CurrentUserId is { } userId)
+        {
+            var reach = await AutomationReach.AskAsync(_db, _githubAccess, userId, pipeline.ProjectId, "Not resumed", ct);
+            if (!reach.MayBuild) throw reach.Refusal("Not resumed");
+        }
 
         if (previewCheck)
         {

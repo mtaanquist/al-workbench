@@ -1821,9 +1821,19 @@ event for the organisation**.
   they cannot reach or do not manage stays paused and its rows say why, naming the
   repositories; a repository they cannot reach on a solution they otherwise can is named
   on its row. An answer GitHub did not give, or no GitHub account connected, refuses.
-  Only what is paused is taken over; an automation that is running keeps its person. The
-  per-page Resume buttons are unchanged (they make no GitHub check before the next run
-  does).
+  Only what is paused is taken over; an automation that is running keeps its person. A
+  repository the App does not cover, or that nobody has confirmed, is not asked about: the
+  runs use the person's own credentials there, so it counts as one they can reach.
+- **Resume asks the same question** (`AutomationReach`, shared with Take over). Resume on
+  the solution's Repositories tab needs write access to at least one repository, Resume on
+  a pipeline's builds on new commits or preview check needs read access, and each refuses
+  with the reason ("Not resumed: you cannot reach cronus-dk/coffee on GitHub.") instead of
+  putting someone behind an automation its next run would pause again.
+- **An uninstalled or suspended GitHub App is not a person leaving.** It stops everybody's
+  automations at once, so it keeps its own reason, pauses nobody else's work and tells the
+  Admins nothing through this route. The Repositories list shows that reason on the row
+  and under Paused, but does not offer Take over for it, and Take over and Resume both
+  refuse with it: the fix is an Admin connecting GitHub again.
 - **Left out.** Rows of repositories that are not on GitHub cannot be selected, so a
   paused preview check on an Azure DevOps solution is resumed on its pipeline page.
   Deploy without approval (`deploy_without_approval_by_user_id`) uses no GitHub

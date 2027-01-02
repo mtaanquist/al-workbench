@@ -427,7 +427,10 @@ public sealed class ProjectService
     /// and clears whatever held the last run up - "Resume with my access" on the
     /// Repositories tab (#1104). Nothing happens when the setting is off.
     /// </summary>
-    /// <exception cref="PlanValidationException">The solution is gone, or the caller has no GitHub account connected.</exception>
+    /// <exception cref="PlanValidationException">
+    /// The solution is gone, the caller has no GitHub account connected, or GitHub says they
+    /// cannot write to its repositories (or could not be asked).
+    /// </exception>
     /// <exception cref="ProjectAccessDeniedException">The caller may not manage this solution.</exception>
     public async Task ResumeAutoUpdatePullRequestsAsync(int projectId, CancellationToken ct = default)
     {
@@ -445,6 +448,11 @@ public sealed class ProjectService
         {
             throw Validation("AutoUpdatePullRequests", DependencyDriftService.NotLinkedRefusal);
         }
+
+        // And GitHub is asked, as the nightly run will ask, whether they can write to the
+        // repositories (#1990): resuming as someone the next run would pause again helps nobody.
+        var reach = await AutomationReach.AskAsync(_db, _gitHubAccess, userId, project.Id, "Not resumed", ct);
+        if (!reach.MayWrite) throw reach.Refusal("Not resumed");
 
         project.AutoUpdatePullRequestsByUserId = userId;
         project.AutoUpdatePullRequestsBlocked = null;

@@ -76,6 +76,20 @@ public class ServiceRegistrationTests : IClassFixture<TestDb>
         // still works today (the SDK activates it) but loses its lifetime.
         notInContainer.Should().BeEquivalentTo(new[] { "BcQualityTools" });
 
+        // What pauses a departed person's automations is reached from a push, the nightly
+        // preview check, the nightly repository pass and disabling an account (#1990). A
+        // missing registration would only show when somebody leaves.
+        foreach (var hook in new[]
+                 {
+                     typeof(PushBuildService), typeof(PreviewCheckService),
+                     typeof(ALDevToolbox.Services.GitHub.AutomationPauseService),
+                     typeof(ALDevToolbox.Services.GitHub.AutomationTakeoverService),
+                     typeof(ALDevToolbox.Services.Account.UserAdministrationService),
+                 })
+        {
+            scope.ServiceProvider.GetService(hook).Should().NotBeNull($"{hook.Name} and its dependencies must resolve");
+        }
+
         // The build pipeline is resolved per job inside the import worker, so a
         // dependency missing from its graph (the symbol feed resolver, #901)
         // would only show as a failed build.

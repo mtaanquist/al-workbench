@@ -446,6 +446,37 @@ public sealed class RepositoriesListTests : IDisposable
     }
 
     [Fact]
+    public async Task A_pause_for_an_uninstalled_app_reads_on_the_row_and_is_not_offered_for_take_over()
+    {
+        // Not a person leaving: nobody can take it over until an Admin connects GitHub again.
+        await ReadyAsync();
+        await SeedAsync();
+        await using (var ctx = _db.NewContext())
+        {
+            await ctx.OeProjects.Where(p => p.Name == "CRONUS A/S payments").ExecuteUpdateAsync(u => u
+                .SetProperty(p => p.AutoUpdatePullRequests, true)
+                .SetProperty(p => p.AutoUpdatePullRequestsBlocked, GitHubAccessService.AppNotInstalledMessage));
+        }
+        _db.AddGitHubServices(_ctx.Services, WritableApi());
+        _auth.SetRoles(HttpOrganizationContext.EditorRole);
+
+        var cut = _ctx.Render<RepositoriesList>();
+        WaitForGitHubActions(cut);
+
+        cut.Find(".repos__paused").TextContent.Should()
+            .Contain("Automatic pull requests paused: the AL Workbench GitHub App is no longer installed for this organisation");
+        cut.WaitForAssertion(() =>
+        {
+            if (cut.FindAll(".bulk-bar").Count == 0)
+            {
+                cut.FindAll("tbody tr").Single(r => r.TextContent.Contains("payment-import"))
+                    .QuerySelector("td.data-table__col-check input")!.Change(true);
+            }
+            cut.Find(".bulk-bar button:contains('Take over')").HasAttribute("disabled").Should().BeTrue();
+        }, WaitTimeout);
+    }
+
+    [Fact]
     public async Task Take_over_is_not_offered_for_rows_with_nothing_paused()
     {
         await ReadyAsync();
