@@ -687,11 +687,18 @@ on every pull request, inline in the Files tab.
   goes through the reader "Building a pull request again" uses (#1963), once per
   repository and pull request: the pull request is read from GitHub as it is now, so
   it is built at its current head under every rule, as a new build with a new check
-  run, and a closed one is not built. Only the interrupted solution builds when one
-  was; a pull request that already has a build started since the restart is left to
-  that build. When it cannot be queued (closed, the repository no longer on the
-  solution, GitHub unreachable, the queue full) the cancelled check stands and says
-  how to build it again. The old run is closed rather than kept `in_progress` because
+  run, and a closed one is not built. One job is queued per interrupted solution, so
+  a solution sharing the repository whose build had finished is not built again; a
+  pull request that already has a build started since the restart is left to that
+  build. A commit gets one automatic retry per solution: the closed build says it was
+  queued again, and a later restart that finds that on a build of the same commit
+  does not queue it a second time, so a build that brings the process down is not
+  started on every start. When it is not queued (that, or closed, the repository no
+  longer on the solution, GitHub unreachable, the queue full) the cancelled check
+  stands and says how to build it again. The build row says the same without the
+  Re-run, which only exists on the check. A delivery for the same pull request still
+  in the webhook queue is not looked for; it and the retry may both start a build of
+  one commit, and the older steps aside. The old run is closed rather than kept `in_progress` because
   the queue is in memory: if the second attempt is lost too, the pull request is left
   with a check that does not pass, not one that spins.
 - **The organisation is found by walking, not by querying across tenants.**
